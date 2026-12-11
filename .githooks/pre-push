@@ -1,0 +1,66 @@
+#!/usr/bin/env bash
+# Stops a push that would publish something private: this repository is public, and so is
+# everything in its history. Looks at every commit that is new to the other side.
+#   Turn it on (once per clone):  git config core.hooksPath .githooks
+#   Words of your own to stop:    git config --add guard.word 'me@example.org'
+# Not a secret after all? Put "guard:ok" on that line.
+set -euo pipefail
+
+# Files that stay on this machine, whatever .gitignore says.
+files='(^|/)(\.env(\..*)?|[^/]*\.(md|dump|db|sqlite|pem|key|p12|pfx|log)|id_(rsa|ed25519)[^/]*)$|^(docs|backups|target|client/pkg|\.claude)/'
+allowed='(^|/)\.env\.example$'
+# What secrets look like: private keys, well-known tokens, a setting with a value (NAME_PASSWORD=...),
+# and a quoted value given to something called a password, secret, token or key.
+tokens='-----BEGIN [A-Z ]*PRIVATE KEY|(^|[^A-Za-z0-9_])((ghp|gho|ghs|github_pat|glpat|xox[abp])[_-][A-Za-z0-9_-]{16,}|re_[A-Za-z0-9]{6,}_?[A-Za-z0-9]{12,}|sk-[A-Za-z0-9_-]{20,}|AKIA[0-9A-Z]{16})|(PASSWORD|SECRET|TOKEN|API_?KEY)=[A-Za-z0-9+/_-]{12,}'
+quoted='(password|secret|token|api_?key)["'"'"']?[[:space:]]*[=:][[:space:]]*["'"'"'][A-Za-z0-9+/_-]{16,}["'"'"']'
+
+# Reads lines, prints those that look private.
+private_lines() {
+  local lines words
+  lines="$(grep -av 'guard:ok' || true)"
+  words="$(git config --get-all guard.word || true)"
+  grep -aE -e "$tokens" <<<"$lines" || true
+  grep -aiE -e "$quoted" <<<"$lines" || true
+  [ -z "$words" ] || grep -aiF -e "$words" <<<"$lines" || true
+}
+
+bad=0
+complain() {
+  echo "  $1" >&2
+  bad=1
+}
+
+check_commit() {
+  local commit="$1" file line
+  while IFS= read -r -d '' file; do
+    if [[ "$file" =~ $files && ! "$file" =~ $allowed ]]; then
+      complain "${commit:0:9} private file: $file"
+    fi
+  done < <(git diff-tree --root -m --no-commit-id --name-only --diff-filter=d -r -z "$commit")
+  # Added lines and the message; lock files are full of hashes, vendored code isn't ours.
+  while IFS= read -r line; do
+    complain "${commit:0:9} looks private: ${line:0:12}..."
+  done < <(
+    {
+      git log -1 --format='%an %ae %cn %ce%n%B' "$commit"
+      git diff-tree --root -m --no-commit-id -p -U0 --no-color --no-ext-diff "$commit" -- . \
+        ':!Cargo.lock' ':!client/vendor' | grep -a '^+' | cut -c2-
+    } | private_lines
+  )
+}
+
+while read -r _ local_id _ remote_id; do
+  [[ "$local_id" =~ ^0+$ ]] && continue # deletes a branch
+  if [[ "$remote_id" =~ ^0+$ ]] || ! git cat-file -e "$remote_id" 2>/dev/null; then
+    range=("$local_id" --not "--remotes=${1:-origin}")
+  else
+    range=("$remote_id..$local_id")
+  fi
+  commits="$(git rev-list "${range[@]}")"
+  for commit in $commits; do check_commit "$commit"; done
+done
+
+if [ "$bad" = 1 ]; then
+  echo "Push stopped: that would be public for good. Take it out of the commits above first." >&2
+  exit 1
+fi

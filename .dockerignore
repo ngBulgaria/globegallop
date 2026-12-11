@@ -4,3 +4,5 @@ client/pkg
 .env
 *.md
 backups
+.github
+.githooks
