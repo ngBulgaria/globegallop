@@ -1,0 +1,63 @@
+# Every check of ./check.sh, on each push to develop and each pull request. `main` takes only
+# pull requests that passed it. Actions are pinned by hash (Dependabot moves them).
+name: Check
+
+on:
+  push:
+    branches: [develop]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: check-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  check:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 24
+          package-manager-cache: false
+
+      - name: Rust
+        run: |
+          rustup toolchain install stable --profile minimal --component clippy,rustfmt --target wasm32-unknown-unknown
+          rustup default stable
+          echo "RUST_VERSION=$(rustc --version | cut -d' ' -f2)" >> "$GITHUB_ENV"
+
+      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/bin/cargo-audit
+            ~/.cache/.wasm-pack
+            target
+          key: cargo-${{ env.RUST_VERSION }}-${{ hashFiles('Cargo.lock') }}
+          restore-keys: cargo-${{ env.RUST_VERSION }}-
+
+      # The version and checksum are those in the Dockerfile.
+      - name: wasm-pack
+        run: |
+          version="$(sed -n 's/^ARG WASM_PACK_VERSION=//p' Dockerfile)"
+          sum="$(sed -n 's/^ARG WASM_PACK_SHA256_x86_64=//p' Dockerfile)"
+          name="wasm-pack-v$version-x86_64-unknown-linux-musl"
+          curl -sSfL -o /tmp/wasm-pack.tar.gz "https://github.com/wasm-bindgen/wasm-pack/releases/download/v$version/$name.tar.gz"
+          echo "$sum  /tmp/wasm-pack.tar.gz" | sha256sum -c -
+          mkdir -p ~/.local/bin
+          tar xzf /tmp/wasm-pack.tar.gz --strip-components=1 -C ~/.local/bin "$name/wasm-pack"
+          echo "$HOME/.local/bin" >> "$GITHUB_PATH"
+
+      - name: cargo-audit
+        run: command -v cargo-audit || cargo install cargo-audit --locked
+
+      - run: ./check.sh

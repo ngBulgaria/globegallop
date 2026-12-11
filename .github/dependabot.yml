@@ -1,0 +1,27 @@
+# Updates of what the game is built from: once a week, into develop, one pull request per kind.
+version: 2
+updates:
+  - package-ecosystem: cargo
+    directory: /
+    target-branch: develop
+    schedule: { interval: weekly }
+    groups:
+      rust: { patterns: ["*"] }
+  - package-ecosystem: github-actions
+    directory: /
+    target-branch: develop
+    schedule: { interval: weekly }
+    groups:
+      actions: { patterns: ["*"] }
+  - package-ecosystem: docker
+    directories: [/, /mail]
+    target-branch: develop
+    schedule: { interval: weekly }
+  - package-ecosystem: docker-compose
+    directory: /
+    target-branch: develop
+    schedule: { interval: weekly }
+    ignore:
+      # The next major version can't read the data of the one before: moved by hand.
+      - dependency-name: postgres
+        update-types: ["version-update:semver-major"]
