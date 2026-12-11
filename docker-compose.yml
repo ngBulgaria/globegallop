@@ -1,0 +1,197 @@
+# Dev:            docker compose --profile dev up --build
+#                 -> http://localhost:8080 (set HOST_BIND=0.0.0.0 to test from a phone on your LAN)
+#                 -> http://localhost:8025 Mailpit: catches every email (sign-in codes) locally
+# Prod (HTTPS):   DOMAIN=your.domain docker compose --profile prod up -d --build
+#                 -> https://your.domain (Caddy obtains certificates automatically)
+# Settings: copy .env.example to .env.
+
+x-logging: &logging
+  driver: json-file
+  options:
+    max-size: "10m"
+    max-file: "3"
+
+# What a container doesn't need, so that a break-in gets as little as possible.
+x-locked: &locked
+  cap_drop: [ALL]
+  security_opt: ["no-new-privileges:true"]
+  read_only: true  # it can write to its volumes and /tmp (in memory) only
+  tmpfs: [/tmp]
+  pids_limit: 200
+
+services:
+  game:
+    <<: *locked
+    build: .
+    image: gallop:latest
+    restart: unless-stopped
+    logging: *logging
+    mem_limit: 1g  # a full server needs far less
+    environment:
+      PORT: 8080
+      RUST_LOG: ${RUST_LOG:-info}
+      WORLD_SEED: ${WORLD_SEED:-1}
+      TICK_RATE: ${TICK_RATE:-20}
+      MIN_PLAYERS_BOTS: ${MIN_PLAYERS_BOTS:-0}
+      MIN_RIDERS_NEARBY: ${MIN_RIDERS_NEARBY:-5}
+      MAX_BOTS: ${MAX_BOTS:-30}
+      MAX_PLAYERS: ${MAX_PLAYERS:-100}
+      MAX_SPECTATORS: ${MAX_SPECTATORS:-50}
+      MAX_RACES: ${MAX_RACES:-20}
+      ROOM_IDLE_S: ${ROOM_IDLE_S:-1800}
+      RECONNECT_GRACE_S: ${RECONNECT_GRACE_S:-30}
+      MAX_INPUTS_PER_S: ${MAX_INPUTS_PER_S:-30}
+      MAX_CONNECTIONS_PER_IP: ${MAX_CONNECTIONS_PER_IP:-4}
+      MAX_IDLE_S: ${MAX_IDLE_S:-600}
+      # Who may tell us the client's address: Caddy (fixed address below), and
+      # a tunnel on this machine (ngrok), which Docker shows as the network's
+      # gateway. Other machines reach that only through the published port.
+      TRUSTED_PROXIES: 127.0.0.1,::1,${CADDY_IP:-172.30.0.10},${DOCKER_GATEWAY:-172.30.0.1}
+      ALLOWED_ORIGINS: ${ALLOWED_ORIGINS:-}
+      # Inside the container; published on the host's loopback only (below).
+      METRICS_ADDR: 0.0.0.0:9090
+      SUMMARY_INTERVAL_S: ${SUMMARY_INTERVAL_S:-10}
+      SAVE_PROGRESS_S: ${SAVE_PROGRESS_S:-30}
+      # Accounts (sign-in): the postgres service below.
+      DATABASE_URL: postgres://gallop:${POSTGRES_PASSWORD:-gallop}@postgres:5432/gallop
+      AUTH_SECRET: ${AUTH_SECRET:-}
+      # Defaults send to Mailpit (dev profile). In prod: the mail service below.
+      SMTP_HOST: ${SMTP_HOST:-mailpit}
+      SMTP_PORT: ${SMTP_PORT:-1025}
+      SMTP_TLS: ${SMTP_TLS:-none}
+      SMTP_USER: ${SMTP_USER:-}
+      SMTP_PASSWORD: ${SMTP_PASSWORD:-}
+      MAIL_FROM: ${MAIL_FROM:-Globe Gallop <no-reply@localhost>}
+    depends_on:
+      postgres:
+        condition: service_healthy
+    ports:
+      - "${HOST_BIND:-127.0.0.1}:${HOST_PORT:-8080}:8080"
+      - "127.0.0.1:${METRICS_PORT:-9090}:9090"
+
+  # Accounts. The game creates and updates the tables itself (server/migrations).
+  postgres:
+    <<: *locked
+    image: postgres:18  # stay on 18: the next major version can't read its files (move by backup.sh)
+    user: postgres
+    tmpfs: [/tmp, /run/postgresql]
+    mem_limit: 512m
+    restart: unless-stopped
+    logging: *logging
+    environment:
+      POSTGRES_USER: gallop
+      # Used when the volume is first made; changing it later: see .env.example.
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-gallop}
+    volumes:
+      - postgres_data:/var/lib/postgresql
+    # This machine only, for ./dev.sh, tests and psql.
+    ports:
+      - "127.0.0.1:${POSTGRES_PORT:-5432}:5432"
+    healthcheck:
+      # Over TCP: while it sets itself up it answers on its socket only.
+      test: ["CMD", "pg_isready", "-h", "127.0.0.1", "-U", "gallop"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+      start_period: 60s
+      start_interval: 1s
+
+  # Daily backups of the accounts into ./backups, and restoring one: see backup.sh.
+  # "unhealthy" when the last one is more than 26 hours old.
+  backup:
+    <<: *locked
+    cap_add: [DAC_OVERRIDE]  # whoever owns ./backups
+    image: postgres:18  # the same as the database's
+    profiles: [prod]
+    init: true
+    stop_signal: SIGTERM  # the image's own is for Postgres
+    tmpfs: [/tmp, /var/lib/postgresql]
+    mem_limit: 256m
+    restart: unless-stopped
+    logging: *logging
+    depends_on:
+      postgres:
+        condition: service_healthy
+    entrypoint: ["backup"]
+    command: ["daily"]
+    environment:
+      PGHOST: postgres
+      PGUSER: gallop
+      PGPASSWORD: ${POSTGRES_PASSWORD:-gallop}
+      PGDATABASE: gallop
+    volumes:
+      - ./backup.sh:/usr/local/bin/backup:ro
+      - ./backups:/backups
+    healthcheck:
+      test: ["CMD", "backup", "check"]
+      interval: 5m
+      start_period: 1m
+      start_interval: 5s
+
+  # Sends the sign-in emails (SMTP_HOST=mail): see mail/. It only
+  # sends, so it publishes no port.
+  mail:
+    <<: *locked
+    cap_add: [CHOWN, DAC_OVERRIDE, FOWNER, KILL, SETGID, SETUID]  # Postfix runs its parts as other users
+    build: mail
+    image: gallop-mail:latest
+    profiles: [prod]
+    init: true
+    tmpfs: [/tmp, /run, /etc/postfix, /var/lib/postfix, /var/spool/postfix]
+    mem_limit: 256m
+    restart: unless-stopped
+    logging: *logging
+    environment:
+      DOMAIN: ${DOMAIN:-localhost}
+      MAIL_FROM: ${MAIL_FROM:-Globe Gallop <no-reply@localhost>}
+      MAIL_CLIENTS: ${DOCKER_SUBNET:-172.30.0.0/24}
+    volumes:
+      - mail_key:/keys
+
+  # Dev only: a fake mail server. Nothing leaves the machine; read the mail at
+  # http://localhost:8025. SMTP on 1025 is also published so ./dev.sh can use it.
+  mailpit:
+    image: axllent/mailpit:v1.34  # pinned to a minor version: patches only; bump on purpose
+    profiles: [dev]
+    restart: unless-stopped
+    logging: *logging
+    ports:
+      - "127.0.0.1:8025:8025"
+      - "127.0.0.1:1025:1025"
+
+  caddy:
+    <<: *locked
+    cap_add: [NET_BIND_SERVICE]  # ports 80 and 443
+    mem_limit: 512m
+    image: caddy:2.11  # pinned to a minor version: patches only; bump on purpose
+    profiles: [prod]
+    restart: unless-stopped
+    logging: *logging
+    depends_on: [game]
+    environment:
+      # Placeholder: "localhost" makes Caddy use its own local CA.
+      # Set DOMAIN to a real hostname pointing at this machine for public HTTPS.
+      DOMAIN: ${DOMAIN:-localhost}
+    ports:
+      - "80:80"
+      - "443:443"
+      - "443:443/udp"
+    networks:
+      default:
+        ipv4_address: ${CADDY_IP:-172.30.0.10}
+    volumes:
+      - ./Caddyfile:/etc/caddy/Caddyfile:ro
+      - caddy_data:/data
+      - caddy_config:/config
+
+networks:
+  default:
+    ipam:
+      config:
+        - subnet: ${DOCKER_SUBNET:-172.30.0.0/24}
+
+volumes:
+  postgres_data:
+  mail_key:
+  caddy_data:
+  caddy_config:

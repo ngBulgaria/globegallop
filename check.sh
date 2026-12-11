@@ -1,0 +1,82 @@
+#!/usr/bin/env bash
+# Every check a change must pass, in one go:
+#   formatting, both clippy runs, the Rust tests, the WASM build, a syntax check of
+#   every client script, the client's Node tests, and `cargo audit` when installed.
+#   ./check.sh          stops at the first failing step and names it
+# Needs: rustup stable + wasm32-unknown-unknown, wasm-pack, Node 22+, and Docker
+# for a throwaway Postgres (or TEST_DATABASE_URL, a Postgres the tests may make databases in; skips the backup tests).
+# Optional: cargo-audit (`cargo install cargo-audit --locked`), for known advisories.
+set -euo pipefail
+cd "$(dirname "$0")"
+
+step() {
+  local name="$1"
+  shift
+  printf '\n== %s\n' "$name"
+  if ! "$@"; then
+    printf '\nFAILED: %s\n' "$name" >&2
+    exit 1
+  fi
+}
+
+# An empty Postgres in memory for the tests, gone when this script ends.
+postgres_id=""
+start_postgres() {
+  [ -z "${TEST_DATABASE_URL:-}" ] || return 0
+  local id port
+  id="$(docker run --rm -d --tmpfs /var/lib/postgresql -p 127.0.0.1::5432 \
+    -e POSTGRES_USER=gallop -e POSTGRES_PASSWORD=gallop \
+    postgres:18 -c fsync=off -c full_page_writes=off)" || return 1
+  # shellcheck disable=SC2064  # the id as it is now
+  trap "docker stop -t 1 $id >/dev/null" EXIT
+  postgres_id="$id"
+  port="$(docker port "$id" 5432/tcp | head -n 1)" || return 1
+  for _ in $(seq 60); do
+    if docker exec "$id" pg_isready -q -h 127.0.0.1 -U gallop; then
+      export TEST_DATABASE_URL="postgres://gallop:gallop@$port/gallop"
+      return 0
+    fi
+    sleep 0.5
+  done
+  return 1
+}
+
+# backup.sh inside that Postgres' container, which has the tools it needs.
+test_backups() {
+  docker exec "$postgres_id" mkdir /backup-test || return 1
+  docker cp -q server/migrations "$postgres_id:/backup-test/" || return 1
+  docker cp -q backup.sh "$postgres_id:/backup-test/" || return 1
+  docker cp -q tests/backup_test.sh "$postgres_id:/backup-test/" || return 1
+  docker exec "$postgres_id" /backup-test/backup_test.sh && return 0
+  docker exec "$postgres_id" cat /tmp/backup.log >&2
+  return 1
+}
+
+node_check() {
+  local f
+  for f in client/*.js client/js/*.js; do
+    node --check "$f" || return 1
+  done
+}
+
+step "format (cargo fmt --check)" cargo fmt --all -- --check
+step "clippy (workspace)" cargo clippy --workspace --all-targets -- -D warnings
+step "clippy (shared, wasm)" cargo clippy -p gallop-shared --features wasm --target wasm32-unknown-unknown -- -D warnings
+step "Postgres for the tests" start_postgres
+step "tests (cargo test)" cargo test --workspace
+if [ -n "$postgres_id" ]; then
+  step "backups (tests/backup_test.sh)" test_backups
+else
+  printf '\n== backups: skipped (TEST_DATABASE_URL is set; they need the throwaway Postgres)\n'
+fi
+step "WASM build (client/pkg)" wasm-pack build shared --target web --out-dir ../client/pkg --no-pack -- --features wasm
+step "client syntax (node --check)" node_check
+step "client tests (node --test)" node --test 'tests/client/*.test.mjs'
+
+if cargo audit --version >/dev/null 2>&1; then
+  step "advisories (cargo audit)" cargo audit
+else
+  printf '\n== advisories: skipped (cargo-audit not installed: cargo install cargo-audit --locked)\n'
+fi
+
+printf '\nAll checks passed.\n'

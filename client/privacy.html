@@ -1,0 +1,55 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Privacy · Globe Gallop</title>
+  <link rel="stylesheet" href="privacy.css">
+</head>
+<body>
+  <h1>Privacy</h1>
+  <p>You can play without an account. Signing in keeps your display name to yourself and your
+    settings and progress (km ridden) with you on any device.</p>
+  <h2>On this device</h2>
+  <p>The first time you open the game it asks whether it may keep things on this device. If you
+    accept, it keeps your settings (keys, volume, vibration, layout, which tips you have seen),
+    your rider's name, your best distance and streak, your offline progress and whether sound is
+    on, in your browser's local storage, and signing in sets a cookie. If you decline, nothing is
+    kept: settings last until you close the page, and sign-in is off. Either way the tab keeps a
+    short-lived token so a dropped connection can rejoin your rider; it is gone when you close the
+    tab. Change your choice any time under Settings → Cookies. There is no tracking, no
+    advertising and nothing from other companies.</p>
+  <p>So the game can start without a network and update cleanly, your browser keeps a copy of the
+    game's own files (pages, code, pictures) in its offline cache, whatever you chose above. It holds
+    nothing about you, and a new version replaces it.</p>
+
+  <h2>Your email address</h2>
+  <p>When you sign in, your address is used once: to send you a 6-digit code. It is not stored. We keep
+    only a keyed hash of it (HMAC-SHA256), which lets us recognise the same address next time but can't be
+    turned back into it. The email is sent by our own mail server, which holds it in memory until it
+    is delivered, for 15 minutes at most, and keeps no list of addresses.</p>
+
+  <h2>What we keep</h2>
+  <ul>
+    <li>Your account: the hash of your address, your display name, your saved settings, your
+      progress (km ridden, players knocked off, falls) and the day you signed up. Once you save a
+      name, the public leaderboard shows it with your km, players knocked off and falls (in all, this week
+      and this month); deleting your
+      account takes it off. The About page shows how many riders signed up and how far they rode in
+      total.</li>
+    <li>Sign-in codes (hashed), for 10 minutes plus an hour for rate limits.</li>
+    <li>Sessions (hashed), for up to 90 days, in a cookie used only to keep you signed in.</li>
+  </ul>
+  <p>While you play, the server knows your rider's position and actions and your IP address, in
+    memory only. The address is used to limit connections and to tell guests apart when it counts
+    players knocked off. Logs never
+    contain email addresses, codes, session tokens, names or IP addresses. While a race you created
+    is open and not private, the list of open races shows your rider's name.</p>
+
+  <h2>Deleting</h2>
+  <p>"Delete account" on your profile removes your account, name, settings, progress and sessions at
+    once. Backups, kept in case the database breaks, still hold them for about a month. Declining cookies removes everything the game kept on this device.</p>
+
+  <p><a href="./">Back to the game</a></p>
+</body>
+</html>

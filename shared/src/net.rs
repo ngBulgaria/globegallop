@@ -1,0 +1,1146 @@
+//! Client-side netcode, kept free of I/O so it is unit-testable:
+//!
+//! - **Prediction:** the local rider is moved immediately with the player's
+//!   input using the same [`Rider::step`] as the server.
+//! - **Reconciliation:** each snapshot carries the server's state for the
+//!   local rider plus the last input it applied; the client takes that state
+//!   and replays the inputs the server has not seen yet.
+//! - **Interpolation:** other riders are drawn a little in the past
+//!   ([`INTERPOLATION_DELAY_TICKS`]), blended between the two snapshots
+//!   around that time, so they move smoothly despite network jitter.
+//! - **Watching:** a spectator has no rider: `me` is whoever the server
+//!   says we follow, interpolated like everyone else and drawn first.
+//! - **Racing (M19):** the same, on a lap track: nobody moves before GO, in
+//!   the prediction too. Once we finished, the server steers our horse, and
+//!   when it has left the race we watch the others.
+
+use std::collections::{BTreeMap, BTreeSet, VecDeque};
+
+use crate::magic::{Entity, Orb, Spell, rocket_target};
+use crate::protocol::RaceStart;
+use crate::protocol::{ClientMsg, INTEREST_RADIUS, RiderView, Snapshot, Standings, Welcome};
+use crate::race::{RaceView, countdown_ticks};
+use crate::rider::{Input, Rider, Surroundings};
+use crate::sim::{Event, in_kick_reach, kick_aim};
+use crate::tuning::HORSE_STOP_DECELERATION;
+use crate::world::{World, signed_delta};
+
+/// How far in the past other riders are drawn, in server ticks (100 ms at 20 Hz).
+pub const INTERPOLATION_DELAY_TICKS: f64 = 2.0;
+/// Unacknowledged inputs kept for replay (10 s at 20 Hz).
+const MAX_PENDING: usize = 200;
+/// Snapshots kept for interpolation.
+const SNAPSHOT_BUFFER: usize = 20;
+/// Others are moved on to our own time by at most this much (seconds), so
+/// a stalled connection doesn't fling them ahead.
+const MAX_LEAD_S: f64 = 0.5;
+/// Moves bigger than this between two states are teleports (respawns): not blended.
+const TELEPORT_DISTANCE: f32 = 30.0;
+/// When the server corrects where our rider is (an input came late or not
+/// at all), the picture follows within this time (ms) instead of jumping.
+const EASE_MS: f64 = 200.0;
+
+pub struct NetClient {
+    pub world: World,
+    pub my_id: u32,
+    /// Seconds per tick.
+    pub dt: f32,
+    me: Rider,
+    prev_me: Rider,
+    /// How far from where our rider is we still drew them at `eased_at`
+    /// (client time, ms), along the road and sideways; gone after `EASE_MS`.
+    ease: (f64, f32),
+    eased_at: f64,
+    has_state: bool,
+    around: Surroundings,
+    gaps: (Option<f32>, Option<f32>),
+    next_seq: u32,
+    /// Inputs not yet applied by the server, with the kick side we predicted.
+    pending: VecDeque<(u32, Input, f32)>,
+    snapshots: VecDeque<Snapshot>,
+    /// Client time (ms) minus server time (ms) as seen in arriving snapshots.
+    clock_offset_ms: Option<f64>,
+    pub players: u16,
+    /// Display names of riders seen so far (the server sends each once).
+    pub names: BTreeMap<u32, String>,
+    /// Riders the server said are bots.
+    pub bots: BTreeSet<u32>,
+    /// The standings from the newest snapshot.
+    pub standings: Standings,
+    /// A spectator connection: nothing to predict, `me` is the followed rider.
+    pub spectator: bool,
+    racing: Option<Racing>,
+}
+
+/// The race we are in.
+struct Racing {
+    /// The last tick before GO.
+    go: u64,
+    /// The newest table, and the tick it was made.
+    view: RaceView,
+    at: u64,
+}
+
+impl NetClient {
+    pub fn new(welcome: &Welcome) -> Self {
+        let me = Rider::new(welcome.rider_id, 0.0, 0.0);
+        Self {
+            world: World::generate(welcome.world_seed as u64),
+            my_id: welcome.rider_id,
+            dt: 1.0 / welcome.tick_rate.max(1) as f32,
+            prev_me: me.clone(),
+            me,
+            ease: (0.0, 0.0),
+            eased_at: 0.0,
+            has_state: false,
+            around: Surroundings::default(),
+            gaps: (None, None),
+            next_seq: 1,
+            pending: VecDeque::new(),
+            snapshots: VecDeque::new(),
+            clock_offset_ms: None,
+            players: 0,
+            names: BTreeMap::new(),
+            bots: BTreeSet::new(),
+            standings: Standings::default(),
+            spectator: welcome.spectator,
+            racing: None,
+        }
+    }
+
+    /// Riding in a race, from the server's `RaceStart`.
+    pub fn race(start: RaceStart) -> Self {
+        let mut client = Self::new(&Welcome {
+            protocol: crate::protocol::PROTOCOL_VERSION,
+            world_id: 0,
+            rider_id: start.rider_id,
+            session_token: [0; 16],
+            world_seed: start.seed,
+            tick_rate: start.tick_rate,
+            name: None,
+            spectator: false,
+        });
+        client.world = World::laps(start.seed as u64, start.race.rules.lap_chunks);
+        client.racing = Some(Racing {
+            go: countdown_ticks(start.tick_rate) as u64,
+            view: start.race,
+            at: 0,
+        });
+        client
+    }
+
+    /// The race as of the tick our own rider is at (none: the endless road).
+    pub fn race_view(&self) -> Option<RaceView> {
+        let race = self.racing.as_ref()?;
+        let mut view = race.view.clone();
+        if view.over || self.snapshots.is_empty() {
+            return Some(view);
+        }
+        let now = self.my_tick();
+        view.countdown = ((race.go as f64 - now) * self.dt as f64).max(0.0) as f32;
+        view.time = ((now - race.go as f64) * self.dt as f64).max(0.0) as f32;
+        let since = ((now - race.at as f64) * self.dt as f64).max(0.0) as f32;
+        view.ends_in = view.ends_in.map(|t| (t - since).max(0.0));
+        Some(view)
+    }
+
+    /// We crossed the finish line: the server steers.
+    fn finished(&self) -> bool {
+        let lines = self.racing.iter().flat_map(|r| &r.view.lines);
+        lines
+            .filter(|l| l.id == self.my_id)
+            .any(|l| l.finish.is_some())
+    }
+
+    /// Does a rider move in tick `tick` (nobody does before GO)?
+    fn runs(&self, tick: u64) -> bool {
+        self.racing.as_ref().is_none_or(|r| tick > r.go)
+    }
+
+    /// The predicted local rider.
+    pub fn me(&self) -> &Rider {
+        &self.me
+    }
+
+    /// Pull and drafting from the newest snapshot.
+    pub fn around(&self) -> Surroundings {
+        self.around
+    }
+
+    /// Distance to the nearest rider ahead / behind, from the newest snapshot.
+    pub fn gaps(&self) -> (Option<f32>, Option<f32>) {
+        self.gaps
+    }
+
+    /// Orbs within view of the predicted rider, with whether each is there
+    /// (from the newest snapshot).
+    pub fn orbs(&self) -> Vec<(Orb, bool)> {
+        let taken: &[u32] = self.snapshots.back().map_or(&[], |s| &s.orbs_taken);
+        self.world
+            .orbs_near(self.me.s - INTEREST_RADIUS as f64, 2.0 * INTEREST_RADIUS)
+            .into_iter()
+            .map(|o| (o, !taken.contains(&o.id)))
+            .collect()
+    }
+
+    /// Spell objects on the road, from the newest snapshot.
+    pub fn entities(&self) -> &[Entity] {
+        self.snapshots.back().map_or(&[], |s| &s.entities)
+    }
+
+    /// Riders other than me in the newest snapshot.
+    pub fn nearby(&self) -> usize {
+        // A spectator's snapshots also hold the followed rider (see on_snapshot).
+        let n = self.snapshots.back().map_or(0, |s| s.riders.len());
+        n.saturating_sub(self.spectator as usize)
+    }
+
+    /// One local tick at client time `now_ms`: predicts the local rider
+    /// (including starting a kick or jump) and returns the message to send,
+    /// with the rider a kick went at on screen (see [`NetClient::predict_kick`]).
+    pub fn step(&mut self, mut input: Input, now_ms: f64) -> ClientMsg {
+        if self.finished() {
+            input = Input::default();
+        }
+        let seq = self.next_seq;
+        self.next_seq = self.next_seq.wrapping_add(1);
+        let (aim, target) = if input.pressed(Input::KICK) {
+            self.predict_kick(input.steer(), now_ms)
+        } else {
+            (self.me.kick_side, None)
+        };
+        // A Fire Rocket isn't cast with nobody ahead in range (the server
+        // decides; we predict it from the riders as drawn).
+        let mut predicted = input;
+        if self.me.held == Some(Spell::Rocket) && self.predict_rocket_target(now_ms).is_none() {
+            predicted.buttons &= !Input::MAGIC;
+        }
+        self.pending.push_back((seq, predicted, aim));
+        if self.pending.len() > MAX_PENDING {
+            self.pending.pop_front();
+        }
+        self.prev_me = self.me.clone();
+        if self.has_state && self.runs(self.my_tick() as u64) {
+            self.me
+                .step(&predicted, aim, &self.around, &self.world, self.dt);
+            self.world.keep_near([self.me.s]);
+        }
+        ClientMsg::Input {
+            seq,
+            input,
+            target: target.unwrap_or(0),
+        }
+    }
+
+    /// Where a kick pressed at `now_ms` goes and whom it hits on screen:
+    /// the side from [`kick_aim`] and the closest rider in reach there,
+    /// among the others as drawn (moved on to our own time, see
+    /// [`NetClient::others_now`]). The server takes that rider within
+    /// [`crate::tuning::KICK_LEEWAY`]; if it picks another side anyway, its
+    /// state wins at the next reconciliation.
+    pub fn predict_kick(&self, steer: f32, now_ms: f64) -> (f32, Option<u32>) {
+        let me = &self.me;
+        let others: Vec<RiderView> = self
+            .others_now(now_ms, self.my_tick())
+            .into_iter()
+            .filter(|r| r.mounted && !r.airborne)
+            .collect();
+        let aim = kick_aim(
+            me.s,
+            me.x,
+            steer,
+            me.thunder,
+            others.iter().map(|r| (r.s, r.x)),
+        );
+        let target = others
+            .iter()
+            .map(|r| (r.id, signed_delta(me.s, r.s), r.x - me.x))
+            .filter(|&(_, ds, dx)| in_kick_reach(ds, dx, aim, me.thunder))
+            .min_by(|a, b| (a.1 * a.1 + a.2 * a.2).total_cmp(&(b.1 * b.1 + b.2 * b.2)))
+            .map(|(id, ..)| id);
+        (aim, target)
+    }
+
+    /// The rider a Fire Rocket cast at `now_ms` would go at, among the
+    /// others as drawn.
+    pub fn predict_rocket_target(&self, now_ms: f64) -> Option<u32> {
+        let others = self.others_now(now_ms, self.my_tick());
+        let targets = others
+            .iter()
+            .filter(|r| r.mounted && !r.airborne)
+            .map(|r| (r.id, r.s));
+        rocket_target(self.me.s, targets).map(|(id, _)| id)
+    }
+
+    /// The server tick our predicted rider is at: the newest snapshot plus
+    /// the inputs it hasn't applied yet (one per tick).
+    fn my_tick(&self) -> f64 {
+        self.snapshots.back().map_or(0.0, |s| s.tick as f64) + self.pending.len() as f64
+    }
+
+    /// The (fractional) server tick other riders are drawn at, at `now_ms`.
+    fn render_tick(&self, now_ms: f64) -> Option<f64> {
+        let offset = self.clock_offset_ms?;
+        Some((now_ms - offset) / self.tick_ms() - INTERPOLATION_DELAY_TICKS)
+    }
+
+    /// Applies a snapshot received at client time `now_ms`; returns its events.
+    pub fn on_snapshot(&mut self, mut snap: Snapshot, now_ms: f64) -> Vec<Event> {
+        // Names are sent only once, so keep them even from a late snapshot.
+        for info in std::mem::take(&mut snap.names) {
+            match info.name {
+                Some(name) => self.names.insert(info.id, name),
+                None => self.names.remove(&info.id),
+            };
+            if info.bot {
+                self.bots.insert(info.id);
+            } else {
+                self.bots.remove(&info.id);
+            }
+        }
+        if self
+            .snapshots
+            .back()
+            .is_some_and(|last| snap.tick <= last.tick)
+        {
+            return Vec::new(); // late or duplicate
+        }
+        self.standings = std::mem::take(&mut snap.standings);
+        if let Some(race) = &mut self.racing {
+            if let Some(view) = snap.race.take() {
+                race.view = view;
+                race.at = snap.tick;
+            }
+            if snap.you.id != self.my_id && !self.spectator {
+                // Our horse has left the race: from now on we watch.
+                self.spectator = true;
+                self.pending.clear();
+                self.has_state = false;
+            }
+        }
+
+        // Track the server clock, smoothed against jitter.
+        let sample = now_ms - snap.tick as f64 * self.tick_ms();
+        self.clock_offset_ms = Some(match self.clock_offset_ms {
+            Some(offset) if (sample - offset).abs() < 250.0 => offset + (sample - offset) * 0.05,
+            _ => sample,
+        });
+
+        // Reconcile: server state, then replay inputs it has not applied yet.
+        self.around = snap.around;
+        self.gaps = (snap.gap_ahead, snap.gap_behind);
+        self.players = snap.players;
+        let ack = snap.ack_seq;
+        self.pending.retain(|&(seq, ..)| seq_is_after(seq, ack));
+        let mut me = snap.you.clone();
+        for (tick, (_, input, aim)) in (snap.tick + 1..).zip(&self.pending) {
+            if self.runs(tick) {
+                me.step(input, *aim, &self.around, &self.world, self.dt);
+            }
+        }
+        if self.spectator {
+            // Interpolate the followed rider along with everyone else.
+            snap.riders.insert(0, RiderView::from(&snap.you));
+        }
+        if !self.has_state
+            || self.spectator
+            || signed_delta(self.me.s, me.s).abs() > TELEPORT_DISTANCE
+        {
+            self.prev_me = me.clone();
+            self.ease = (0.0, 0.0);
+        } else if self.me.is_mounted() && me.is_mounted() {
+            // The last tick moves along with the correction, and the picture
+            // is as far behind it as it was before.
+            let (ds, dx) = (me.s - self.me.s, me.x - self.me.x);
+            let (s, x) = self.eased(now_ms);
+            self.ease = (s - ds, x - dx);
+            self.eased_at = now_ms;
+            self.prev_me.s += ds;
+            self.prev_me.x += dx;
+        }
+        self.me = me;
+        self.has_state = true;
+
+        let events = snap.events.clone();
+        self.snapshots.push_back(snap);
+        while self.snapshots.len() > SNAPSHOT_BUFFER {
+            self.snapshots.pop_front();
+        }
+        events
+    }
+
+    /// Everyone to draw at client time `now_ms`: me first (blended between the
+    /// last two predicted ticks by `alpha`), then other riders interpolated.
+    pub fn view(&self, now_ms: f64, alpha: f32) -> Vec<RiderView> {
+        if self.spectator {
+            // The followed rider first; it may be missing from older snapshots
+            // just after switching to someone who wasn't in view.
+            let mut out = self.others_at(now_ms);
+            match out.iter().position(|r| r.id == self.me.id) {
+                Some(k) => out.swap(0, k),
+                None => out.insert(0, RiderView::from(&self.me)),
+            }
+            return out;
+        }
+        let mut me = lerp_view(
+            &RiderView::from(&self.prev_me),
+            &RiderView::from(&self.me),
+            alpha,
+        );
+        if me.mounted {
+            let (ds, dx) = self.eased(now_ms);
+            me.s += ds;
+            me.x += dx;
+            me.horse_s += ds;
+            me.horse_x += dx;
+        }
+        let mut out = vec![me];
+        // We are drawn between the last two predicted ticks.
+        let shown = self.my_tick() - 1.0 + alpha as f64;
+        out.extend(self.others_now(now_ms, shown));
+        out
+    }
+
+    /// What is left at `now_ms` of `ease`.
+    fn eased(&self, now_ms: f64) -> (f64, f32) {
+        let left = (1.0 - (now_ms - self.eased_at) / EASE_MS).clamp(0.0, 1.0);
+        (self.ease.0 * left, self.ease.1 * left as f32)
+    }
+
+    /// Other riders at `now_ms`, moved on from the (past) time they are
+    /// interpolated at to server tick `my_tick`, where our predicted rider
+    /// is: at gallop the gap is 2-4 m, so without this a rider level with us
+    /// would be drawn (and aimed at) a horse length behind.
+    fn others_now(&self, now_ms: f64, my_tick: f64) -> Vec<RiderView> {
+        let (others, at) = self.others_at_tick(now_ms);
+        let lead = ((my_tick - at) * self.dt as f64).clamp(0.0, MAX_LEAD_S) as f32;
+        others.into_iter().map(|r| moved_on(r, lead)).collect()
+    }
+
+    fn tick_ms(&self) -> f64 {
+        self.dt as f64 * 1000.0
+    }
+
+    fn others_at(&self, now_ms: f64) -> Vec<RiderView> {
+        self.others_at_tick(now_ms).0
+    }
+
+    /// Other riders interpolated a little in the past
+    /// ([`INTERPOLATION_DELAY_TICKS`]), and the server tick they are at.
+    fn others_at_tick(&self, now_ms: f64) -> (Vec<RiderView>, f64) {
+        let (Some(render_tick), Some(newest), Some(oldest)) = (
+            self.render_tick(now_ms),
+            self.snapshots.back(),
+            self.snapshots.front(),
+        ) else {
+            return (Vec::new(), 0.0);
+        };
+        if render_tick >= newest.tick as f64 {
+            return (newest.riders.clone(), newest.tick as f64);
+        }
+        if render_tick <= oldest.tick as f64 {
+            return (oldest.riders.clone(), oldest.tick as f64);
+        }
+        for (a, b) in self.snapshots.iter().zip(self.snapshots.iter().skip(1)) {
+            if (a.tick as f64..=b.tick as f64).contains(&render_tick) {
+                let t = (render_tick - a.tick as f64) / (b.tick - a.tick) as f64;
+                return (blend_views(&a.riders, &b.riders, t as f32), render_tick);
+            }
+        }
+        (newest.riders.clone(), newest.tick as f64)
+    }
+}
+
+/// A rider view `t` seconds on: a mounted rider at their speed; a loose
+/// horse coasting to a stop. (The person on foot stays: where they run
+/// isn't known from the view.)
+fn moved_on(mut r: RiderView, t: f32) -> RiderView {
+    if r.mounted {
+        let d = (r.speed * t) as f64;
+        r.s += d;
+        r.horse_s += d;
+    } else {
+        let v = r.horse_speed;
+        r.horse_s += (v * t).min(v * v / (2.0 * HORSE_STOP_DECELERATION)) as f64;
+    }
+    r
+}
+
+/// `true` if sequence number `a` comes after `b` (handles wrap-around).
+fn seq_is_after(a: u32, b: u32) -> bool {
+    (a.wrapping_sub(b) as i32) > 0
+}
+
+/// Blends two views of the same rider; teleports are not blended.
+pub fn lerp_view(a: &RiderView, b: &RiderView, t: f32) -> RiderView {
+    let along = |from: f64, to: f64| {
+        let d = signed_delta(from, to);
+        if d.abs() > TELEPORT_DISTANCE {
+            to
+        } else {
+            from + (d * t) as f64
+        }
+    };
+    let lerp = |from: f32, to: f32| from + (to - from) * t;
+    RiderView {
+        s: along(a.s, b.s),
+        x: if signed_delta(a.s, b.s).abs() > TELEPORT_DISTANCE {
+            b.x
+        } else {
+            lerp(a.x, b.x)
+        },
+        speed: lerp(a.speed, b.speed),
+        horse_s: along(a.horse_s, b.horse_s),
+        horse_x: lerp(a.horse_x, b.horse_x),
+        horse_speed: lerp(a.horse_speed, b.horse_speed),
+        height: lerp(a.height, b.height),
+        ..*b
+    }
+}
+
+/// Blends two lists of riders by id. Riders only in `cur` are shown as-is.
+pub fn blend_views(prev: &[RiderView], cur: &[RiderView], t: f32) -> Vec<RiderView> {
+    cur.iter()
+        .map(|b| match prev.iter().find(|a| a.id == b.id) {
+            Some(a) => lerp_view(a, b, t),
+            None => *b,
+        })
+        .collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::protocol::PROTOCOL_VERSION;
+    use crate::sim::Sim;
+    use crate::tuning::{
+        CANTER_SPEED, GALLOP_SPEED, PULL_MAX, SHIELD_TIME, SLIPSTREAM_BOOST, TROT_SPEED,
+    };
+
+    const SEED: u32 = 6;
+
+    /// The test world, without orbs, mud or falling trees and rocks: those
+    /// are decided by the server alone (like being kicked), so they would
+    /// break exact matches. Rocks, cliffs, rain and bridges stay: those are
+    /// predicted.
+    fn world() -> World {
+        let mut chunk = (*World::generate(SEED as u64).chunk(0)).clone();
+        chunk.orbs.clear();
+        chunk.hazards.sites.clear();
+        let rocks = chunk
+            .obstacles
+            .iter()
+            .copied()
+            .filter(|o| o.kind == crate::obstacles::ObstacleKind::Rock)
+            .collect();
+        World::from_chunk(chunk).with_obstacles(rocks)
+    }
+
+    fn welcome(id: u32) -> Welcome {
+        Welcome {
+            protocol: PROTOCOL_VERSION,
+            world_id: 1,
+            rider_id: id,
+            session_token: [0; 16],
+            world_seed: SEED,
+            tick_rate: 20,
+            name: None,
+            spectator: false,
+        }
+    }
+
+    /// Varied input: analog steering (quantized like the client does),
+    /// bursts of brake pumping, and kick and jump presses now and then.
+    fn input_for(tick: u32) -> Input {
+        let mut buttons = 0;
+        if tick % 80 < 20 && tick.is_multiple_of(3) {
+            buttons |= Input::BRAKE;
+        }
+        if tick.is_multiple_of(29) {
+            buttons |= Input::KICK;
+        }
+        if tick % 47 == 5 {
+            buttons |= Input::JUMP;
+        }
+        Input {
+            steer: Input::quantize_steer(((tick % 23) as f32 / 11.0) - 1.0),
+            buttons,
+        }
+    }
+
+    fn snapshot_of(sim: &Sim, id: u32, ack_seq: u32) -> Snapshot {
+        let i = sim.index_of(id).unwrap();
+        Snapshot {
+            tick: sim.tick,
+            ack_seq,
+            around: sim.surroundings(i),
+            you: sim.riders[i].clone(),
+            riders: sim
+                .riders
+                .iter()
+                .filter(|r| r.id != id)
+                .map(RiderView::from)
+                .collect(),
+            events: vec![],
+            players: 1,
+            gap_ahead: sim.gaps(i).0,
+            gap_behind: sim.gaps(i).1,
+            orbs_taken: sim.taken_orbs().collect(),
+            entities: sim.entities.clone(),
+            names: vec![],
+            standings: Default::default(),
+            race: None,
+        }
+    }
+
+    /// Two players and a bot in a race, and the first one's client.
+    fn racing() -> (crate::race::Race, Sim, NetClient) {
+        let rules = crate::race::RaceRules::new(1, 3);
+        let (race, sim) = crate::race::Race::new(rules, 5, 20, &[8, 9], 1);
+        let client = NetClient::race(RaceStart {
+            seed: 5,
+            tick_rate: 20,
+            rider_id: 8,
+            race: race.view(),
+        });
+        (race, sim, client)
+    }
+
+    #[test]
+    fn prediction_is_exact_through_the_countdown_of_a_race() {
+        let (mut race, mut sim, mut client) = racing();
+        assert_eq!(client.race_view().unwrap().countdown, 5.0);
+        let latency = 4;
+        let mut in_flight: VecDeque<(u32, Input)> = VecDeque::new();
+        let mut predicted = Vec::new();
+        race.step(&mut sim, &[Input::default(); 3], &[]);
+        client.on_snapshot(snapshot_of(&sim, 8, 0), 0.0);
+        for tick in 0..160 {
+            let ClientMsg::Input { seq, input, .. } =
+                client.step(input_for(tick), tick as f64 * 50.0)
+            else {
+                unreachable!()
+            };
+            predicted.push(client.me().clone());
+            in_flight.push_back((seq, input));
+            if in_flight.len() > latency {
+                let (seq, input) = in_flight.pop_front().unwrap();
+                let others = Input::default();
+                race.step(&mut sim, &[input, others, others], &[]);
+                assert_eq!(sim.riders[0], predicted[seq as usize - 1], "tick {tick}");
+                let mut snap = snapshot_of(&sim, 8, seq);
+                snap.race = Some(race.view());
+                client.on_snapshot(snap, tick as f64 * 50.0);
+            }
+        }
+        // On the grid until GO, then away (the input brakes just then): our
+        // own clock runs with our rider.
+        assert_eq!(predicted[98].s, predicted[0].s);
+        assert!(predicted[155].s > predicted[0].s + 10.0);
+        let view = client.race_view().unwrap();
+        assert_eq!(view.countdown, 0.0);
+        assert!((view.time - race.view().time - latency as f32 * 0.05).abs() < 1e-3);
+    }
+
+    #[test]
+    fn after_the_finish_the_server_steers_and_then_we_watch() {
+        let (mut race, mut sim, mut client) = racing();
+        let idle = Input::default();
+        while race.waiting() {
+            race.step(&mut sim, &[idle; 3], &[]);
+        }
+        sim.riders[0].respawn(race.view().rules.line(1) - 1.0, 0.0);
+        sim.riders[0].set_pace(GALLOP_SPEED);
+        race.step(&mut sim, &[idle; 3], &[]);
+        assert!(race.has_finished(8));
+        let mut snap = snapshot_of(&sim, 8, 0);
+        snap.race = Some(race.view());
+        client.on_snapshot(snap, 0.0);
+        let left = Input {
+            steer: -127,
+            buttons: Input::KICK,
+        };
+        let sent = client.step(left, 0.0);
+        assert!(matches!(sent, ClientMsg::Input { input, .. } if input == idle));
+        // Our horse is gone: the snapshots follow rider 9.
+        race.retire(&mut sim, 8);
+        race.step(&mut sim, &[idle; 2], &[]);
+        client.on_snapshot(snapshot_of(&sim, 9, 0), 50.0);
+        assert!(client.spectator);
+        assert_eq!(client.view(50.0, 0.0)[0].id, 9);
+        assert_eq!(client.me().id, 9);
+    }
+
+    /// Server applies each input `latency` ticks after the client predicted
+    /// it; after reconciliation the client must agree exactly with where the
+    /// server ends up once it has applied the same inputs. Rider `id` gets
+    /// `mine(tick)`; every other rider gets `others`. Returns the predictions.
+    fn assert_prediction_is_exact(
+        sim: Sim,
+        id: u32,
+        mine: impl Fn(u32) -> Input,
+        others: Input,
+        ticks: u32,
+    ) -> Vec<Rider> {
+        assert_prediction_is_exact_with_latency(sim, id, mine, others, ticks, 4)
+    }
+
+    /// With `latency` 0 every input is predicted with the very surroundings
+    /// (pull, wake) the server steps it with, so even changing ones match.
+    fn assert_prediction_is_exact_with_latency(
+        mut sim: Sim,
+        id: u32,
+        mine: impl Fn(u32) -> Input,
+        others: Input,
+        ticks: u32,
+        latency: usize,
+    ) -> Vec<Rider> {
+        let me = sim.index_of(id).unwrap();
+        let mut client = NetClient::new(&welcome(id));
+        client.world = sim.world.clone();
+        client.on_snapshot(snapshot_of(&sim, id, 0), 0.0);
+
+        let mut in_flight: VecDeque<(u32, Input)> = VecDeque::new();
+        let mut predicted = Vec::new();
+        for tick in 0..ticks {
+            let ClientMsg::Input { seq, input, .. } = client.step(mine(tick), tick as f64 * 50.0)
+            else {
+                unreachable!()
+            };
+            predicted.push(client.me().clone());
+            in_flight.push_back((seq, input));
+            if in_flight.len() > latency {
+                let (seq, input) = in_flight.pop_front().unwrap();
+                let mut inputs = vec![others; sim.riders.len()];
+                inputs[me] = input;
+                sim.step(&inputs);
+                // Server state after input `seq` must equal the client's prediction for it.
+                assert_eq!(sim.riders[me], predicted[seq as usize - 1], "tick {tick}");
+                client.on_snapshot(snapshot_of(&sim, id, seq), tick as f64 * 50.0);
+            }
+        }
+        predicted
+    }
+
+    #[test]
+    fn prediction_matches_server_after_reconciliation() {
+        let mut sim = Sim::new(world(), 1, 20);
+        let id = sim.add_rider_at(10.0, 0.0);
+        let predicted = assert_prediction_is_exact(sim, id, input_for, Input::default(), 400);
+        assert!(predicted.last().unwrap().odometer > 150.0);
+        // The kicks and jumps really happened (and were predicted exactly).
+        assert!(predicted.iter().any(|r| r.kicking));
+        assert!(predicted.iter().any(|r| r.airborne));
+    }
+
+    #[test]
+    fn prediction_stays_exact_5000_km_down_the_road() {
+        // f64 positions (M16 D): ticks and replays far from the start line
+        // land on the same spot, to the bit.
+        let mut sim = Sim::new(world(), 1, 20);
+        let id = sim.add_rider_at(5_000_000.0, 0.0);
+        let predicted = assert_prediction_is_exact(sim, id, input_for, Input::default(), 400);
+        let moved = predicted.last().unwrap().s - 5_000_000.0;
+        assert!(moved > 150.0, "{moved}");
+    }
+
+    #[test]
+    fn prediction_is_exact_while_drafting() {
+        // The rider ahead rides as fast as the slipstream carries us, so
+        // we stay in it (prediction uses the newest snapshot's slipstream).
+        let mut sim = Sim::new(world(), 1, 20);
+        let id = sim.add_rider_at(20.0, 0.0);
+        sim.add_rider_at(24.0, 0.0);
+        for r in &mut sim.riders {
+            r.speed = CANTER_SPEED;
+        }
+        sim.riders[0].hold_pace(CANTER_SPEED);
+        sim.riders[1].hold_pace(CANTER_SPEED * (1.0 + SLIPSTREAM_BOOST));
+        assert!(sim.drafting(0));
+        // (Long enough to fill the charge, and all on the 200 m start
+        // straight: in a bend the two drift apart and the wake changes
+        // within the latency.)
+        let none = Input::default();
+        let predicted = assert_prediction_is_exact(sim, id, |_| none, none, 150);
+        assert!(predicted.last().unwrap().speed > CANTER_SPEED * 1.05);
+        assert_eq!(predicted.last().unwrap().tow, 1.0);
+    }
+
+    #[test]
+    fn prediction_is_exact_through_a_tow_charge_and_slingshot() {
+        let mut sim = Sim::new(world(), 1, 20);
+        let id = sim.add_rider_at(100.0, 0.0);
+        sim.add_rider_at(105.0, 0.0);
+        for r in &mut sim.riders {
+            r.speed = GALLOP_SPEED;
+        }
+        // Sit in the wake for 2 s (the brake holding us back just enough
+        // for the tow to keep us there, then creeping back), then steer out.
+        sim.riders[0].brake_level = 1.0 / 6.0;
+        sim.riders[0].brake_hold = 2.0;
+        let mine = |tick: u32| Input {
+            steer: if tick < 40 { 0 } else { 90 },
+            buttons: 0,
+        };
+        let ahead = Input::default();
+        let predicted = assert_prediction_is_exact_with_latency(sim, id, mine, ahead, 80, 0);
+        assert!(predicted[39].tow > 0.9, "{}", predicted[39].tow);
+        assert!(predicted.iter().any(|r| r.slingshot > 0.0));
+    }
+
+    #[test]
+    fn prediction_is_exact_while_casting_spells() {
+        use crate::magic::Spell;
+        for spell in Spell::ALL {
+            let mut sim = Sim::new(world(), 1, 20);
+            let id = sim.add_rider_at(100.0, 0.0);
+            // Out of kick reach, and shielded against the rocket: hits (and
+            // their points) come from the server only.
+            sim.add_rider_at(100.5, 7.0);
+            sim.riders[1].shield = SHIELD_TIME;
+            sim.riders[0].held = Some(spell);
+            let mine = |tick: u32| Input {
+                buttons: match tick {
+                    3 => Input::MAGIC,
+                    6 => Input::KICK,
+                    _ => 0,
+                },
+                ..Default::default()
+            };
+            let predicted = assert_prediction_is_exact(sim, id, mine, Input::default(), 120);
+            assert!(
+                predicted
+                    .iter()
+                    .all(|r| r.held.is_none() || r.held == Some(spell))
+            );
+            assert_eq!(predicted.last().unwrap().held, None, "{spell:?}");
+        }
+    }
+
+    #[test]
+    fn prediction_is_exact_over_rocks_pads_ramps_and_cliffs() {
+        use crate::obstacles::Obstacle;
+        use crate::world::Segment;
+        let flat = Segment {
+            curve: 0.0,
+            height: 0.0,
+        };
+        let world = World::from_segments(vec![flat; 1000])
+            .with_cliff(60, 7.0)
+            .with_obstacles(vec![
+                Obstacle::rock(150.0, 0.0),
+                Obstacle::pad(200.0, 0.0),
+                Obstacle::ramp(360.0, 0.0),
+                Obstacle::rock(620.0, 0.4),
+            ]);
+        let mut sim = Sim::new(world, 1, 20);
+        let id = sim.add_rider_at(100.0, 0.0);
+        // Full speed, then pumping the brake down to a trot (recorded on a
+        // copy, like a bot would press).
+        let mut copy = sim.clone();
+        let inputs: Vec<Input> = (0..900)
+            .map(|tick| {
+                let press = tick > 500 && copy.riders[0].brake_press_for(TROT_SPEED, 0.1);
+                let input = Input {
+                    buttons: if press { Input::BRAKE } else { 0 },
+                    ..Default::default()
+                };
+                copy.step(&[input]);
+                input
+            })
+            .collect();
+        let gallop = |tick: u32| inputs[(tick as usize).min(899)];
+        let predicted = assert_prediction_is_exact(sim, id, gallop, Input::default(), 900);
+        // Thrown by a rock, flew off the cliff, stumbled over a rock at trot.
+        assert!(predicted.iter().any(|r| !r.is_mounted()));
+        assert!(predicted.iter().any(|r| r.launch.is_some()));
+        assert!(predicted.iter().any(|r| r.stumble > 0.0));
+        // Two flights (cliff, ramp), each started on a tick of its own.
+        let launches = predicted
+            .windows(2)
+            .filter(|p| p[0].launch.is_none() && p[1].launch.is_some())
+            .count();
+        assert_eq!(launches, 2);
+    }
+
+    #[test]
+    fn prediction_is_exact_in_rain_and_through_a_broken_bridge() {
+        use crate::hazards::{Bridge, Hazards, Rain};
+        use crate::world::Segment;
+        let bend = |curve: f32| Segment { curve, height: 0.0 };
+        let mut segments = vec![bend(0.0); 1000];
+        for s in &mut segments[30..70] {
+            *s = bend(1.0 / 300.0);
+        }
+        let world = World::from_segments(segments).with_hazards(Hazards {
+            rain: vec![Rain {
+                s: 100.0,
+                length: 300.0,
+            }],
+            bridges: vec![Bridge {
+                s: 500.0,
+                length: 7.0,
+                beam_min: 4.0,
+                beam_max: 5.4,
+            }],
+            ..Default::default()
+        });
+        let mut sim = Sim::new(world, 1, 20);
+        let id = sim.add_rider_at(100.0, 0.0);
+        // Inputs that hold the centre line through the wet bend, recorded
+        // on a copy (steering against the push, which the rain makes
+        // stronger), then straight on into the hole.
+        let mut copy = sim.clone();
+        let inputs: Vec<Input> = (0..600)
+            .map(|_| {
+                let r = &copy.riders[0];
+                let steer = if r.s < 450.0 {
+                    (-r.x * 0.8).clamp(-1.0, 1.0)
+                } else {
+                    0.0
+                };
+                let press = r.s < 450.0 && r.brake_press_for(GALLOP_SPEED * 0.75, 0.1);
+                let input = Input {
+                    steer: Input::quantize_steer(steer),
+                    buttons: if press { Input::BRAKE } else { 0 },
+                };
+                copy.step(&[input]);
+                input
+            })
+            .collect();
+        let ride = |tick: u32| inputs[(tick as usize).min(599)];
+        // (Stops before the server gives a fresh horse: respawns are its call.)
+        let predicted = assert_prediction_is_exact(sim, id, ride, Input::default(), 530);
+        // Rode through the rain, then fell into the hole.
+        assert!(predicted.iter().any(|r| r.s > 400.0 && r.is_mounted()));
+        assert!(predicted.iter().any(|r| !r.is_mounted()));
+    }
+
+    #[test]
+    fn a_correction_is_eased_into_the_picture() {
+        let mut sim = Sim::new(world(), 1, 20);
+        let id = sim.add_rider_at(100.0, 0.0);
+        let right = Input {
+            steer: 127,
+            buttons: 0,
+        };
+        let mut client = NetClient::new(&welcome(id));
+        client.on_snapshot(snapshot_of(&sim, id, 0), 0.0);
+        let mut now = 0.0;
+        for seq in 1..=40 {
+            now += 50.0;
+            client.step(Input::default(), now);
+            sim.step(&[Input::default()]);
+            client.on_snapshot(snapshot_of(&sim, id, seq), now);
+        }
+        let exact = client.view(now, 1.0)[0].s;
+        assert!((exact - client.me().s).abs() < 1e-9, "nothing to ease yet");
+        // An input is late: the server rides a tick we didn't know of.
+        sim.step(&[right]);
+        client.on_snapshot(snapshot_of(&sim, id, 40), now);
+        let ahead = client.me().s - exact;
+        assert!(ahead > 0.4, "a tick further on: {ahead}");
+        let drawn = |at: f64| client.view(at, 1.0)[0];
+        assert!(
+            (drawn(now).s - exact).abs() < 1e-6,
+            "the picture doesn't jump"
+        );
+        let half = drawn(now + EASE_MS / 2.0);
+        assert!((half.s - exact - ahead / 2.0).abs() < 1e-3);
+        assert!((half.x - client.me().x / 2.0).abs() < 1e-3);
+        assert_eq!(drawn(now + EASE_MS).s, client.me().s);
+    }
+
+    #[test]
+    fn prediction_is_exact_with_pull() {
+        let mut sim = Sim::new(world(), 1, 20);
+        let id = sim.add_rider_at(100.0, 0.0);
+        sim.add_rider_at(1000.0, 0.0);
+        assert_eq!(sim.pull(0), 1.0 + PULL_MAX);
+        let gallop = |_| Input::default();
+        let predicted = assert_prediction_is_exact(sim, id, gallop, Input::default(), 120);
+        assert!(predicted.last().unwrap().speed > GALLOP_SPEED * 1.2);
+    }
+
+    #[test]
+    fn own_kick_and_jump_start_without_waiting_for_the_server() {
+        let mut sim = Sim::new(world(), 1, 20);
+        let id = sim.add_rider_at(100.0, 0.0);
+        let mut client = NetClient::new(&welcome(id));
+        client.on_snapshot(snapshot_of(&sim, id, 0), 0.0);
+        client.step(
+            Input {
+                buttons: Input::KICK,
+                ..Default::default()
+            },
+            0.0,
+        );
+        assert!(client.me().kicking);
+        for _ in 0..10 {
+            client.step(Input::default(), 0.0);
+        }
+        client.step(
+            Input {
+                buttons: Input::JUMP,
+                ..Default::default()
+            },
+            0.0,
+        );
+        assert!(client.me().airborne);
+        // A snapshot that hasn't seen these inputs yet keeps the prediction.
+        sim.tick += 1;
+        client.on_snapshot(snapshot_of(&sim, id, 0), 50.0);
+        assert!(client.me().airborne);
+    }
+
+    #[test]
+    fn predicted_kick_aims_at_a_rider_alongside() {
+        let mut sim = Sim::new(world(), 1, 20);
+        let id = sim.add_rider_at(100.0, 0.0);
+        sim.add_rider_at(100.0, -1.5);
+        let mut client = NetClient::new(&welcome(id));
+        client.on_snapshot(snapshot_of(&sim, id, 0), 0.0);
+        // Steering right, but the only rider in reach is on the left.
+        client.step(
+            Input {
+                steer: 127,
+                buttons: Input::KICK,
+            },
+            0.0,
+        );
+        assert_eq!(client.me().kick_side, -1.0);
+    }
+
+    #[test]
+    fn server_correction_wins_over_prediction() {
+        let mut sim = Sim::new(world(), 1, 20);
+        let id = sim.add_rider_at(100.0, 0.0);
+        let mut client = NetClient::new(&welcome(id));
+        client.on_snapshot(snapshot_of(&sim, id, 0), 0.0);
+        client.step(Input::default(), 0.0);
+        // Meanwhile on the server, someone knocked us off.
+        sim.riders[0].knock_off();
+        sim.tick += 1;
+        client.on_snapshot(snapshot_of(&sim, id, 0), 50.0);
+        assert!(!client.me().is_mounted());
+    }
+
+    #[test]
+    fn others_are_interpolated_between_snapshots() {
+        let mut sim = Sim::new(world(), 1, 20);
+        let me = sim.add_rider_at(0.0, 0.0);
+        sim.add_rider_at(50.0, 0.0);
+        sim.riders[1].speed = 20.0;
+        let mut client = NetClient::new(&welcome(me));
+        for k in 0..6 {
+            client.on_snapshot(snapshot_of(&sim, me, 0), k as f64 * 50.0);
+            sim.step(&[Input::default(), Input::default()]);
+        }
+        // Snapshots for ticks 0..=5 arrived at 0..250 ms. At 250 ms we draw
+        // tick 3 (two ticks behind the newest); halfway to the next tick at
+        // 275 ms. (Then moved on to our own time: see the next test.)
+        let at = |ms: f64| client.others_at(ms)[0].s;
+        let s3 = client.snapshots[3].riders[0].s;
+        let s4 = client.snapshots[4].riders[0].s;
+        assert!((at(250.0) - s3).abs() < 0.01);
+        assert!((at(275.0) - (s3 + s4) / 2.0).abs() < 0.01);
+        assert_eq!(client.view(275.0, 1.0)[0].id, me);
+    }
+
+    #[test]
+    fn others_are_drawn_moved_on_to_our_own_time() {
+        // On the server we gallop level with B. Each input reaches the
+        // server two ticks after we predicted it, so we are drawn 2 ticks
+        // ahead of the newest snapshot, and others are interpolated 2 ticks
+        // behind it: 0.2 s, 4.4 m at gallop.
+        let mut sim = Sim::new(world(), 1, 20);
+        let me = sim.add_rider_at(100.0, 0.0);
+        let b = sim.add_rider_at(100.0, 1.5);
+        for r in &mut sim.riders {
+            r.speed = GALLOP_SPEED;
+        }
+        let mut client = NetClient::new(&welcome(me));
+        client.on_snapshot(snapshot_of(&sim, me, 0), 0.0);
+        let mut in_flight = VecDeque::new();
+        let mut now = 0.0;
+        for tick in 1..=40 {
+            now = tick as f64 * 50.0;
+            let ClientMsg::Input { seq, input, .. } = client.step(Input::default(), now) else {
+                unreachable!()
+            };
+            in_flight.push_back((seq, input));
+            if in_flight.len() > 2 {
+                let (seq, input) = in_flight.pop_front().unwrap();
+                sim.step(&[input, Input::default()]);
+                client.on_snapshot(snapshot_of(&sim, me, seq), now);
+            }
+        }
+        let view = client.view(now, 1.0);
+        let drawn = signed_delta(view[0].s, view[1].s);
+        assert!(drawn.abs() < 0.3, "B drawn {drawn} m from level");
+        // Interpolated alone, B would be drawn a horse length behind.
+        let behind = signed_delta(view[0].s, client.others_at(now)[0].s);
+        assert!(behind < -3.0, "{behind}");
+        // So a kick goes at B, and names B for the server.
+        assert_eq!(client.predict_kick(0.0, now), (1.0, Some(b)));
+    }
+
+    #[test]
+    fn stale_snapshots_are_ignored() {
+        let sim = Sim::new(world(), 1, 20);
+        let mut client = NetClient::new(&welcome(1));
+        let mut sim = sim;
+        let id = sim.add_rider_at(0.0, 0.0);
+        let mut late = snapshot_of(&sim, id, 0);
+        sim.tick = 10;
+        client.on_snapshot(snapshot_of(&sim, id, 0), 0.0);
+        late.events = vec![Event::Remounted { rider: id }];
+        assert!(client.on_snapshot(late, 10.0).is_empty());
+    }
+
+    #[test]
+    fn respawn_is_not_blended() {
+        let a = RiderView::from(&Rider::new(1, 100.0, 0.0));
+        let b = RiderView::from(&Rider::new(1, 900.0, 3.0));
+        let v = lerp_view(&a, &b, 0.5);
+        assert_eq!((v.s, v.x), (900.0, 3.0));
+        // Normal moves blend, however far down the road.
+        let far = 9_000_000.0;
+        let c = RiderView::from(&Rider::new(1, far - 1.0, 0.0));
+        let d = RiderView::from(&Rider::new(1, far + 1.0, 0.0));
+        let v = lerp_view(&c, &d, 0.5);
+        assert!((v.s - far).abs() < 1e-6, "{}", v.s);
+    }
+
+    #[test]
+    fn sequence_numbers_wrap() {
+        assert!(seq_is_after(5, 4));
+        assert!(!seq_is_after(4, 4));
+        assert!(seq_is_after(2, u32::MAX - 1));
+        assert!(!seq_is_after(u32::MAX - 1, 2));
+    }
+
+    #[test]
+    fn a_spectator_draws_the_followed_rider_first() {
+        let mut sim = Sim::new(world(), 1, 20);
+        for k in 0..3 {
+            sim.add_rider_at(100.0 + k as f64 * 5.0, 0.0);
+        }
+        let mut client = NetClient::new(&Welcome {
+            spectator: true,
+            ..welcome(0)
+        });
+        client.world = sim.world.clone();
+        for t in 0..6 {
+            sim.step(&[Input::default(); 3]);
+            // The server switches from rider 2 to rider 3 halfway.
+            let target = if t < 3 { 2 } else { 3 };
+            client.on_snapshot(snapshot_of(&sim, target, 0), t as f64 * 50.0);
+            let view = client.view(t as f64 * 50.0, 0.0);
+            assert_eq!(view[0].id, target, "tick {t}");
+            assert_eq!(view.len(), 3, "everyone once");
+            assert_eq!(client.nearby(), 2);
+        }
+        assert_eq!(client.me().id, 3);
+    }
+}

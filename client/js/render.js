@@ -1,0 +1,931 @@
+// 3D renderer (three.js, WebGL). The road is a real 3D path built from the
+// world's curvature and heights (track.js); static geometry comes in cached
+// 100 m chunks (chunks.js); the sky, mountains and lights follow the camera
+// (sky.js); horses and riders are skinned low-poly models (models.js); flat
+// things like names and "+points" text go on a 2D overlay (overlay.js).
+//
+// The camera rides behind and above the player, looking down at the road
+// ahead. Positions are rebased on the camera every frame (floating origin),
+// so float precision is the same anywhere on the 20 km loop.
+
+import * as THREE from "../vendor/three/three.module.js";
+import { FOREST, SNOW, Track, WATER_DOWN, hash } from "./track.js";
+import { Chunks } from "./chunks.js";
+import { BillboardArt } from "./billboards.js";
+import { MeshBuilder, OBJECTS, RAMP } from "./scenery.js";
+import { Sky } from "./sky.js";
+import { FX_SHIELD, FX_SLINGSHOT, FX_STUMBLE, FX_THUNDER, FX_THUNDER_KICK, FX_WIND, Overlay, WAKE } from "./overlay.js";
+import {
+  Parts, buildModels, createHorse, createPerson, lookFor, paint, poseHorse, posePerson, setDetail,
+} from "./models.js";
+import { AutoQuality, ratiosFor } from "./quality.js";
+
+const DRAW_AHEAD = 1000; // m of road drawn ahead
+const DRAW_BEHIND = 40; // m behind the camera
+const SHOW_FROM = 500; // m of road ahead built before a new world is shown to somebody riding
+const CAMERA_HEIGHT = 5.0; // m above the road
+const CAMERA_BACK = 8.5; // m behind the player
+const CAMERA_FOLLOW = 0.8; // how much the camera follows the player sideways
+const CAMERA_JUMP_FOLLOW = 0.7; // how much the camera rises with my jump
+const CAMERA_SMOOTH = 8; // 1/s, how fast the camera settles to a new height
+const LOOK_AHEAD = 7; // m in front of the player the camera looks at
+const LOOK_HEIGHT = 1.2; // m above the road there
+const FOV = 52; // degrees, vertical, on landscape screens
+const FOV_PORTRAIT = 70;
+/// A slingshot widens the view by this many degrees, easing back over this many seconds.
+const SLINGSHOT_FOV = 7;
+const SLINGSHOT_FOV_TIME = 0.7;
+/// Hint at the wake of a rider up to this far ahead (metres), even out of it.
+const WAKE_HINT = 15;
+const FOG_NEAR = 140;
+const FOG_FAR = 1000;
+const MAX_PIXEL_RATIO = 2;
+const MAX_PIXEL_RATIO_TOUCH = 1.5; // phones: fewer pixels, steadier frame rate
+const SHAKE_TIME = 0.35; // s
+const STRIDE_BY_GAIT = [1.6, 2.2, 2.8, 3.4]; // m per gait cycle
+const RUN_STRIDE = 1.3; // m per running stride on foot
+const HORSE_REAR_TIME = 1.0; // s, a horse rears after losing its rider
+const TUMBLE_SPIN = 9; // rad/s while a thrown rider tumbles
+const ORB_HEIGHT = 1.3; // m above the road
+const ORB_RADIUS = 0.35; // m
+const VINE_FADE = 3; // s, a vine fades out over its last seconds
+const TREE_LEAN = 0.09; // rad: trees that will fall lean toward the road
+const TREE_DRAW = 700; // m ahead (and 60 m behind) standing hazard trees are drawn
+const BOULDER_DROP = 11; // m, boulders of a rockfall start this high
+const BOULDER_FROM = 9; // m beyond the road edge, on the site's side
+// Entity kinds and phases, as Game.entities() gives them.
+const ENTITY_TREE = 1;
+const ENTITY_BOULDER = 2;
+const ENTITY_ROCKET = 3;
+/// Fire Rocket flight speed (m/s), as `ROCKET_SPEED` in shared/src/tuning.rs:
+/// rockets are moved on by it between the 20 Hz updates.
+const ROCKET_SPEED = 60;
+const ROCKET_UP = 1.6; // m above the road
+const SMOKE_EVERY = 0.03; // s between trail puffs
+const PHASE_FALLING = 0;
+const PHASE_DOWN = 1;
+const MAX_SHADOWS = 160;
+const NAME_FULL = 40; // m: name tags are fully visible up to here
+const NAME_GONE = 70; // m: and faded out here
+const COARSE_POINTER = matchMedia("(pointer: coarse)");
+
+export class Renderer {
+  /// world: { segLen, halfWidth, rumbleWidth, kickWindup, kickDuration,
+  ///          kickZone, topSpeed, hazardNumbers ([fall, down, re-arm, tree
+  ///          length, deck]), road (RoadData: the static world near you) }
+  constructor(canvas, world) {
+    this.canvas = canvas;
+    this.stale = true; // the canvas was cleared (a new size): draw now, whatever else
+    this.gl = new THREE.WebGLRenderer({ canvas, antialias: true, powerPreference: "high-performance" });
+    this.scene = new THREE.Scene();
+    this.scene.fog = new THREE.Fog(0xffffff, FOG_NEAR, FOG_FAR);
+    this.camera = new THREE.PerspectiveCamera(FOV, 1, 0.3, 2600);
+    this.camera.rotation.order = "YXZ";
+    this.sky = new Sky(this.scene);
+    // What the boards beside the road show (M16 C); hud.js switches it to
+    // your milestone.
+    this.billboards = new BillboardArt(Math.min(8, this.gl.capabilities.getMaxAnisotropy()));
+    this.materials = makeMaterials(this.gl, this.billboards.texture);
+    this.statics = new THREE.Group();
+    this.scene.add(this.statics);
+    this.overlay = new Overlay(canvas);
+
+    // Soft round shadows under riders and orbs, one draw call for all.
+    const blob = new THREE.MeshBasicMaterial({
+      color: 0x000000, map: this.materials.shadow.map, transparent: true, opacity: 0.45, depthWrite: false,
+      polygonOffset: true, polygonOffsetFactor: -4, polygonOffsetUnits: -4,
+    });
+    this.blobs = new THREE.InstancedMesh(new THREE.PlaneGeometry(2, 2).rotateX(-Math.PI / 2), blob, MAX_SHADOWS);
+    this.blobs.frustumCulled = false;
+    this.blobs.renderOrder = 1;
+    this.scene.add(this.blobs);
+
+    this.orbGeometry = new THREE.IcosahedronGeometry(ORB_RADIUS, 2);
+    this.orbMaterial = new THREE.MeshBasicMaterial({ color: 0xb48cff });
+    this.glowMaterial = new THREE.SpriteMaterial({
+      map: glowTexture(), color: 0xc9a4ff, transparent: true, depthWrite: false, blending: THREE.AdditiveBlending,
+    });
+    this.orbs = [];
+    this.vineGeometry = vineGeometry();
+    this.vines = [];
+    this.trees = new Map(); // hazard site id -> tree mesh
+    this.boulders = new Map(); // entity id -> boulder mesh
+
+    this.meshes = new Map(); // rider id -> { key, horse, person }
+    this.m = new THREE.Matrix4();
+    this.q = new THREE.Quaternion();
+    this.e = new THREE.Euler(0, 0, 0, "YXZ");
+    this.v = new THREE.Vector3();
+    this.sc = new THREE.Vector3();
+    this.p = {};
+    this.quality = new AutoQuality(); // how sharp, by how fast frames are
+    this.setWorld(world);
+    this.resize();
+    this.warmUp();
+    addEventListener("resize", () => this.resize());
+  }
+
+  /// Readies what first shows up in the middle of a ride (a vine, a Fire
+  /// Rocket): the browser prepares a material when it is first drawn, which
+  /// would hold up that frame. The horses' shapes too.
+  warmUp() {
+    buildModels();
+    this.addVine().visible = false;
+    const rocket = rocketMesh().mesh;
+    rocket.visible = false;
+    this.scene.add(rocket);
+    this.gl.compile(this.scene, this.camera);
+  }
+
+  /// Switches to another world (e.g. the server's after connecting).
+  setWorld(world) {
+    this.chunks?.dispose();
+    for (const mesh of [...(this.trees?.values() ?? []), ...(this.boulders?.values() ?? [])]) {
+      this.scene.remove(mesh);
+      mesh.geometry.dispose();
+    }
+    this.trees?.clear();
+    this.boulders?.clear();
+    // Covered until it is built (see `uncover`), not popping up bit by bit.
+    this.covered = true;
+    this.canvas.classList.remove("ready");
+    this.world = world;
+    this.track = new Track(world);
+    [this.fallTime, this.downTime, this.rearmTime, this.treeLength] = world.hazardNumbers ?? [1.4, 12, 25, 10];
+    this.chunks = new Chunks(this.track, world, this.materials, this.statics);
+    this.ramps = [];
+    this.sites = [];
+    this.anim = new Map(); // rider id -> animation state
+    this.overlay.particles = [];
+    this.shake = 0;
+    this.lastCamU = null;
+    this.camY = null;
+  }
+
+  /// Fades the new world in once everything is there as far as `built` m
+  /// ahead: the whole view behind the menu, the closer part on a ride.
+  uncover(built, playing) {
+    if (!this.covered || built < (playing ? SHOW_FROM : DRAW_AHEAD)) return;
+    this.covered = false;
+    this.canvas.classList.add("ready");
+  }
+
+  resize() {
+    const w = innerWidth;
+    const h = innerHeight;
+    this.w = w;
+    this.h = h;
+    const full = Math.min(devicePixelRatio || 1, COARSE_POINTER.matches ? MAX_PIXEL_RATIO_TOUCH : MAX_PIXEL_RATIO);
+    const ratios = ratiosFor(full);
+    this.quality.setLevels(ratios.length);
+    const ratio = ratios[this.quality.level];
+    this.ratio = ratio;
+    this.gl.setPixelRatio(ratio);
+    this.gl.setSize(w, h, false);
+    this.camera.aspect = w / h;
+    this.baseFov = w / h < 1.2 ? FOV_PORTRAIT : FOV;
+    this.setFov(this.baseFov + SLINGSHOT_FOV * this.fovKickAmount());
+    // Names and points stay readable, however blurry the world behind them.
+    this.overlay.resize(w, h, Math.min(full, Math.max(1, ratio)));
+    this.stale = true;
+  }
+
+  /// A frame of a ride took `ms`: draws with fewer or more pixels from now
+  /// on if that calls for it (quality.js).
+  paced(ms) {
+    if (!this.covered && this.quality.frame(ms)) this.resize();
+  }
+
+  setFov(fov) {
+    this.camera.fov = fov;
+    this.camera.updateProjectionMatrix();
+    this.tanHalf = Math.tan((fov * Math.PI) / 360);
+  }
+
+  /// A slingshot: the view widens for a moment.
+  slingshotKick() {
+    this.fovKick = SLINGSHOT_FOV_TIME;
+  }
+
+  /// 0-1, eased: how far the slingshot's wider view is out.
+  fovKickAmount() {
+    const u = Math.max(0, (this.fovKick ?? 0) / SLINGSHOT_FOV_TIME);
+    return u * u * (3 - 2 * u);
+  }
+
+  /// The mounted rider on the ground ahead whose wake we ride in (the
+  /// strongest, as the sim judges it, from what we draw), or failing that the
+  /// nearest one a little ahead in about our line, as a hint where to go.
+  wakeLeader(view) {
+    const me = view.me;
+    if (!me.mounted || me.height > 0) return null;
+    let best = null;
+    let bestStrength = 0;
+    let hint = null;
+    let hintDs = WAKE_HINT;
+    for (const r of view.riders) {
+      if (r.id === me.id || !r.mounted || r.height > 0) continue;
+      const ds = r.s - me.s;
+      const dx = Math.abs(r.x - me.x);
+      if (ds <= WAKE.near || ds > WAKE_HINT) continue;
+      const along = ds >= WAKE.max ? 0 : ds < WAKE.fullFrom ? (ds - WAKE.near) / (WAKE.fullFrom - WAKE.near)
+        : ds <= WAKE.fullTo ? 1 : (WAKE.max - ds) / (WAKE.max - WAKE.fullTo);
+      const side = dx <= WAKE.core ? 1 : dx >= WAKE.halfWidth ? 0 : (WAKE.halfWidth - dx) / (WAKE.halfWidth - WAKE.core);
+      if (along * side > bestStrength) {
+        bestStrength = along * side;
+        best = r;
+      }
+      if (dx < 4 && ds < hintDs) {
+        hintDs = ds;
+        hint = r;
+      }
+    }
+    return best ?? hint;
+  }
+
+  /// A dust puff at a rider's position (hits, falls, trampling).
+  puff(rider, big = true, size = big ? 1.6 : 1) {
+    if (rider) this.overlay.add({ type: "puff", s: rider.s, x: rider.x, life: big ? 0.7 : 0.45, size });
+  }
+
+  /// A white impact ring where a kick or a landing hit.
+  flash(rider) {
+    if (rider) this.overlay.add({ type: "flash", s: rider.s, x: rider.x, life: 0.25 });
+  }
+
+  /// Text rising from a rider, e.g. "+162". `mine` makes it big and gold.
+  popup(rider, text, mine) {
+    if (rider) this.overlay.add({ type: "popup", s: rider.s, x: rider.x, life: 1.4, text, mine });
+  }
+
+  /// Holds the current picture for `ms` milliseconds (hit-stop).
+  hitStop(ms) {
+    this.frozenUntil = performance.now() + ms;
+  }
+
+  shakeCamera() {
+    this.shake = SHAKE_TIME;
+  }
+
+  /// view: { me (rider), riders (all, including me), bounty ({ id, value }
+  /// of the rider in view most worth unseating, or null), wake (0-1, how
+  /// strongly a slipstream tows me), boosted (bool), orbs ([{ s, x }] that
+  /// are there), entities ([{ kind, s, x, ttl }]), nameOf (id -> display
+  /// name), isBot (id -> bool: bots ride in grey), watching (me is a rider we
+  /// follow, not the player: no player outfit), playing (false: behind the
+  /// menu) }, interpolated.
+  /// frameDt: seconds since the last frame (0 while paused).
+  draw(view, frameDt) {
+    // Hit-stop: keep the last picture on screen for a moment.
+    if (performance.now() < (this.frozenUntil ?? 0) && !this.stale) return;
+    this.stale = false;
+    const { track, camera } = this;
+    const me = view.me;
+    this.myId = me.id;
+    this.playerId = view.watching ? null : me.id;
+    this.bounty = view.bounty;
+    this.animate(view.riders, frameDt);
+    const now = performance.now() / 1000;
+    if (this.fovKick > 0) {
+      this.fovKick = Math.max(0, this.fovKick - frameDt);
+      this.setFov(this.baseFov + SLINGSHOT_FOV * this.fovKickAmount());
+    }
+
+    // Camera: behind and above me, a little gait bob, a shake when hit.
+    const camU = me.s - CAMERA_BACK;
+    if (this.lastCamU !== null && Math.abs(camU - this.lastCamU) > 50) this.camY = null; // respawned
+    this.lastCamU = camU;
+    // The road near the camera (laid out afresh after a jump far away).
+    track.focus(camU);
+    track.road.keepNear(camU);
+    this.gatherNear(camU);
+    const myAnim = this.anim.get(me.id);
+    const bob = me.mounted ? [0.01, 0.03, 0.05, 0.07][me.gait] * Math.sin(myAnim.phase * 2) : 0;
+    this.shake = Math.max(0, this.shake - frameDt);
+    const jolt = this.shake / SHAKE_TIME;
+    const P = track.place(camU, me.x * CAMERA_FOLLOW, 0, this.p);
+    const origin = { x: P.x, z: P.z };
+    const camTarget = P.y + CAMERA_HEIGHT + me.height * CAMERA_JUMP_FOLLOW;
+    const meU = camU + CAMERA_BACK;
+    const T = track.place(meU + LOOK_AHEAD, me.x * 0.9, 0, {});
+    const lookTarget = T.y + LOOK_HEIGHT + me.height * 0.5;
+    const k = 1 - Math.exp(-CAMERA_SMOOTH * frameDt);
+    if (this.camY === null) {
+      this.camY = camTarget;
+      this.lookY = lookTarget;
+    } else {
+      this.camY += (camTarget - this.camY) * k;
+      this.lookY += (lookTarget - this.lookY) * k;
+    }
+    camera.position.set((Math.random() - 0.5) * 0.4 * jolt, this.camY + bob + (Math.random() - 0.5) * 0.25 * jolt, 0);
+    camera.lookAt(T.x - origin.x, this.lookY, T.z - origin.z);
+    camera.updateMatrixWorld();
+    this.origin = origin;
+    this.camU = camU;
+
+    const built = this.chunks.update(camU, DRAW_BEHIND, DRAW_AHEAD, origin, this.covered);
+    this.uncover(built, view.playing);
+    this.sky.update(0, this.camY, 0, 0, track.lowest, track.paletteAt(meU), this.scene.fog);
+
+    this.blobCount = 0;
+    this.drawRiders(view, now);
+    this.drawOrbs(view.orbs ?? [], now);
+    this.drawVines(view.entities ?? []);
+    this.drawHazards(view.entities ?? []);
+    this.drawRockets(view.entities ?? [], now);
+    this.blobs.count = this.blobCount;
+    this.blobs.instanceMatrix.needsUpdate = true;
+
+    this.gl.render(this.scene, camera);
+    this.drawOverlay(view, frameDt, now);
+  }
+
+  /// The ramps and hazard sites on the road around the camera.
+  gatherNear(camU) {
+    const road = this.track.road;
+    this.ramps = road.between("obstacles", camU - 40, camU + 120).filter((o) => o.kind === 3);
+    this.sites = road.between("sites", camU - 100, camU + TREE_DRAW + 100);
+  }
+
+  /// Where road position s, x m sideways and `up` m above the road lands,
+  /// relative to the camera's origin: { x, y, z, th } (th: road heading).
+  at(s, x, up, out = this.p) {
+    this.track.place(s, x, up, out);
+    out.x -= this.origin.x;
+    out.z -= this.origin.z;
+    return out;
+  }
+
+  /// Screen position of a point on the road, with pixels per metre there,
+  /// or null when it is behind the camera.
+  project = (s, x, up) => {
+    const p = this.at(s, x, up, {});
+    const v = this.v.set(p.x, p.y, p.z).applyMatrix4(this.camera.matrixWorldInverse);
+    const depth = -v.z;
+    if (depth < 0.5) return null;
+    v.applyMatrix4(this.camera.projectionMatrix);
+    return { sx: ((v.x + 1) / 2) * this.w, sy: ((1 - v.y) / 2) * this.h, scale: this.h / (2 * this.tanHalf * depth), depth };
+  };
+
+  /// Places `obj` at road position s, x sideways, `up` above the road,
+  /// facing along the road turned by `yaw`, pitched with the slope unless
+  /// it is in the air, leaning by `roll`.
+  placeObject(obj, s, x, up, yaw = 0, roll = 0) {
+    const p = this.at(s, x, up);
+    obj.position.set(p.x, p.y, p.z);
+    obj.rotation.set(up > 0.05 ? 0 : Math.atan(this.track.roadSlope(s)), -p.th + yaw, roll);
+    return p;
+  }
+
+  /// A soft shadow on the road at s, x: rx across, rz along.
+  blob(s, x, rx, rz, yaw = 0) {
+    if (this.blobCount >= MAX_SHADOWS) return;
+    const p = this.at(s, x, 0.04);
+    this.e.set(Math.atan(this.track.roadSlope(s)), -p.th + yaw, 0);
+    this.q.setFromEuler(this.e);
+    this.m.compose(this.v.set(p.x, p.y, p.z), this.q, this.sc.set(rx, 1, rz));
+    this.blobs.setMatrixAt(this.blobCount++, this.m);
+  }
+
+  /// Is (s, x) over the hole of a broken bridge (off its beam)?
+  inHole(s, x) {
+    for (const r of this.track.rivers) {
+      const d = s - r.s;
+      if (d >= 0 && d <= r.len && (x < r.beamMin || x > r.beamMax)) return true;
+    }
+    return false;
+  }
+
+  /// Height of a ramp's slope under (s, x), 0 off ramps (looks only).
+  rampLift(s, x) {
+    for (const r of this.ramps) {
+      const d = s - r.s;
+      if (d >= 0 && d <= r.len && x >= r.xMin && x <= r.xMax) return RAMP.height * (d / r.len);
+    }
+    return 0;
+  }
+
+  drawRiders(view, now) {
+    const { world } = this;
+    const seen = new Set();
+    for (const r of view.riders) {
+      seen.add(r.id);
+      const look = lookFor(r.id, r.id === this.playerId, view.isBot(r.id));
+      let entry = this.meshes.get(r.id);
+      if (!entry || entry.key !== look.key) {
+        if (entry) this.removeMeshes(entry);
+        entry = { key: look.key, horse: createHorse(look), person: createPerson(look) };
+        this.meshes.set(r.id, entry);
+        this.scene.add(entry.horse, entry.person);
+      }
+      const a = this.anim.get(r.id);
+      setDetail(entry.horse, (r.mounted ? r.s : r.horseS) - this.camU);
+      setDetail(entry.person, r.s - this.camU);
+      const fx = r.mounted ? r.effects : 0;
+      // Stumbling: the horse lurches from side to side.
+      const wobble = fx & FX_STUMBLE ? Math.sin(now * 28) * 0.5 : 0;
+      if (r.mounted) {
+        const kickAmount = !r.kicking ? 0
+          : r.kickTime < world.kickWindup ? r.kickTime / world.kickWindup
+            : Math.max(0, 1 - (r.kickTime - world.kickWindup) / (world.kickDuration - world.kickWindup));
+        // Riding up a ramp (too slowly to fly off it, or just before the lip).
+        const lift = r.height > 0 ? r.height : this.rampLift(r.s, r.x);
+        this.placeObject(entry.horse, r.s, r.x, lift, a.yaw, -(a.lean + wobble) * 0.12);
+        poseHorse(entry.horse, {
+          phase: a.phase, gait: r.gait, speed: r.speed, tuck: Math.min(1, r.height * 4), kick: kickAmount,
+          kickSide: r.kickSide, horseKick: (fx & FX_THUNDER_KICK) !== 0, time: now + r.id,
+        });
+        entry.person.visible = false;
+        const shrink = Math.max(0.4, 1 - r.height * 0.15);
+        this.blob(r.s, r.x, 0.55 * shrink, 1.25 * shrink, a.yaw);
+      } else {
+        // A horse that just lost its rider rears up once.
+        const rear = a.downFor < HORSE_REAR_TIME ? Math.sin((a.downFor / HORSE_REAR_TIME) * Math.PI) : 0;
+        // Fell through a broken bridge: horse and rider are in the river.
+        const sunk = this.inHole(r.s, r.x) ? 0.4 - WATER_DOWN : 0;
+        this.placeObject(entry.horse, r.horseS, r.horseX, sunk);
+        poseHorse(entry.horse, {
+          phase: a.horsePhase, gait: gaitForSpeed(r.horseSpeed), speed: r.horseSpeed, rear, riderless: true,
+          time: now + r.id,
+        });
+        if (!sunk) this.blob(r.horseS, r.horseX, 0.55, 1.25);
+        const back = r.horseS - r.s < 0;
+        const mode = a.spin ? "tumble" : r.running ? "run" : "lie";
+        this.placeObject(entry.person, r.s, r.x, sunk, mode === "run" && back ? Math.PI : 0);
+        posePerson(entry.person, { phase: a.phase, mode, spin: a.spin });
+        entry.person.visible = true;
+        if (!sunk) this.blob(r.s, r.x, 0.4, mode === "lie" ? 0.9 : 0.4);
+      }
+    }
+    for (const [id, entry] of this.meshes) {
+      if (seen.has(id)) continue;
+      this.removeMeshes(entry);
+      this.meshes.delete(id);
+    }
+  }
+
+  removeMeshes(entry) {
+    this.scene.remove(entry.horse, entry.person);
+    entry.horse.skeleton.dispose();
+    entry.person.skeleton.dispose();
+  }
+
+  drawOrbs(list, now) {
+    while (this.orbs.length < list.length) {
+      const ball = new THREE.Mesh(this.orbGeometry, this.orbMaterial);
+      const glow = new THREE.Sprite(this.glowMaterial);
+      glow.scale.set(2, 2, 1);
+      ball.add(glow);
+      this.scene.add(ball);
+      this.orbs.push(ball);
+    }
+    this.orbs.forEach((ball, i) => {
+      const o = list[i];
+      ball.visible = !!o;
+      if (!o) return;
+      const p = this.at(o.s, o.x, ORB_HEIGHT + Math.sin(now * 3 + o.s) * 0.12);
+      ball.position.set(p.x, p.y, p.z);
+      ball.rotation.y = now * 1.5;
+      this.blob(o.s, o.x, 0.35, 0.35);
+    });
+  }
+
+  /// Fire Rockets in flight: a small rocket with a flickering flame and a
+  /// smoke trail, moved on between updates; a fireball where one ends.
+  drawRockets(entities, now) {
+    this.rockets ??= new Map(); // id -> { mesh, flame, s, x, at (when s last changed), smokeAt }
+    const seen = new Set();
+    for (const e of entities) {
+      if (e.kind !== ENTITY_ROCKET) continue;
+      seen.add(e.id);
+      let r = this.rockets.get(e.id);
+      if (!r) {
+        r = { ...rocketMesh(), s: e.s, x: e.x, at: now, smokeAt: 0 };
+        this.scene.add(r.mesh);
+        this.rockets.set(e.id, r);
+      }
+      if (e.s !== r.s) Object.assign(r, { s: e.s, x: e.x, at: now });
+      const s = r.s + ROCKET_SPEED * Math.min(now - r.at, 0.06);
+      this.placeObject(r.mesh, s, r.x, ROCKET_UP);
+      r.flame.scale.set(1, 1, 0.8 + Math.random() * 0.6);
+      r.drawnS = s;
+      if (now - r.smokeAt > SMOKE_EVERY) {
+        r.smokeAt = now;
+        this.overlay.add({ type: "smoke", s: s - 0.4, x: r.x, up: ROCKET_UP, life: 0.5 });
+      }
+    }
+    for (const [id, r] of this.rockets) {
+      if (seen.has(id)) continue;
+      this.overlay.add({ type: "blast", s: r.drawnS ?? r.s, x: r.x, life: 0.55 });
+      this.scene.remove(r.mesh);
+      this.rockets.delete(id);
+    }
+  }
+
+  /// One more vine to draw (each fades on its own, so has its material).
+  addVine() {
+    const vine = new THREE.Mesh(this.vineGeometry, new THREE.MeshLambertMaterial({ vertexColors: true, transparent: true }));
+    this.scene.add(vine);
+    this.vines.push(vine);
+    return vine;
+  }
+
+  drawVines(entities) {
+    const list = entities.filter((e) => e.kind === 0 && e.ttl > 0);
+    while (this.vines.length < list.length) this.addVine();
+    this.vines.forEach((vine, i) => {
+      const e = list[i];
+      vine.visible = !!e;
+      if (!e) return;
+      this.placeObject(vine, e.s, e.x, 0.01);
+      vine.material.opacity = Math.min(1, e.ttl / VINE_FADE);
+    });
+  }
+
+  /// Hazard trees (standing and leaning toward the road, falling, lying
+  /// across it) and rockfall boulders (dropping in from the side, then on
+  /// the road).
+  drawHazards(entities) {
+    const fallen = new Map(); // site id -> its tree entity
+    for (const e of entities) if (e.kind === ENTITY_TREE) fallen.set(e.owner, e);
+    this.drawBoulders(entities.filter((e) => e.kind === ENTITY_BOULDER));
+    this.drawTrees(fallen);
+  }
+
+  /// Rockfall boulders: dropping in from the side of their site, then on
+  /// the road. Meshes are made as boulders appear and go with them.
+  drawBoulders(boulders) {
+    const edge = this.track.edge;
+    const seen = new Set();
+    for (const e of boulders) {
+      seen.add(e.id);
+      const site = this.sites.find((x) => x.id === e.owner);
+      const mesh = this.boulderMesh(e);
+      const falling = e.phase === PHASE_FALLING;
+      const u = falling ? Math.max(0, Math.min(1, (this.fallTime + this.downTime - e.ttl) / this.fallTime)) : 1;
+      const fromX = (site?.side ?? 1) * (edge + BOULDER_FROM);
+      const x = fromX + (e.x - fromX) * u;
+      this.placeObject(mesh, e.s, x, BOULDER_DROP * (1 - u * u), 0, (1 - u) * 5 * (site?.side ?? 1));
+      this.blob(e.s, x, 0.5 + 0.4 * u, 0.5 + 0.4 * u);
+    }
+    dropMeshes(this.scene, this.boulders, seen);
+  }
+
+  /// Boulder `e`'s mesh, made the first time it is seen.
+  boulderMesh(e) {
+    let mesh = this.boulders.get(e.id);
+    if (!mesh) {
+      const b = new MeshBuilder();
+      const h = hash(e.id * 31 + 5);
+      OBJECTS.boulder(b, 0, 0, 0, 1, (h % 628) / 100, this.track.paletteAt(e.s).lin, h);
+      mesh = new THREE.Mesh(b.geometry(), this.materials.scenery);
+      this.scene.add(mesh);
+      this.boulders.set(e.id, mesh);
+    }
+    return mesh;
+  }
+
+  /// Every tree site near the camera: leaning toward the road, falling,
+  /// lying across it, or cleared away (`fallen`: site id -> its tree
+  /// entity). Trees out of range go (built again on coming near).
+  drawTrees(fallen) {
+    const edge = this.track.edge;
+    const total = this.fallTime + this.downTime + this.rearmTime;
+    const shown = new Set();
+    for (const site of this.sites) {
+      if (site.kind !== 0) continue;
+      const d = site.s - this.camU;
+      if (d < -60 || d > TREE_DRAW) continue;
+      shown.add(site.id);
+      let mesh = this.trees.get(site.id);
+      if (!mesh) {
+        mesh = this.treeMesh(site);
+        this.scene.add(mesh);
+        this.trees.set(site.id, mesh);
+      }
+      const e = fallen.get(site.id);
+      // Cleared away: nothing until the site re-arms (then it stands again).
+      mesh.visible = !e || e.phase <= PHASE_DOWN;
+      if (!mesh.visible) continue;
+      let angle = TREE_LEAN;
+      if (e?.phase === PHASE_FALLING) {
+        const u = Math.max(0, Math.min(1, (total - e.ttl) / this.fallTime));
+        angle = TREE_LEAN + (Math.PI / 2 - TREE_LEAN) * u * u;
+      } else if (e) {
+        angle = Math.PI / 2;
+      }
+      const root = site.side * (edge + 1.5);
+      this.placeObject(mesh, site.s, root, 0.3 * Math.sin(angle), 0, site.side * angle);
+      const lying = Math.sin(angle);
+      const mid = root - site.side * this.treeLength * 0.55 * lying;
+      this.blob(site.s, mid, 1.6 + this.treeLength * 0.45 * lying, 1.6 - 0.6 * lying);
+    }
+    dropMeshes(this.scene, this.trees, shown);
+  }
+
+  /// A tree for a hazard site, standing upright at the origin, in the
+  /// region's kind and colours (the trunk is as long as the fallen tree).
+  treeMesh(site) {
+    const { a } = this.track.regionMix(site.s);
+    const h = hash(site.id * 17 + 3);
+    const kind = a === SNOW ? "snowpine" : a === FOREST && h % 2 ? "pine" : "tree";
+    const b = new MeshBuilder();
+    OBJECTS[kind](b, 0, 0, 0, this.treeLength, (h % 628) / 100, this.track.paletteAt(site.s).lin, h, 0);
+    return new THREE.Mesh(b.geometry(), this.materials.scenery);
+  }
+
+  /// Everything flat on top of the 3D picture.
+  drawOverlay(view, frameDt, now) {
+    const { overlay } = this;
+    overlay.clear();
+    const items = overlay.liveParticles(frameDt, this.project);
+    // The air wake of the rider ahead (drawn under everything else).
+    const leader = this.wakeLeader(view);
+    if (leader) overlay.wakeStreamers(this.project, leader, view.wake ?? 0, now);
+    for (const r of view.riders) {
+      const fx = r.mounted ? r.effects : 0;
+      const bounty = r.mounted && this.bounty?.id === r.id;
+      const stunned = !r.mounted && !r.running && !this.anim.get(r.id)?.spin;
+      const named = r.id !== this.myId && view.nameOf;
+      const aimed = r.mounted && view.rocketTarget === r.id;
+      if (!fx && !bounty && !stunned && !named && !aimed) continue;
+      const at = this.project(r.s, r.x, r.mounted ? r.height : 0);
+      if (!at) continue;
+      const { sx, sy, scale } = at;
+      const tag = named ? Math.min(1, (NAME_GONE - at.depth) / (NAME_GONE - NAME_FULL)) : 0;
+      if (!fx && !bounty && !stunned && !aimed && tag <= 0) continue;
+      items.push({
+        depth: at.depth,
+        draw: () => {
+          if (tag > 0) {
+            const up = r.mounted ? 0 : r.running ? -0.9 : -2.2; // lower over riders on foot
+            overlay.nameTag(sx, sy + up * scale, scale, view.nameOf(r.id), lookFor(r.id, false, view.isBot(r.id)).shirt, tag);
+          }
+          if (fx & FX_WIND) overlay.windTrail(sx, sy, scale, now);
+          if (fx & FX_SLINGSHOT) overlay.slingshotGust(sx, sy, scale, now);
+          if (fx & FX_THUNDER) overlay.sparks(sx, sy, scale, now);
+          if (fx & FX_SHIELD) overlay.shield(sx, sy, scale, now);
+          if (bounty) overlay.bountyMark(sx, sy, scale, this.bounty.value);
+          if (stunned) overlay.stars(sx, sy, scale, this.anim.get(r.id).phase);
+          if (aimed) overlay.reticle(sx, sy, scale, now);
+        },
+      });
+    }
+    items.sort((p, q) => q.depth - p.depth);
+    for (const item of items) item.draw();
+
+    const here = this.track.regionMix(this.camU + CAMERA_BACK);
+    const weight = (kind) => (here.a === kind ? 1 - here.u : 0) + (here.b === kind ? here.u : 0);
+    overlay.weather(weight(SNOW), weight(FOREST), view.rain ?? 0, frameDt);
+    if (view.me.mounted) {
+      // Speed lines from about 80% of top speed, more the stronger the
+      // slipstream.
+      const top = this.world.topSpeed;
+      const fast = Math.max(0, Math.min(1, (view.me.speed - 0.8 * top) / (0.5 * top)));
+      overlay.speedLines(Math.min(1, fast + 0.45 * (view.wake ?? 0)), view.boosted);
+    }
+  }
+
+  /// Per-rider gait phase, lean, heading and loose-horse phase, driven by
+  /// movement.
+  animate(riders, frameDt) {
+    const seen = new Set();
+    for (const r of riders) {
+      seen.add(r.id);
+      let a = this.anim.get(r.id);
+      if (!a) {
+        a = { phase: Math.random() * 6, horsePhase: 0, lean: 0, yaw: 0, s: r.s, x: r.x, horseS: r.horseS,
+          mounted: r.mounted, downFor: r.mounted ? 0 : HORSE_REAR_TIME, spin: 0 };
+        this.anim.set(r.id, a);
+      }
+      if (frameDt > 0) {
+        const ds = r.s - a.s;
+        const dHorse = r.horseS - a.horseS;
+        if (Math.abs(ds) < 30) {
+          const stride = r.mounted ? STRIDE_BY_GAIT[r.gait] : RUN_STRIDE;
+          if (r.mounted || r.running) a.phase += (Math.abs(ds) / stride) * Math.PI * 2;
+          const vx = (r.x - a.x) / frameDt;
+          const lean = r.mounted ? Math.max(-1, Math.min(1, vx / 5)) : 0;
+          const yaw = r.mounted ? -Math.atan2(vx, Math.max(3, r.speed)) * 0.8 : 0;
+          const follow = Math.min(1, frameDt * 8);
+          a.lean += (lean - a.lean) * follow;
+          a.yaw += (Math.max(-0.5, Math.min(0.5, yaw)) - a.yaw) * follow;
+        }
+        if (!r.mounted && Math.abs(dHorse) < 30) a.horsePhase += (Math.abs(dHorse) / 2.6) * Math.PI * 2;
+        if (r.mounted) a.horsePhase = a.phase;
+        if (!r.mounted && !r.running) a.phase += frameDt * 3; // stunned stars keep spinning
+      }
+      a.downFor = r.mounted ? 0 : a.mounted ? 0 : a.downFor + frameDt;
+      a.mounted = r.mounted;
+      // A thrown rider cartwheels while still sliding forward.
+      a.spin = !r.mounted && r.speed > 0.5 && !r.running ? a.spin + frameDt * TUMBLE_SPIN : 0;
+      a.s = r.s;
+      a.x = r.x;
+      a.horseS = r.horseS;
+    }
+    for (const id of this.anim.keys()) if (!seen.has(id)) this.anim.delete(id);
+  }
+}
+
+function gaitForSpeed(speed) {
+  return speed > 18 ? 3 : speed > 11 ? 2 : speed > 5 ? 1 : 0;
+}
+
+// ---- Materials and textures (made once) -----------------------------------------
+
+function makeMaterials(gl, billboardTexture) {
+  const aniso = Math.min(8, gl.capabilities.getMaxAnisotropy());
+  return {
+    terrain: new THREE.MeshLambertMaterial({ vertexColors: true, map: grassTexture(aniso) }),
+    road: new THREE.MeshLambertMaterial({ vertexColors: true, map: roadTexture(aniso) }),
+    decal: new THREE.MeshLambertMaterial({
+      vertexColors: true, polygonOffset: true, polygonOffsetFactor: -2, polygonOffsetUnits: -2,
+    }),
+    scenery: new THREE.MeshLambertMaterial({ vertexColors: true, side: THREE.DoubleSide }),
+    // Billboard faces: lit boards, so not shaded (fog still applies).
+    billboard: new THREE.MeshBasicMaterial({ map: billboardTexture }),
+    shadow: new THREE.MeshBasicMaterial({
+      color: 0x000000, map: blobTexture(), transparent: true, opacity: 0.3, depthWrite: false,
+      polygonOffset: true, polygonOffsetFactor: -4, polygonOffsetUnits: -4,
+    }),
+  };
+}
+
+/// A canvas of `w` x `h` filled per pixel by f(x, y) -> brightness 0-1.
+function dataTexture(w, h, f, aniso) {
+  const c = document.createElement("canvas");
+  c.width = w;
+  c.height = h;
+  const g = c.getContext("2d");
+  const img = g.createImageData(w, h);
+  for (let y = 0; y < h; y++) {
+    for (let x = 0; x < w; x++) {
+      const v = Math.max(0, Math.min(255, Math.round(f(x, y) * 255)));
+      const o = (y * w + x) * 4;
+      img.data[o] = v;
+      img.data[o + 1] = v;
+      img.data[o + 2] = v;
+      img.data[o + 3] = 255;
+    }
+  }
+  g.putImageData(img, 0, 0);
+  const t = new THREE.CanvasTexture(c);
+  t.wrapS = THREE.RepeatWrapping;
+  t.wrapT = THREE.RepeatWrapping;
+  t.anisotropy = aniso;
+  t.colorSpace = THREE.NoColorSpace; // brightness multiplier, not a colour
+  return t;
+}
+
+/// Tileable value noise on a `cells` grid, 0-1.
+function tileNoise(cells, seed) {
+  const r = (i, j) => {
+    let h = Math.imul(((i % cells) + cells) % cells, 73856093) ^ Math.imul(((j % cells) + cells) % cells, 19349663) ^ seed;
+    h = Math.imul(h ^ (h >>> 13), 0x5bd1e995);
+    return ((h ^ (h >>> 15)) >>> 0) / 4294967296;
+  };
+  return (u, v) => {
+    const x = u * cells;
+    const y = v * cells;
+    const i = Math.floor(x);
+    const j = Math.floor(y);
+    const fx = x - i;
+    const fy = y - j;
+    const sx = fx * fx * (3 - 2 * fx);
+    const sy = fy * fy * (3 - 2 * fy);
+    const a = r(i, j) + (r(i + 1, j) - r(i, j)) * sx;
+    const b = r(i, j + 1) + (r(i + 1, j + 1) - r(i, j + 1)) * sx;
+    return a + (b - a) * sy;
+  };
+}
+
+function grassTexture(aniso) {
+  const big = tileNoise(8, 1);
+  const mid = tileNoise(32, 2);
+  const fine = tileNoise(128, 3);
+  return dataTexture(256, 256, (x, y) => {
+    const u = x / 256;
+    const v = y / 256;
+    return 0.8 + big(u, v) * 0.08 + mid(u, v) * 0.08 + fine(u, v) * 0.1 - (Math.random() < 0.04 ? 0.08 : 0);
+  }, aniso);
+}
+
+function roadTexture(aniso) {
+  const mid = tileNoise(16, 4);
+  const fine = tileNoise(64, 5);
+  return dataTexture(128, 512, (x, y) => {
+    const u = x / 128;
+    const v = y / 512;
+    // Hoof-worn tracks along the middle of each lane.
+    const fromMiddle = Math.abs(((u * 4) % 1) - 0.5); // 0 in a lane's middle, 0.5 at its edges
+    const worn = Math.max(0, 1 - fromMiddle * 4) * 0.06;
+    const pebble = Math.random() < 0.025 ? (Math.random() < 0.5 ? -0.12 : 0.06) : 0;
+    return 0.84 + mid(u, v) * 0.08 + fine(u, v) * 0.08 - worn + pebble;
+  }, aniso);
+}
+
+function blobTexture() {
+  const c = document.createElement("canvas");
+  c.width = 64;
+  c.height = 64;
+  const g = c.getContext("2d");
+  const grad = g.createRadialGradient(32, 32, 0, 32, 32, 32);
+  grad.addColorStop(0, "rgba(255,255,255,1)");
+  grad.addColorStop(0.5, "rgba(255,255,255,0.7)");
+  grad.addColorStop(1, "rgba(255,255,255,0)");
+  g.fillStyle = grad;
+  g.fillRect(0, 0, 64, 64);
+  return new THREE.CanvasTexture(c);
+}
+
+function glowTexture() {
+  const c = document.createElement("canvas");
+  c.width = 64;
+  c.height = 64;
+  const g = c.getContext("2d");
+  const grad = g.createRadialGradient(32, 32, 0, 32, 32, 32);
+  grad.addColorStop(0, "rgba(255,255,255,1)");
+  grad.addColorStop(0.25, "rgba(255,255,255,0.5)");
+  grad.addColorStop(1, "rgba(255,255,255,0)");
+  g.fillStyle = grad;
+  g.fillRect(0, 0, 64, 64);
+  const t = new THREE.CanvasTexture(c);
+  t.colorSpace = THREE.SRGBColorSpace;
+  return t;
+}
+
+/// Shared parts of the Fire Rocket model (made on first use).
+let rocketParts = null;
+
+/// A Fire Rocket: red body, pale nose pointing ahead (-z, like the horse's
+/// head), four fins and a flame behind. Returns { mesh, flame }.
+function rocketMesh() {
+  if (!rocketParts) {
+    const along = new THREE.Matrix4().makeRotationX(Math.PI / 2);
+    const body = new THREE.CylinderGeometry(0.08, 0.08, 0.6, 10).applyMatrix4(along);
+    const nose = new THREE.ConeGeometry(0.08, 0.2, 10).applyMatrix4(new THREE.Matrix4().makeRotationX(-Math.PI / 2))
+      .translate(0, 0, -0.4);
+    const fin = new THREE.BoxGeometry(0.02, 0.16, 0.16).translate(0, 0.1, 0.24);
+    // Tip backward (+z); its base sits at the tail once placed.
+    const flame = new THREE.ConeGeometry(0.08, 0.45, 8).applyMatrix4(along);
+    rocketParts = {
+      body,
+      nose,
+      fin,
+      flame,
+      red: new THREE.MeshLambertMaterial({ color: 0xc8321e }),
+      pale: new THREE.MeshLambertMaterial({ color: 0xf0e6d2 }),
+      fire: new THREE.MeshBasicMaterial({ color: 0xffa62b, transparent: true, opacity: 0.9 }),
+    };
+  }
+  const p = rocketParts;
+  const mesh = new THREE.Group();
+  mesh.add(new THREE.Mesh(p.body, p.red), new THREE.Mesh(p.nose, p.pale));
+  for (let k = 0; k < 4; k++) {
+    const fin = new THREE.Mesh(p.fin, p.pale);
+    fin.rotation.z = (k * Math.PI) / 2;
+    mesh.add(fin);
+  }
+  // The flame flickers by stretching its holder, which sits at the tail.
+  const flameHolder = new THREE.Group();
+  flameHolder.position.z = 0.3;
+  const flame = new THREE.Mesh(p.flame, p.fire);
+  flame.position.z = 0.225;
+  flameHolder.add(flame);
+  mesh.add(flameHolder);
+  return { mesh, flame: flameHolder };
+}
+
+/// A tangle of vines lying across the road: a dark patch, arching loops
+/// and leaves.
+function vineGeometry() {
+  const p = new Parts();
+  p.ellipsoid([0, 0, 0], [1.25, 0.03, 0.32], 0, "#2c4a1a");
+  for (let k = 0; k < 5; k++) {
+    const arch = new THREE.TorusGeometry(0.26, 0.035, 5, 10, Math.PI);
+    const m = new THREE.Matrix4().compose(
+      new THREE.Vector3((k / 4 - 0.5) * 2, 0, (k % 2 ? 0.08 : -0.08)),
+      new THREE.Quaternion().setFromEuler(new THREE.Euler(0, 0.4 + k * 0.7, 0)),
+      new THREE.Vector3(1, 0.9, 1),
+    );
+    p.add(arch, m, 0, "#3f7a2a");
+    arch.dispose();
+  }
+  for (let k = 0; k < 7; k++) {
+    p.ellipsoid([(k / 6 - 0.5) * 1.9, 0.08, (k % 3 - 1) * 0.12], [0.12, 0.03, 0.06], 0, "#6cb84a", "#6cb84a", [0, k, 0]);
+  }
+  const g = paint(p.shape());
+  g.deleteAttribute("skinIndex");
+  g.deleteAttribute("skinWeight");
+  return g;
+}
+
+/// Removes and frees the meshes in `meshes` (id -> mesh) whose id is not in `keep`.
+function dropMeshes(scene, meshes, keep) {
+  for (const [id, mesh] of meshes) {
+    if (keep.has(id)) continue;
+    scene.remove(mesh);
+    mesh.geometry.dispose();
+    meshes.delete(id);
+  }
+}

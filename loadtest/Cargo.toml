@@ -1,0 +1,13 @@
+[package]
+name = "gallop-loadtest"
+description = "Opens many WebSocket clients against a Globe Gallop server"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish = false
+
+[dependencies]
+gallop-shared = { path = "../shared" }
+futures-util = { version = "0.3", default-features = false, features = ["sink"] }
+tokio = { version = "1", features = ["rt-multi-thread", "macros", "net", "sync", "time"] }
+tokio-tungstenite = "0.27"

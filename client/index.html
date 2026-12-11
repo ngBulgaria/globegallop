@@ -1,0 +1,414 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover, user-scalable=no">
+  <meta name="theme-color" content="#1b1410">
+  <meta name="mobile-web-app-capable" content="yes">
+  <meta name="apple-mobile-web-app-capable" content="yes">
+  <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+  <title>Globe Gallop</title>
+  <link rel="manifest" href="manifest.webmanifest">
+  <link rel="icon" href="icons/icon.svg" type="image/svg+xml">
+  <link rel="apple-touch-icon" href="icons/icon-180.png">
+  <link rel="stylesheet" href="game.css">
+</head>
+<body>
+  <canvas id="view"></canvas>
+
+  <div id="hud" hidden>
+    <div class="hud-info">
+      <div class="speedbar">
+        <div id="speed-fill"></div>
+        <div id="speed-mark" hidden></div>
+        <span id="speed-label">SPEED</span>
+      </div>
+      <div class="gaits" id="gaits">
+        <span>walk</span><span>trot</span><span>canter</span><span>gallop</span>
+      </div>
+      <div class="total km" title="Total km ridden"><b id="km">0.0</b><span>km</span></div>
+      <!-- In a race (race.js), instead of the km and the streak. -->
+      <div id="race-hud" class="total race-hud" hidden>
+        <b id="race-place">1st</b><span id="race-of"></span>
+        <b id="race-lap"></b><b id="race-time"></b>
+      </div>
+      <div class="stats">
+        <span class="streaks">★ <b id="streak">0</b> streak</span>
+        <span><b id="speed">0</b> km/h</span>
+        <span id="unseats-box" hidden>unseated <b id="unseats">0</b></span>
+        <span class="streaks">best ★ <b id="best">0</b></span>
+        <span id="net" class="net"></span>
+      </div>
+      <div id="drafting" class="badge" hidden>SLIPSTREAM<div class="tow"><i id="tow-fill"></i></div></div>
+    </div>
+    <div class="hud-buttons">
+      <button id="hud-settings" class="hud-btn" type="button" title="Settings" aria-label="Settings">⚙</button>
+      <button id="mute" class="hud-btn" type="button" aria-label="Sound on or off">🔊</button>
+      <button id="hud-quit" class="hud-btn" type="button" title="Back to the menu (Esc)" aria-label="Back to the menu">✕</button>
+    </div>
+  </div>
+  <div id="feed"></div>
+  <div id="gaps" hidden></div>
+  <div id="standings" hidden></div>
+
+  <div id="banner" hidden></div>
+  <div id="countdown" hidden></div>
+  <!-- Riding tips (tips.js), bottom centre. -->
+  <div id="tip" hidden><b>Tip</b> <span class="tip-text"></span></div>
+  <div id="error" hidden></div>
+  <button id="join-online" type="button" hidden>Online available — tap to join</button>
+  <!-- A new version took over while riding (M12): reload when you like. -->
+  <button id="update-ready" type="button" hidden>Update ready · tap to reload</button>
+
+  <!-- Watch mode: whom we follow, and buttons to pick someone else. -->
+  <div id="watchbar" hidden>
+    <div id="watch-find" class="find" hidden>
+      <ul id="watch-matches" class="matches up" hidden></ul>
+      <input id="watch-search" type="search" maxlength="20" placeholder="Find a rider" enterkeyhint="search"
+        spellcheck="false" aria-label="Find a rider to watch">
+    </div>
+    <div class="watch-who">
+      <span class="watch-label" id="watch-label">Spectating the leader</span>
+      <b id="watch-name">—</b>
+    </div>
+    <div class="watch-buttons">
+      <button id="watch-prev" type="button" title="Previous rider (←)">◀</button>
+      <button id="watch-best" type="button" title="Follow the leader (↑)">★ Leader</button>
+      <button id="watch-next" type="button" title="Next rider (→)">▶</button>
+      <button id="watch-search-open" type="button" title="Find a rider by name (/)">🔍</button>
+      <button id="watch-leave" type="button" title="Back to the menu (Esc)">✕</button>
+    </div>
+    <div id="watch-keys" class="key-hint">← → pick a rider · ↑ leader · Esc menu</div>
+  </div>
+
+  <!-- On-screen controls (touch, mouse, and a mirror of the keyboard):
+       visual only; input.js hit-tests them. -->
+  <div id="touch" hidden>
+    <div class="steer">
+      <div id="btn-left" class="btn arrow left">◀<span class="key">A</span></div>
+      <div id="btn-right" class="btn arrow right">▶<span class="key">D</span></div>
+    </div>
+    <div class="actions">
+      <div id="btn-brake" class="btn brake">BRAKE<span class="key">S</span></div>
+      <div id="btn-magic" class="btn magic empty" data-spell=""><b class="spell-icon">✦</b><span class="spell-name">MAGIC</span><span class="key">M</span></div>
+      <div id="btn-jump" class="btn jump">JUMP<span class="key">J</span></div>
+      <div id="btn-kick" class="btn kick">KICK<span class="key">K</span></div>
+    </div>
+  </div>
+
+  <!-- Settings (settings.js). Offline, the game pauses while it is open. -->
+  <div id="settings" class="panel" hidden>
+    <div class="settings-box" role="dialog" aria-label="Settings">
+      <h2>Settings</h2>
+      <div class="set-row">
+        <label for="set-volume">Volume</label>
+        <input id="set-volume" type="range" min="0" max="100" step="5">
+        <span id="set-volume-value" class="set-value">100%</span>
+      </div>
+      <label class="set-row check"><input id="set-left" type="checkbox"> Left-handed: steer on the right, buttons on the left</label>
+      <label id="set-vibrate-row" class="set-row check"><input id="set-vibrate" type="checkbox"> Vibrate when you unseat someone or are thrown</label>
+      <label class="set-row check"><input id="set-tips" type="checkbox"> Show tips while riding</label>
+      <button id="set-tips-again" class="link set-link" type="button">Show all tips again</button>
+      <button id="set-cookies" class="link set-link" type="button">Cookies…</button>
+      <div class="fine-only">
+        <h3>Keys</h3>
+        <div id="settings-keys"></div>
+      </div>
+      <p id="settings-note" class="settings-note"></p>
+      <div class="settings-buttons">
+        <button id="settings-reset" class="fine-only" type="button">Reset keys</button>
+        <button id="settings-close" type="button">Done</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- Cookies (storage.js): asked once, in the menu. -->
+  <div id="consent" hidden>
+    <p id="consent-why" class="consent-why" hidden>Signing in needs a cookie.</p>
+    <p>This game keeps your settings, name and best scores on this device, and a cookie while you
+      are signed in. No tracking, no ads. If you decline, nothing is saved and sign-in is off.
+      <a href="privacy.html" target="_blank">Privacy</a></p>
+    <div class="consent-buttons">
+      <button id="consent-no" type="button">Decline</button>
+      <button id="consent-yes" type="button">Accept</button>
+    </div>
+  </div>
+
+  <!-- The main menu, over the 3D scene. Upright: title on top, card at the
+       bottom; sideways: title left, card right (game.css). The card shows
+       one page at a time (menu.js); data-page opens one. -->
+  <div id="start">
+    <div class="menu">
+      <header class="brand">
+        <img class="brand-logo" src="icons/logo.svg" width="512" height="512" alt="">
+        <h1>Globe Gallop</h1>
+        <p class="tagline">Ride around the world</p>
+      </header>
+
+      <main id="menu-card" class="menu-card">
+        <section id="page-home" class="page">
+          <div class="play-pair">
+            <button id="ride" class="play" type="button" disabled>Endless</button>
+            <button class="play" type="button" data-page="race">Race</button>
+          </div>
+          <div class="menu-pair">
+            <button class="menu-btn" type="button" data-page="spectate"><span class="icon">👁</span>Spectate</button>
+            <button class="menu-btn" type="button" data-page="leaderboard"><span class="icon">🏆</span>Leaderboard</button>
+          </div>
+          <!-- Who you are: opens the profile (lobby.js). -->
+          <button id="chip" class="menu-btn chip" type="button" data-page="profile">
+            <span class="icon">🏇</span>
+            <span class="chip-text"><b id="chip-name">Guest rider</b><small id="chip-sub">Pick a name</small></span>
+            <span class="chip-more">›</span>
+          </button>
+          <div class="menu-small">
+            <button id="open-settings" type="button">⚙ Settings</button>
+            <button type="button" data-page="howto">❓ How to play</button>
+            <button type="button" data-page="about">ℹ About</button>
+          </div>
+        </section>
+
+        <!-- Racing others (room.js). -->
+        <section id="page-race" class="page" hidden>
+          <div class="page-head">
+            <button class="page-back" type="button" aria-label="Back">‹</button>
+            <h2>Race</h2>
+          </div>
+          <button id="race-create" class="play" type="button">Create a race</button>
+          <form id="race-form" class="field" autocomplete="off">
+            <label for="race-code">Or join with a code</label>
+            <div class="field-row">
+              <input id="race-code" type="text" placeholder="K7QM" enterkeyhint="go" spellcheck="false"
+                autocapitalize="characters">
+              <button type="submit">Join</button>
+            </div>
+          </form>
+          <p id="race-msg" class="name-hint"></p>
+          <h3>Open races</h3>
+          <ul id="races" class="board"></ul>
+          <p id="races-note" class="page-note">Loading…</p>
+        </section>
+
+        <section id="page-room" class="page" hidden>
+          <div class="page-head">
+            <button class="page-back" type="button" aria-label="Leave the race">‹</button>
+            <h2>Race <span id="room-code" class="room-code"></span></h2>
+          </div>
+          <div id="room-body" class="page" hidden>
+            <button id="room-share" class="menu-btn" type="button">Share link</button>
+            <div class="room-settings">
+              <label>Laps <select id="room-laps"><option>1</option><option>2</option><option selected>3</option><option>4</option><option>5</option><option>6</option><option>7</option><option>8</option><option>9</option><option>10</option></select></label>
+              <label>Km per lap <select id="room-km"><option selected>3</option><option>6</option><option>9</option><option>12</option></select></label>
+              <label>Bots <select id="room-bots"><option>0</option><option>1</option><option>2</option><option>3</option><option>4</option><option selected>5</option><option>6</option><option>7</option><option>8</option><option>9</option><option>10</option><option>11</option></select></label>
+              <label>Bot level <select id="room-level"><option value="easy">Easy</option><option value="medium" selected>Medium</option><option value="hard">Hard</option></select></label>
+              <label title="Not in the list of open races: only with the code or link">Private
+                <input id="room-private" type="checkbox"></label>
+            </div>
+            <p id="room-length" class="page-note"></p>
+            <ul id="room-members" class="board"></ul>
+            <div id="room-ready" class="tabs room-ready">
+              <button id="room-wait" type="button" aria-pressed="true">Wait for me</button>
+              <button id="room-yes" type="button" aria-pressed="false">Ready</button>
+            </div>
+            <button id="room-start" class="play" type="button">Start</button>
+          </div>
+          <p id="room-note" class="page-note" aria-live="polite"></p>
+        </section>
+
+        <section id="page-profile" class="page" hidden>
+          <div class="page-head">
+            <button class="page-back" type="button" aria-label="Back">‹</button>
+            <h2>Profile</h2>
+          </div>
+          <form id="name-form" class="field" autocomplete="off">
+            <label for="name-input">Your rider's name</label>
+            <div class="field-row">
+              <input id="name-input" type="text" maxlength="16" placeholder="Random name" enterkeyhint="done"
+                spellcheck="false" autocapitalize="words">
+              <button type="submit">Save</button>
+            </div>
+            <p id="name-hint" class="name-hint"></p>
+          </form>
+          <dl class="stats-list">
+            <div><dt>Km ridden <small id="stat-km-where"></small> <b id="place-km" class="place"></b></dt><dd id="stat-km">0.0</dd></div>
+            <div id="stat-unseats-row" hidden><dt>Players knocked off <b id="place-unseats" class="place"></b></dt><dd id="stat-unseats">0</dd></div>
+            <div id="stat-falls-row" hidden><dt>Falls <b id="place-falls" class="place"></b></dt><dd id="stat-falls">0</dd></div>
+            <div><dt>Best streak <small>on this device</small></dt><dd id="stat-streak">0</dd></div>
+            <div id="stat-since-row" hidden><dt>Riding since</dt><dd id="stat-since"></dd></div>
+          </dl>
+          <p id="stats-sign-in" class="page-note" hidden>Sign in to count the players you knock off and your
+            falls, keep your km on any device and get on the leaderboard. Bots don't count.</p>
+          <div id="account" class="account" hidden>
+            <div id="acct-guest">
+              <button id="acct-open" class="link" type="button">🔒 Sign in with email to lock your name</button>
+            </div>
+            <div id="acct-form" hidden>
+              <div class="lobby-row">
+                <input id="acct-email" type="email" placeholder="you@example.com" autocomplete="email"
+                  inputmode="email" spellcheck="false" autocapitalize="off">
+                <button id="acct-send" type="button">Send code</button>
+              </div>
+              <div id="acct-code-row" class="lobby-row" hidden>
+                <input id="acct-code" type="text" inputmode="numeric" maxlength="6" placeholder="6-digit code"
+                  autocomplete="one-time-code">
+                <button id="acct-verify" type="button">Sign in</button>
+              </div>
+              <p class="acct-note">Your name, km, knock-offs and falls show on the public leaderboard. Your email
+                is only used to send the code and is never stored
+                (<a href="privacy.html" target="_blank">privacy</a>).
+                <button id="acct-cancel" class="link" type="button">Cancel</button></p>
+            </div>
+            <div id="acct-signed" hidden>
+              🔒 <span id="acct-status">Signed in</span> ·
+              <button id="acct-logout" class="link" type="button">Sign out</button> ·
+              <button id="acct-logout-all" class="link" type="button">Sign out everywhere</button> ·
+              <button id="acct-delete" class="link" type="button">Delete account</button>
+            </div>
+            <p id="acct-msg" class="name-hint"></p>
+          </div>
+        </section>
+
+        <section id="page-spectate" class="page" hidden>
+          <div class="page-head">
+            <button class="page-back" type="button" aria-label="Back">‹</button>
+            <h2>Spectate</h2>
+          </div>
+          <p id="riding-now" class="page-note">Looking who is riding…</p>
+          <button id="watch" class="play" type="button">Follow the leader</button>
+          <!-- One rider by name (shown when the server answers /riders). -->
+          <div id="lobby-find" class="find field" hidden>
+            <label for="lobby-search">Or find a rider</label>
+            <input id="lobby-search" type="search" maxlength="20" placeholder="Rider's name"
+              enterkeyhint="search" spellcheck="false" aria-label="Find a rider to spectate">
+            <ul id="lobby-matches" class="matches" hidden></ul>
+          </div>
+        </section>
+
+        <section id="page-leaderboard" class="page" hidden>
+          <div class="page-head">
+            <button class="page-back" type="button" aria-label="Back">‹</button>
+            <h2>Leaderboard</h2>
+          </div>
+          <!-- leaderboard.js fills it in. -->
+          <div class="tabs">
+            <button type="button" data-by="km" aria-pressed="true">Km</button>
+            <button type="button" data-by="unseats" aria-pressed="false">Knock-offs</button>
+            <button type="button" data-by="falls" aria-pressed="false">Falls</button>
+          </div>
+          <div class="tabs small">
+            <button type="button" data-period="week" aria-pressed="false">This week</button>
+            <button type="button" data-period="month" aria-pressed="false">This month</button>
+            <button type="button" data-period="all" aria-pressed="true">All time</button>
+          </div>
+          <ol id="board-rows" class="board"></ol>
+          <p id="board-note" class="page-note">Loading…</p>
+          <div id="board-pager" class="pager" hidden>
+            <button id="board-prev" type="button" aria-label="Previous page">‹</button>
+            <span id="board-page">1 / 1</span>
+            <button id="board-next" type="button" aria-label="Next page">›</button>
+          </div>
+          <button id="board-you" class="board-you" type="button" title="To the page you are on" hidden></button>
+          <button id="board-join" class="menu-btn" type="button" data-page="profile" hidden></button>
+        </section>
+
+        <section id="page-howto" class="page" hidden>
+          <div class="page-head">
+            <button class="page-back" type="button" aria-label="Back">‹</button>
+            <h2>How to play</h2>
+          </div>
+          <div class="page-text">
+          <h3>Riding</h3>
+          <p class="keys-help" id="howto-keys"></p>
+          <p class="touch-help">Left thumb: ◀ ▶ steer. Right thumb: KICK, JUMP, MAGIC, and BRAKE to slow down (each tap takes a bit more off, then you speed up again), so you can brake while you bend.</p>
+          <p>You ride flat out. Leaving the road fast throws you off, and so does a rock: steer round or jump. Brake in mud or you'll slip.</p>
+          <h3>Kicking and scoring</h3>
+          <p>Kicks only reach a rider right beside you, left or right, not ahead or behind. Your streak grows as you ride; unseating riders adds points and a bounty of a quarter of their streak. Falling off ends it. Land on someone from a jump to unseat them too.</p>
+          <h3>Magic</h3>
+          <p>Ride through glowing orbs for a spell: Shield, Thunder Kick (your horse kicks, far to the side, and the rider stays down longer), Wind Gallop, Vine Trap or Fire Rocket (knocks off the nearest rider up to 40 m ahead, marked with a red ring; the closer, the surer). Cast it with MAGIC to pick up another.</p>
+          <h3>Slipstream and boosts</h3>
+          <p>Ride exactly behind someone: their slipstream tows you and charges up, and pulling out slings you past. Blue arrow pads give a burst of speed; wooden ramps throw you high and far (land with the steering centred for a boost, bigger the longer you flew, or on someone to unseat them). Kicking someone off gives you a burst of speed too. Fall behind and the pack pulls you back.</p>
+          <h3>The road</h3>
+          <p>Watch for leaning trees and rock slopes: they come down as riders near. In the rain bends push harder, so brake. At a broken bridge ride the narrow beam or jump the hole. Hit a cliff at speed with the steering centred for a big landing.</p>
+          <h3>Racing</h3>
+          <p>Race creates a race with your laps, lap length and bots (easy, medium or hard), or joins one by code, link or the list of open ones. Everyone taps Ready, then its creator starts it. You line up on the grid and nobody moves before GO. The rules are the same as on the endless road, but falling behind pulls you back only half as much, and a fresh horse comes where you fell. First over the line after the last lap wins, streaks don't matter. A minute after the first player finishes the race is over. Your km, knock-offs and falls count for your account.</p>
+          <h3>Progress</h3>
+          <p>The road never ends: your km ridden are your progress, and you ride in a herd. The big number at the top is your total km. Top left: who is first on the road, and who is just ahead of and behind you, with their km and how far away they are. Bots ride in grey and are marked ™. Sign in to keep your km, get on the leaderboard and come back where you belong. Knocking the same player off counts there once every 5 minutes; bots don't count.</p>
+          </div>
+        </section>
+
+        <section id="page-about" class="page" hidden>
+          <div class="page-head">
+            <button class="page-back" type="button" aria-label="Back">‹</button>
+            <h2>About</h2>
+          </div>
+          <div class="page-text">
+            <p>Globe Gallop is a multiplayer horseback brawler in your browser. Everyone rides the same
+              endless road around the world: gallop, grab magic, and kick the others off their horses.</p>
+          </div>
+          <!-- From the server's database (menu.js); hidden when it can't be reached. -->
+          <div id="about-totals" hidden>
+            <h3>The world so far</h3>
+            <dl class="stats-list">
+              <div><dt>Riders signed up</dt><dd id="total-riders">0</dd></div>
+              <div><dt>Km they rode together</dt><dd id="total-km">0.0</dd></div>
+              <div><dt>Times around the globe</dt><dd id="total-laps">0.00</dd></div>
+            </dl>
+          </div>
+          <div class="page-text">
+            <p>No account needed: sign in with your email only if you want to keep your name and km. No
+              tracking. It also works offline, with bots.</p>
+            <p><a href="privacy.html" target="_blank">Privacy</a> ·
+              <a href="nettest.html" target="_blank">Connection test</a></p>
+          </div>
+        </section>
+
+        <p id="start-msg">Loading…</p>
+      </main>
+
+      <div class="menu-notes">
+        <button id="install" class="pill" type="button" hidden>📲 Install the game</button>
+        <p id="ios-install" class="ios-install" hidden>📲 Install: tap Share, then Add to Home Screen
+          <button id="ios-install-close" class="link" type="button" aria-label="Hide">✕</button></p>
+      </div>
+    </div>
+  </div>
+
+  <!-- Leaving a ride (quit.js). Offline, the game pauses while it is open. -->
+  <div id="quit" class="panel" hidden>
+    <div class="settings-box quit-box" role="dialog" aria-label="Back to the menu">
+      <h2 id="quit-title">Back to the menu?</h2>
+      <p id="quit-text">This ends your ride and your streak.</p>
+      <div class="settings-buttons">
+        <button id="quit-yes" type="button">Quit</button>
+        <button id="quit-no" class="primary" type="button">Keep riding</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- After a race (race.js): the others may still be riding behind it. -->
+  <div id="results" class="panel" hidden>
+    <div class="settings-box results-box" role="dialog" aria-label="Race results">
+      <h2 id="results-title">Race over</h2>
+      <p id="results-note" class="settings-note"></p>
+      <table>
+        <thead><tr><th></th><th>Rider</th><th>Time</th><th>Best lap</th><th>Knock-offs</th></tr></thead>
+        <tbody id="results-rows"></tbody>
+      </table>
+      <div class="settings-buttons">
+        <button id="results-menu" type="button">Menu</button>
+        <button id="results-watch" type="button">Watch</button>
+        <button id="results-again" class="primary" type="button">Race again</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- A phone held upright, only once you go riding or spectating. -->
+  <div id="rotate">
+    <div class="phone">▯</div>
+    <p>Rotate your phone to play</p>
+    <button id="rotate-quit" class="pill" type="button">✕ Back to the menu</button>
+  </div>
+
+  <script type="module" src="js/main.js"></script>
+</body>
+</html>

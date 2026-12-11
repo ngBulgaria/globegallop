@@ -1,0 +1,15 @@
+:root {
+  color-scheme: dark;
+  font-family: system-ui, -apple-system, sans-serif;
+  background: #1b1410;
+  color: #f3e9dc;
+}
+body { margin: 0; }
+main { max-width: 36rem; margin: 0 auto; padding: 1.5rem; }
+h1 { margin: 0; color: #f2a541; }
+.sub { margin: .25rem 0 1.5rem; opacity: .7; }
+dl { display: grid; grid-template-columns: auto 1fr; gap: .4rem 1rem; }
+dt { opacity: .7; }
+dd { margin: 0; font-variant-numeric: tabular-nums; }
+.ok { color: #8fd694; }
+.bad { color: #ff7b6b; }

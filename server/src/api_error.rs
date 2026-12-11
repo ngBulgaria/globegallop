@@ -1,0 +1,122 @@
+//! Errors of the HTTP API, in one place: each kind has its status code and
+//! the `{"error": code, ...}` body the client reads (`client/js/account.js`).
+
+use axum::Json;
+use axum::http::{HeaderValue, StatusCode, header};
+use axum::response::{IntoResponse, Response};
+use serde_json::{Value, json};
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ApiError {
+    /// Sign-in is off (no SMTP configured).
+    Disabled,
+    BadEmail,
+    /// Asked too often: try again in this many seconds.
+    TooSoon {
+        retry_after: u64,
+    },
+    /// The code was wrong; this many tries are left.
+    WrongCode {
+        attempts_left: u32,
+    },
+    /// No code, or it expired or was used up.
+    Expired,
+    /// The mail server didn't take the email.
+    MailFailed,
+    /// Needs a signed-in account.
+    SignedOut,
+    BadName,
+    /// Another account holds the name.
+    Taken,
+    BadSettings,
+    TooBig,
+    /// The request took too long to arrive or to answer.
+    TooSlow,
+    /// Something broke on our side (the database).
+    Server,
+}
+
+impl ApiError {
+    pub fn status(self) -> StatusCode {
+        match self {
+            ApiError::Disabled | ApiError::MailFailed => StatusCode::SERVICE_UNAVAILABLE,
+            ApiError::BadEmail
+            | ApiError::WrongCode { .. }
+            | ApiError::Expired
+            | ApiError::BadName
+            | ApiError::BadSettings => StatusCode::BAD_REQUEST,
+            ApiError::TooSoon { .. } => StatusCode::TOO_MANY_REQUESTS,
+            ApiError::SignedOut => StatusCode::UNAUTHORIZED,
+            ApiError::Taken => StatusCode::CONFLICT,
+            ApiError::TooBig => StatusCode::PAYLOAD_TOO_LARGE,
+            ApiError::TooSlow => StatusCode::REQUEST_TIMEOUT,
+            ApiError::Server => StatusCode::INTERNAL_SERVER_ERROR,
+        }
+    }
+
+    pub fn body(self) -> Value {
+        match self {
+            ApiError::TooSoon { retry_after } => {
+                json!({ "error": "too_soon", "retry_after": retry_after.max(1) })
+            }
+            ApiError::WrongCode { attempts_left } => {
+                json!({ "error": "wrong_code", "attempts_left": attempts_left })
+            }
+            other => json!({ "error": other.code() }),
+        }
+    }
+
+    fn code(self) -> &'static str {
+        match self {
+            ApiError::Disabled => "disabled",
+            ApiError::BadEmail => "bad_email",
+            ApiError::TooSoon { .. } => "too_soon",
+            ApiError::WrongCode { .. } => "wrong_code",
+            ApiError::Expired => "expired",
+            ApiError::MailFailed => "mail_failed",
+            ApiError::SignedOut => "signed_out",
+            ApiError::BadName => "bad_name",
+            ApiError::Taken => "taken",
+            ApiError::BadSettings => "bad_settings",
+            ApiError::TooBig => "too_big",
+            ApiError::TooSlow => "too_slow",
+            ApiError::Server => "server",
+        }
+    }
+}
+
+/// A JSON reply that is never cached (every API answer).
+pub fn reply(status: StatusCode, body: Value) -> Response {
+    (
+        status,
+        [(header::CACHE_CONTROL, HeaderValue::from_static("no-store"))],
+        Json(body),
+    )
+        .into_response()
+}
+
+impl IntoResponse for ApiError {
+    fn into_response(self) -> Response {
+        reply(self.status(), self.body())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn bodies_keep_the_shape_the_client_reads() {
+        assert_eq!(ApiError::Taken.body(), json!({ "error": "taken" }));
+        assert_eq!(ApiError::Taken.status(), StatusCode::CONFLICT);
+        assert_eq!(
+            ApiError::TooSoon { retry_after: 0 }.body(),
+            json!({ "error": "too_soon", "retry_after": 1 })
+        );
+        assert_eq!(
+            ApiError::WrongCode { attempts_left: 3 }.body(),
+            json!({ "error": "wrong_code", "attempts_left": 3 })
+        );
+        assert_eq!(ApiError::SignedOut.status(), StatusCode::UNAUTHORIZED);
+    }
+}

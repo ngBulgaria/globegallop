@@ -1,0 +1,18 @@
+[package]
+name = "gallop-shared"
+description = "Pure game logic shared by server (native) and client (wasm32)"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[lib]
+crate-type = ["cdylib", "rlib"]
+
+[features]
+# Enables JS bindings for the browser build (wasm-pack ... -- --features wasm).
+wasm = ["dep:wasm-bindgen"]
+
+[dependencies]
+serde = { version = "1", features = ["derive"] }
+postcard = { version = "1", default-features = false, features = ["alloc"] }
+wasm-bindgen = { version = "0.2", optional = true }

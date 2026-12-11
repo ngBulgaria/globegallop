@@ -1,0 +1,251 @@
+// The frame loop: fixed game ticks (inputs in, messages to the server),
+// then a frame drawn between ticks, with sounds, HUD, riding tips and the
+// watch bar. A frame that throws is shown on screen.
+
+import { panic_message } from "../pkg/gallop_shared.js";
+import { app, $, options, portraitPhone } from "./app.js";
+import { BRAKE, JUMP } from "./input.js";
+import { kickTargetOn } from "./overlay.js";
+import { parseRiders, parseOrbs, parseEntities } from "./parse.js";
+import { send } from "./connection.js";
+import { softAt, rainAt, announceRegion, announceHazards, hazardSounds } from "./world.js";
+import { handleEvents, actionSounds } from "./events.js";
+import { updateHud, noteStreak, displayName } from "./hud.js";
+import { updateWatchBar } from "./watch.js";
+import { quitOpen } from "./quit.js";
+
+// Riders in view worth at least this many points get the bounty star.
+const BOUNTY_MARK_MIN = 100;
+// Riding tips look this far ahead for rocks, pads / ramps and cliffs (m).
+const TIP_ROCK_AHEAD = 30;
+const TIP_BONUS_AHEAD = 40;
+
+// Behind the menu nothing moves but a few orbs: this many frames a second
+// save battery and leave the machine to others.
+const MENU_FPS = 15;
+
+let accumulator = 0; // game time not yet ticked (s)
+let lastTime = performance.now();
+let lastFrame = 0; // when a frame was last drawn
+
+/// A ride starts: no catching up on time spent in the lobby.
+export function resetClock() {
+  lastTime = performance.now();
+  accumulator = 0;
+  app.renderer.quality.rideStarts();
+}
+
+export function startLoop() {
+  addEventListener("error", (e) => reportError(e.error ?? e.message));
+  addEventListener("unhandledrejection", (e) => reportError(e.reason));
+  $("error").addEventListener("pointerdown", (e) => {
+    e.stopPropagation();
+    $("error").hidden = true;
+  });
+  requestAnimationFrame(frame);
+}
+
+function frame(now) {
+  requestAnimationFrame(frame);
+  if (restingInMenu(now)) return;
+  lastFrame = now;
+  try {
+    runFrame(now);
+  } catch (err) {
+    reportError(err);
+  }
+}
+
+/// Skip this frame? Only behind the menu, once the world is built, and not
+/// when the canvas was just cleared. (4 ms early counts: screens aren't
+/// exactly on time.)
+function restingInMenu(now) {
+  const { renderer } = app;
+  return !app.started && !renderer.covered && !renderer.stale && now - lastFrame < 1000 / MENU_FPS - 4;
+}
+
+function runFrame(now) {
+  const took = now - lastTime;
+  const elapsed = Math.min(took / 1000, 0.25); // avoid catch-up storms
+  lastTime = now;
+  const canPlay = tick(elapsed, now);
+  if (canPlay) app.renderer.paced(took);
+  const game = app.game;
+  const dt = 1 / game.tick_rate;
+
+  const riders = parseRiders(game.riders(now, Math.min(1, accumulator / dt)), game.rider_stride);
+  const me = riders[0];
+  noteStreak();
+  const events = game.take_events();
+  if (events.length) handleEvents(events, riders);
+  actionSounds(riders, now);
+  const rain = rainAt(me.s);
+  updateSound(riders, rain, canPlay ? elapsed : 0);
+  announceRegion(me.s);
+  announceHazards(me.s);
+  const entities = parseEntities(game.entities());
+  hazardSounds(entities, me);
+  const rocketTarget = updateButtons(now);
+  app.renderer.draw({
+    me,
+    riders,
+    bounty: bountyTarget(riders),
+    wake: game.player_mounted ? game.player_wake : 0,
+    boosted: game.player_boosted,
+    orbs: parseOrbs(game.orbs()),
+    entities,
+    rain,
+    rocketTarget,
+    nameOf: displayName,
+    isBot: (id) => game.rider_is_bot(id),
+    watching: app.watchMode,
+    playing: app.started,
+  }, canPlay ? elapsed : 0);
+  updateHud(now);
+  if (app.started && !app.watchMode && !app.race) app.tips.update(now, tipState(riders, now));
+  if (app.watchMode) updateWatchBar();
+  countFrame(now);
+}
+
+/// Runs the game ticks due (reading input for each); returns whether the
+/// game is running now. Online, the server keeps simulating even if this
+/// tab is hidden or the phone is rotated; we just stop sending inputs.
+/// Offline, the game also pauses while the settings or the quit question
+/// are open.
+function tick(elapsed, now) {
+  const game = app.game;
+  const dt = 1 / game.tick_rate;
+  const paused = (app.settings.isOpen || quitOpen()) && !game.is_online;
+  const canPlay = app.started && app.connection !== "lost" && !portraitPhone.matches && !document.hidden && !paused;
+  if (!canPlay) return false;
+  accumulator += elapsed;
+  while (accumulator >= dt) {
+    const { steer, buttons } = app.input.read();
+    if (!app.watchMode) noteForTips(steer, buttons);
+    send(game.step(steer, buttons, now));
+    accumulator -= dt;
+  }
+  return true;
+}
+
+/// Hooves, wind, rain, the slipstream hum.
+function updateSound(riders, rain, elapsed) {
+  const { game, sound } = app;
+  sound.rain = rain;
+  sound.wake = game.player_mounted && !app.watchMode ? game.player_wake : 0;
+  sound.tow = game.player_mounted ? game.player_tow : 0;
+  sound.update(riders, elapsed, softAt);
+}
+
+/// The action buttons: lit when they would work. Returns the Fire
+/// Rocket's target (0: none): it goes at the nearest rider ahead in range;
+/// with nobody there it can't be cast (MAGIC dims) and stays held.
+function updateButtons(now) {
+  const game = app.game;
+  const spell = game.player_spell ?? null;
+  const rocketTarget = spell === "rocket" && !app.watchMode ? game.rocket_target(now) : 0;
+  app.input.update({
+    canKick: game.player_can_kick,
+    canJump: game.player_can_jump,
+    spell,
+    canCast: game.player_can_cast && (spell !== "rocket" || rocketTarget !== 0),
+    braking: game.player_mounted && game.player_brake > 0,
+  });
+  return rocketTarget;
+}
+
+/// The rider in view most worth unseating (bounty star), or null (a race
+/// has no points).
+function bountyTarget(riders) {
+  if (app.race) return null;
+  let best = null;
+  for (const r of riders.slice(1)) {
+    if (r.mounted && r.streak >= BOUNTY_MARK_MIN && (!best || r.streak > best.streak)) best = r;
+  }
+  return best && { id: best.id, value: app.game.unseat_value(best.streak) };
+}
+
+// ---- Riding tips (tips.js) ---------------------------------------------------
+
+let spellSince = 0; // when the held spell was picked up (0: none held)
+
+/// What the player did this tick that a tip teaches.
+function noteForTips(steer, buttons) {
+  const { game, tips } = app;
+  if (steer < 0) tips.did("left");
+  if (steer > 0) tips.did("right");
+  if (buttons & BRAKE) tips.did("brake");
+  if (buttons & JUMP && game.player_mounted && game.player_can_jump) tips.did("jump");
+}
+
+/// The moment, as the tips see it (see Tips.update).
+function tipState(riders, now) {
+  const { game, world } = app;
+  const me = riders[0];
+  const far = Math.max(TIP_ROCK_AHEAD, TIP_BONUS_AHEAD);
+  let rockAhead = false;
+  let bonusAhead = false;
+  for (const { kind, s, xMin: x0, xMax: x1 } of world.road.between("obstacles", me.s, me.s + far)) {
+    if (kind === 1) continue; // mud
+    const d = s - me.s;
+    if (d < 0) continue;
+    if (kind === 0 && d < TIP_ROCK_AHEAD && me.x > x0 - 1 && me.x < x1 + 1) rockAhead = true;
+    if (kind >= 2 && d < TIP_BONUS_AHEAD && me.x > x0 - 3 && me.x < x1 + 3) bonusAhead = true;
+  }
+  const cliffAhead = world.road
+    .between("cliffs", me.s, me.s + TIP_BONUS_AHEAD)
+    .some((c) => c.s >= me.s && c.s - me.s < TIP_BONUS_AHEAD);
+  const spell = game.player_spell;
+  if (!spell) spellSince = 0;
+  else if (!spellSince) spellSince = now;
+  const zone = world.kickZone;
+  return {
+    mounted: game.player_mounted,
+    rideTime: (now - app.rideStartedAt) / 1000,
+    kickTarget: kickTargetOn(-1, me, riders, zone) || kickTargetOn(1, me, riders, zone),
+    canKick: game.player_can_kick,
+    rockAhead,
+    spellHeld: spellSince ? (now - spellSince) / 1000 : 0,
+    drafting: game.player_mounted && game.player_wake > 0,
+    bonusAhead,
+    cliffAhead,
+  };
+}
+
+// ---- FPS (?debug) and errors ---------------------------------------------------
+
+const fpsEl = options.debug
+  ? Object.assign(document.body.appendChild(document.createElement("div")), {
+      style: "position:fixed;right:8px;bottom:8px;font:12px monospace;color:#fff;text-shadow:0 1px 2px #000",
+    })
+  : null;
+let fpsFrames = 0;
+let fpsSince = performance.now();
+
+function countFrame(now) {
+  if (!fpsEl) return;
+  fpsFrames++;
+  if (now - fpsSince > 500) {
+    fpsEl.textContent = `${Math.round((fpsFrames * 1000) / (now - fpsSince))} fps · ${app.game.nearby} near · sharpness ${app.renderer.ratio.toFixed(2)}`;
+    fpsFrames = 0;
+    fpsSince = now;
+  }
+}
+
+// A frame that throws is shown on screen (once per message), so a player
+// can tell what broke; the next frame tries again.
+const reportedErrors = new Set();
+function reportError(err) {
+  let text = String(err?.stack ?? err).split("\n").slice(0, 4).join("\n");
+  let panic = null;
+  try {
+    panic = panic_message();
+  } catch {}
+  if (panic) text = `WASM panic: ${panic}\n${text}`;
+  if (reportedErrors.has(text)) return;
+  reportedErrors.add(text);
+  console.error(err);
+  const box = $("error");
+  box.textContent = `Something went wrong (tap to hide). Please send this to the developer:\n${text}`;
+  box.hidden = false;
+}

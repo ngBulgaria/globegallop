@@ -1,0 +1,23 @@
+# Reverse proxy with automatic HTTPS. WebSocket upgrades on /ws pass through as-is.
+# Caddy sets X-Forwarded-For to the real client IP (it ignores the header from
+# clients); the game trusts it only from Caddy's address (TRUSTED_PROXIES).
+# /metrics is on a separate port and never goes through here.
+{
+	servers {
+		timeouts {
+			# A request that only trickles in doesn't hold a connection for long.
+			# No read_body or write here: the game connection stays open.
+			read_header 10s
+			idle 2m
+		}
+	}
+}
+
+{$DOMAIN} {
+	encode zstd gzip
+	# Browsers that came once use HTTPS only, for a year. Not on localhost: it
+	# would break http://localhost:8080 too.
+	@public not host localhost
+	header @public Strict-Transport-Security "max-age=31536000"
+	reverse_proxy game:8080
+}

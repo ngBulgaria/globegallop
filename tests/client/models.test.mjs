@@ -1,0 +1,57 @@
+import "./setup.mjs";
+import { test } from "node:test";
+import assert from "node:assert/strict";
+
+const { Parts, createHorse, createPerson, detailAt, lookFor, paint, setDetail } = await import(new URL("../../client/js/models.js", import.meta.url));
+
+test("horses share one shape and differ in colours only", () => {
+  const a = createHorse(lookFor(1)).geometry;
+  const b = createHorse(lookFor(2)).geometry;
+  for (const name of ["position", "normal", "skinIndex", "skinWeight"]) {
+    assert.equal(a.attributes[name], b.attributes[name], name);
+  }
+  assert.equal(a.index, b.index);
+  assert.notDeepEqual(a.attributes.color.array, b.attributes.color.array);
+  assert.ok(b.attributes.color.array.every(Number.isFinite));
+});
+
+test("a shape is painted bottom to top, by colour name or directly", () => {
+  const p = new Parts();
+  p.box([0, 0, 0], [1, 1, 1], 0, "coat");
+  p.ellipsoid([0, 0, 0], [1, 1, 1], 0, "#000000", "coat");
+  const { position, color } = paint(p.shape(), { coat: "#ffffff" }).attributes;
+  assert.equal(color.getX(0), 1); // the box: coat all over
+  let low = 24; // the ball's vertices start after the box's
+  let high = 24;
+  for (let i = 24; i < position.count; i++) {
+    if (position.getY(i) < position.getY(low)) low = i;
+    if (position.getY(i) > position.getY(high)) high = i;
+  }
+  assert.ok(Math.abs(color.getX(low)) < 1e-6 && Math.abs(color.getX(high) - 1) < 1e-6);
+});
+
+test("horses and riders get simpler with distance, on the same bones", () => {
+  for (const mesh of [createHorse(lookFor(1)), createPerson(lookFor(1))]) {
+    const triangles = (d) => {
+      setDetail(mesh, d);
+      return mesh.geometry.index.count / 3;
+    };
+    const [near, middle, far] = [10, 40, 100].map(triangles);
+    assert.ok(middle < near * 0.5 && far < near * 0.3, `${near} ${middle} ${far}`);
+    const { skinIndex, color } = mesh.geometry.attributes;
+    assert.ok(skinIndex.array.every((b) => b < mesh.skeleton.bones.length));
+    assert.ok(color.array.every(Number.isFinite));
+    assert.equal(triangles(10), near);
+  }
+});
+
+test("detail doesn't flicker at the border", () => {
+  assert.equal(detailAt(21, 0), 0);
+  assert.equal(detailAt(22.5, 0), 1);
+  assert.equal(detailAt(21, 1), 1); // only back once clearly nearer
+  assert.equal(detailAt(19, 1), 0);
+  assert.equal(detailAt(54, 2), 2);
+  assert.equal(detailAt(40, 2), 1);
+  assert.equal(detailAt(-10, 0), 2); // behind the camera
+  assert.equal(detailAt(-2, 2), 0);
+});

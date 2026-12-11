@@ -1,0 +1,6 @@
+/* The privacy page (a file: the page's CSP allows no inline styles). */
+body { max-width: 640px; margin: 32px auto; padding: 0 18px; font: 16px/1.5 system-ui, sans-serif;
+  background: #1b1410; color: #fff7ea; }
+a { color: #f2a541; }
+h1 { font-size: 26px; }
+h2 { font-size: 18px; margin-top: 28px; }

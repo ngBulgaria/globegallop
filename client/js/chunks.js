@@ -1,0 +1,816 @@
+// The world's static geometry, in chunks of 100 m of road: valley terrain,
+// the road with its rumble strips, flat markings (lane dashes, start line,
+// mud, cliff lips, bridge planks, rivers), roadside objects (and the broken
+// bridges' railings and beams) and their soft shadows. A chunk is
+// built once, a little every frame while it is still far away (a whole one
+// would hold up a frame), and kept (up to MAX_CHUNKS);
+// each frame only its transform changes. Chunk geometry is stored relative
+// to the chunk's first point, so float precision never suffers far from the
+// origin. Chunk c covers road positions c × 100 m to (c + 1) × 100 m of the
+// endless road (M16 D); when the track lays the road out afresh (a jump far
+// away) every chunk is rebuilt.
+
+import * as THREE from "../vendor/three/three.module.js";
+import { FLAT, TERRAIN_EDGE, WATER_DOWN, hash, mix, wrap } from "./track.js";
+import { BOX, MeshBuilder, OBJECTS, REGION_SCENERY, ShadowBuilder } from "./scenery.js";
+
+export const CHUNK_SEGS = 20;
+/// Billboard size (M16 C): face width and height, how high its bottom edge
+/// stands, and how far it turns from facing the road toward the riders
+/// coming (so it reads on the way up to it), radians.
+const BOARD = { w: 9, h: 4.5, lift: 3, turn: 0.45 };
+const MAX_CHUNKS = 48;
+const BUILD_NOW = 160; // m: chunks closer than this are built at once
+const BUILD_SOON = 500; // m: chunks closer than this get more time a frame
+const BUILD_MS = 3; // time a frame for building far chunks, ms...
+const BUILD_SOON_MS = 10; // ...for closer ones, and until the first view is complete...
+const BUILD_COVERED_MS = 30; // ...and while nobody sees the picture yet
+const LANE_HALF = 0.12; // m, half a lane dash's width
+const DECAL_LIFT = 0.03; // m above the road
+const TEX_PERIOD = 600; // m: texture coordinates repeat exactly every 600 m
+const CLIFF_SIGNS = [60, 40, 20]; // m before a cliff lip, warning posts on both sides
+const PAD_BASE = [0.01, 0.05, 0.16]; // speed pad colours (linear)
+const PAD_ARROW = [0.25, 0.9, 1.0];
+const WATER = [0.02, 0.09, 0.15]; // river (linear)
+const WATER_SHINE = [0.12, 0.25, 0.33];
+const PLANK = [0.3, 0.17, 0.07]; // bridge deck boards, light and dark
+const PLANK_DARK = [0.2, 0.1, 0.04];
+const TIMBER = [0.16, 0.08, 0.03]; // beams, railings, posts
+const DECK_DEPTH = 0.5; // m, thickness of the deck at the broken ends
+const RAIL_STEP = 2.5; // m between railing posts
+// Terrain columns beyond the road edge (m from the centre), then a skirt
+// dropping out of sight so nothing shows under the far edge.
+const COLUMNS = [10, 13, 16, 19.5, 24, 30, 38, 48, 62, 80, 104, TERRAIN_EDGE];
+
+export class Chunks {
+  /// materials: { terrain, road, decal, scenery, shadow, billboard }
+  constructor(track, world, materials, parent) {
+    this.track = track;
+    this.world = world;
+    this.materials = materials;
+    this.parent = parent;
+    this.span = CHUNK_SEGS * track.segLen;
+    this.perStretch = Math.round(track.segs / CHUNK_SEGS); // chunks per stretch of road data
+    this.chunks = new Map(); // index -> chunk (insertion order = least recently used first)
+    this.idx = new Map(); // stretch index -> what's on it, by chunk / segment
+    this.epoch = track.epoch;
+    this.job = null; // the chunk being built: { c, steps }
+    this.filled = false; // everything in view was built once
+    // On a race track every lap looks the same (but for the valley walls'
+    // bumps): what is picked at random goes by the place on the lap.
+    this.lapSegs = world.lap ? Math.round(world.lap.length / track.segLen) : 0;
+  }
+
+  /// The segment where the lap holding segment i starts (0: no laps).
+  lapStart(i) {
+    return this.lapSegs ? Math.floor(i / this.lapSegs) * this.lapSegs : 0;
+  }
+
+  /// Road position s as a place on its lap.
+  onLap(s) {
+    const { segLen } = this.track;
+    return s - this.lapStart(Math.floor(s / segLen)) * segLen;
+  }
+
+  /// Does segment i start at the start (and finish) line?
+  atLine(i) {
+    if (!this.lapSegs) return i === 0;
+    return i > 0 && i - this.lapStart(i) === Math.round(this.world.lap.line / this.track.segLen);
+  }
+
+  /// Rocks, ramps, mud pieces, speed pads, cliff lips, warning signs, screes
+  /// and billboards on stretch k of the road data, by chunk / segment.
+  indexStretch(k) {
+    const { segLen } = this.world;
+    const road = this.track.road.chunk(k);
+    const chunkOf = (s) => Math.floor(s / this.span);
+    const x = {
+      rocks: new Map(),
+      signs: new Map(),
+      mud: new Map(), // segment -> [{ from, to (0-1 within it), xMin, xMax }]
+      ramps: new Map(), // chunk -> [{ s (middle), x }]
+      pads: new Map(), // segment of its start -> [{ s, len, xMin, xMax }]
+      lips: new Map(), // segment -> [s of the lip in it]
+      screes: new Map(), // chunk -> [{ s, side, h }]
+      boards: new Map(), // chunk -> [{ slot, s, x }]
+    };
+    const push = (map, key, v) => {
+      if (!map.has(key)) map.set(key, []);
+      map.get(key).push(v);
+    };
+    for (const { kind, s, len, xMin, xMax } of road.obstacles) {
+      if (kind === 0) {
+        push(x.rocks, chunkOf(s), { s, x: (xMin + xMax) / 2, h: hash(Math.round(this.onLap(s) * 10)) });
+      } else if (kind === 2) {
+        push(x.pads, Math.floor(s / segLen), { s, len, xMin, xMax });
+      } else if (kind === 3) {
+        push(x.ramps, chunkOf(s + len / 2), { s: s + len / 2, x: (xMin + xMax) / 2 });
+      } else {
+        for (let i = Math.floor(s / segLen); i * segLen < s + len; i++) {
+          const from = Math.max(0, (s - i * segLen) / segLen);
+          const to = Math.min(1, (s + len - i * segLen) / segLen);
+          push(x.mud, i, { from, to, xMin, xMax });
+        }
+      }
+    }
+    const side = this.world.halfWidth + 1.6;
+    // Warning posts before cliffs and broken bridges.
+    const signsBefore = (s) => {
+      for (const d of CLIFF_SIGNS) {
+        for (const sx of [-side, side]) push(x.signs, chunkOf(s - d), { s: s - d, x: sx });
+      }
+    };
+    for (const { s } of road.cliffs) {
+      push(x.lips, Math.floor((s - 0.01) / segLen), s);
+      signsBefore(s);
+    }
+    for (const b of road.bridges) signsBefore(b.s - this.track.deck);
+    // Rockfall sites: a scree of rocks on the slope they come from.
+    for (const site of road.sites) {
+      const h = hash(this.lapSegs ? Math.round(this.onLap(site.s)) : site.id);
+      if (site.kind === 1) push(x.screes, chunkOf(site.s + 7), { s: site.s, side: site.side, h });
+    }
+    for (const bd of road.billboards) push(x.boards, chunkOf(bd.s), bd);
+    return x;
+  }
+
+  /// What `name` holds for render chunk c.
+  inChunk(name, c) {
+    return this.lookup(name, c, this.perStretch);
+  }
+
+  /// What `name` holds for segment i.
+  inSegment(name, i) {
+    return this.lookup(name, i, this.track.segs);
+  }
+
+  /// Key `key` of `name` (n keys per stretch) from the stretch holding it;
+  /// at a stretch's first or last key also from the neighbouring stretch,
+  /// as warning posts, screes and mud can reach a little past the stretch
+  /// they belong to.
+  lookup(name, key, n) {
+    const k = Math.floor(key / n);
+    const at = key - k * n;
+    const own = this.stretch(k)[name].get(key) ?? [];
+    const j = at === 0 ? k - 1 : at === n - 1 ? k + 1 : null;
+    if (j === null) return own;
+    const more = this.stretch(j)[name].get(key);
+    return more ? own.concat(more) : own;
+  }
+
+  stretch(k) {
+    let x = this.idx.get(k);
+    if (!x) {
+      x = this.indexStretch(k);
+      this.idx.set(k, x);
+    }
+    return x;
+  }
+
+  /// The parts of [a, b] (road positions within this chunk's span) that
+  /// are on / off a broken bridge's hole: [{ a, b, hole (river or null) }].
+  holePieces(a, b) {
+    const out = [];
+    let at = a;
+    for (const r of this.track.rivers) {
+      const h0 = Math.max(at, r.s);
+      const h1 = Math.min(b, r.s + r.len);
+      if (h1 <= h0) continue;
+      if (h0 > at) out.push({ a: at, b: h0, hole: null });
+      out.push({ a: h0, b: h1, hole: r });
+      at = h1;
+    }
+    if (at < b) out.push({ a: at, b, hole: null });
+    return out;
+  }
+
+  /// Shows the chunks between `back` m behind and `ahead` m in front of
+  /// road position `camU`, placed relative to `origin` (x, z). `covered`:
+  /// the picture isn't shown yet, so building may take longer. Returns how far
+  /// ahead everything is there (m; Infinity: all of it).
+  update(camU, back, ahead, origin, covered = false) {
+    const { track, span } = this;
+    if (track.epoch !== this.epoch) {
+      // The road was laid out afresh (a jump far away): rebuild.
+      this.dispose();
+      this.epoch = track.epoch;
+    }
+    for (const chunk of this.chunks.values()) chunk.group.visible = false;
+    let pending = null;
+    let pendingDist = Infinity;
+    for (let c = Math.floor((camU - back) / span); c <= Math.floor((camU + ahead) / span); c++) {
+      const dist = Math.max(0, c * span - camU);
+      let chunk = this.chunks.get(c);
+      if (!chunk) {
+        // Build what is close right away; farther chunks bit by bit.
+        if (dist > BUILD_NOW) {
+          if (dist < pendingDist) {
+            pending = c;
+            pendingDist = dist;
+          }
+          continue;
+        }
+        chunk = this.build(c);
+      } else {
+        this.chunks.delete(c);
+        this.chunks.set(c, chunk);
+      }
+      this.show(chunk, origin);
+    }
+    if (pending === null) this.filled = true;
+    else if (covered) this.work(pending, BUILD_COVERED_MS);
+    else this.work(pending, !this.filled || pendingDist < BUILD_SOON ? BUILD_SOON_MS : BUILD_MS);
+    this.evict();
+    const here = track.road.indexOf(camU);
+    for (const k of this.idx.keys()) {
+      if (Math.abs(k - here) > 3) this.idx.delete(k);
+    }
+    return pendingDist;
+  }
+
+  show(chunk, origin) {
+    const g = chunk.group;
+    g.matrix.makeTranslation(chunk.ox - origin.x, 0, chunk.oz - origin.z);
+    g.matrixWorldNeedsUpdate = true;
+    g.visible = true;
+  }
+
+  evict() {
+    for (const [c, chunk] of this.chunks) {
+      if (this.chunks.size <= MAX_CHUNKS) break;
+      if (chunk.group.visible) continue;
+      this.remove(chunk);
+      this.chunks.delete(c);
+    }
+  }
+
+  remove(chunk) {
+    this.parent.remove(chunk.group);
+    for (const geo of Object.values(chunk.geos)) geo.dispose();
+  }
+
+  dispose() {
+    for (const chunk of this.chunks.values()) this.remove(chunk);
+    this.chunks.clear();
+    this.job = null;
+    this.filled = false;
+  }
+
+  // ---- Building -----------------------------------------------------------------
+
+  /// Chunk c, built at once (or finished, if it was being built).
+  build(c) {
+    this.work(c, Infinity);
+    return this.chunks.get(c);
+  }
+
+  /// Builds on chunk c for about `ms` milliseconds.
+  work(c, ms) {
+    if (this.job?.c !== c) this.job = { c, steps: this.buildSteps(c) };
+    const until = performance.now() + ms;
+    do {
+      if (this.job.steps.next().done) {
+        this.job = null;
+        return;
+      }
+    } while (performance.now() < until);
+  }
+
+  /// Builds chunk c, pausing (`yield`) between small pieces of work.
+  *buildSteps(c) {
+    const { track } = this;
+    const i0 = c * CHUNK_SEGS;
+    const i1 = i0 + CHUNK_SEGS;
+    const o = track.point(i0);
+    const chunk = { ox: o.x, oz: o.z, geos: {} };
+    const geos = chunk.geos;
+    geos.terrain = yield* this.buildTerrain(i0, i1, chunk);
+    yield;
+    geos.road = this.buildRoad(i0, i1, chunk);
+    yield;
+    const decal = this.buildDecals(i0, i1, chunk);
+    if (decal) geos.decal = decal;
+    yield;
+    const objects = new MeshBuilder();
+    const shadows = new ShadowBuilder();
+    yield* this.buildScenery(c, i0, i1, chunk, objects, shadows);
+    const boards = this.buildBillboards(c, chunk, objects);
+    if (boards) geos.billboard = boards;
+    if (!objects.empty) geos.scenery = objects.geometry();
+    if (!shadows.empty) geos.shadow = shadows.geometry();
+    const g = new THREE.Group();
+    g.matrixAutoUpdate = false;
+    for (const [name, geo] of Object.entries(geos)) {
+      const mesh = new THREE.Mesh(geo, this.materials[name]);
+      mesh.matrixAutoUpdate = false;
+      g.add(mesh);
+    }
+    chunk.group = g;
+    this.parent.add(g);
+    this.chunks.set(c, chunk);
+  }
+
+  /// A point on the ground plane (y not included), relative to the chunk.
+  local(chunk, s, lateral, out) {
+    this.track.place(s, lateral, 0, out);
+    out.x -= chunk.ox;
+    out.z -= chunk.oz;
+    return out;
+  }
+
+  /// The ground either side of the road, out to the valley walls: a grid of
+  /// columns across (COLUMNS, then a skirt hanging down at the far edge)
+  /// and one row per segment, coloured by region, height and slope. Pauses
+  /// now and then (see buildSteps).
+  *buildTerrain(i0, i1, chunk) {
+    const { track } = this;
+    const edge = track.edge;
+    const cols = [-(TERRAIN_EDGE + 6), ...COLUMNS.slice().reverse().map((x) => -x), -edge,
+      edge, ...COLUMNS, TERRAIN_EDGE + 6];
+    const skirt = track.lowest - 40;
+    const rows = i1 - i0 + 1;
+    const pos = [];
+    const nor = [];
+    const col = [];
+    const uv = [];
+    const p = {};
+    const s0 = i0 * track.segLen;
+    const w = cols.length;
+    const grid = yield* this.terrainHeights(i0, rows, cols);
+    const inner = cols.map((x) => Math.max(-TERRAIN_EDGE, Math.min(TERRAIN_EDGE, x)));
+    for (let r = 0; r < rows; r++) {
+      if (r % 5 === 0) yield;
+      const s = (i0 + r) * track.segLen;
+      const pal = track.paletteAt(s).lin;
+      const roadH = track.roadHeight(s);
+      const th = track.point(i0 + r).th;
+      const v = (wrap(s0, TEX_PERIOD) + (s - s0)) / 6;
+      const here = grid[r + 1];
+      const at = track.locate(s);
+      const out = inner.map((x) => track.squeeze(at, x)); // where the columns really lie
+      for (let j = 0; j < w; j++) {
+        const x = cols[j];
+        const outer = Math.abs(x) > TERRAIN_EDGE;
+        const y = outer ? skirt : here[j];
+        this.local(chunk, s, outer ? Math.sign(x) * TERRAIN_EDGE : x, p);
+        pos.push(p.x, y, p.z);
+        // Slopes across (neighbour columns) and along (neighbour rows).
+        const jl = Math.max(1, j - 1);
+        const jr = Math.min(w - 2, j + 1);
+        const across = (here[jr] - here[jl]) / (out[jr] - out[jl] || 1);
+        const along = (grid[r + 2][j] - grid[r][j]) / (2 * track.segLen);
+        nor.push(...slopeNormal(across, along, th));
+        col.push(...(outer ? pal.hill : this.groundColor(pal, s, x, y - roadH, Math.hypot(across, along))));
+        uv.push(x / 6, v);
+      }
+    }
+    return geometry({ pos, nor, col, uv, index: terrainIndex(rows, w) });
+  }
+
+  /// Ground heights at every column, with a row before and after the chunk
+  /// for the normals (the skirt columns copy their neighbours here).
+  *terrainHeights(i0, rows, cols) {
+    const { track } = this;
+    const grid = [];
+    for (let r = -1; r <= rows; r++) {
+      if (r % 8 === 7) yield;
+      const s = (i0 + r) * track.segLen;
+      grid.push(cols.map((x) => track.groundAt(s, Math.max(-TERRAIN_EDGE, Math.min(TERRAIN_EDGE, x)))));
+    }
+    return grid;
+  }
+
+  /// Grass in patches, worn near the road, rockier and hill-coloured higher
+  /// up (`above` m over the road) and where steep.
+  groundColor(pal, s, x, above, steep) {
+    const edge = this.track.edge;
+    let c = mix(pal.grassA, pal.grassB, this.track.noise2(s, x, 9, 7, 5));
+    const ax = Math.abs(x);
+    if (ax < 12) c = mix(c, pal.verge, 0.55 * (1 - (ax - edge) / (12 - edge)));
+    c = mix(c, pal.hill, Math.min(0.75, Math.max(0, (above - 2) / 24)));
+    return mix(c, pal.rock, Math.min(0.55, Math.max(0, (steep - 0.7) / 0.8)));
+  }
+
+  /// Road surface and rumble strips (striped every 15 m).
+  buildRoad(i0, i1, chunk) {
+    const { track, world } = this;
+    const hw = world.halfWidth;
+    const edge = track.edge;
+    const pos = [];
+    const nor = [];
+    const col = [];
+    const uv = [];
+    const p = {};
+    // A row across the road at s within segment i (normal from its slope).
+    const row = (i, s) => {
+      const at = track.point(i);
+      const th = at.th + at.curve * (s - i * track.segLen);
+      const slope = track.roadSlope(s);
+      const len = Math.hypot(slope, 1);
+      return { s, y: track.roadHeight(s), n: [-slope * Math.sin(th) / len, 1 / len, slope * Math.cos(th) / len] };
+    };
+    for (let i = i0; i < i1; i++) {
+      const s0 = i * track.segLen;
+      const pal = track.paletteAt(s0 + 0.5 * track.segLen).lin;
+      const stripe = Math.floor(i / 3) % 2 === 0;
+      const v0 = wrap(s0, TEX_PERIOD) / 20;
+      const road = pal.road.map((v) => Math.min(1, v * 1.08));
+      // Over a broken bridge's hole only its beam is left.
+      for (const piece of this.holePieces(s0, s0 + track.segLen)) {
+        const ra = row(i, piece.a);
+        const rb = row(i, piece.b);
+        const va = v0 + (piece.a - s0) / 20;
+        const vb = v0 + (piece.b - s0) / 20;
+        const strips = piece.hole ? [[piece.hole.beamMin, piece.hole.beamMax, road]]
+          : [[-edge, -hw, stripe ? pal.rumbleA : pal.rumbleB], [-hw, hw, road],
+            [hw, edge, stripe ? pal.rumbleA : pal.rumbleB]];
+        for (const [x0, x1, c] of strips) {
+          const quad = [[ra, x0], [ra, x1], [rb, x1], [ra, x0], [rb, x1], [rb, x0]];
+          for (const [r, x] of quad) {
+            this.local(chunk, r.s, x, p);
+            pos.push(p.x, r.y, p.z);
+            nor.push(...r.n);
+            col.push(...c);
+            uv.push((x + hw) / (2 * hw), r === ra ? va : vb);
+          }
+        }
+      }
+    }
+    return geometry({ pos, nor, col, uv });
+  }
+
+  /// Flat markings on the road: lane dashes, the start line, mud, speed pads,
+  /// cliff lips; broken bridges' boards and the river below.
+  buildDecals(i0, i1, chunk) {
+    const d = this.decalWriter(chunk);
+    const onDeck = this.bridgeDecals(d, i0 * this.track.segLen, i1 * this.track.segLen);
+    const deckAt = (s) => onDeck.some(([a, b]) => s >= a - 1 && s <= b + 1);
+    for (let i = i0; i < i1; i++) this.segmentDecals(d, i, deckAt);
+    if (!d.pos.length) return null;
+    return geometry(d);
+  }
+
+  /// Flat shapes lying on the road for chunk `chunk`, collected in
+  /// pos / nor / col: quad(s0, s1, x0, x1, colour, lift) from s0 to s1
+  /// between lateral x0 and x1, and poly([s, x] corners in order, colour,
+  /// lift) for any four-cornered shape.
+  decalWriter(chunk) {
+    const { track } = this;
+    const out = { pos: [], nor: [], col: [] };
+    const p = {};
+    const corner = ([s, x], c, lift) => {
+      this.local(chunk, s, x, p);
+      const slope = track.roadSlope(s);
+      const len = Math.hypot(slope, 1);
+      out.pos.push(p.x, track.roadHeight(s) + lift, p.z);
+      out.nor.push(-slope * Math.sin(p.th) / len, 1 / len, slope * Math.cos(p.th) / len);
+      out.col.push(...c);
+    };
+    out.poly = ([a, b, cc, dd], c, lift) => {
+      for (const at of [a, b, cc, a, cc, dd]) corner(at, c, lift);
+    };
+    out.quad = (s0, s1, x0, x1, c, lift = DECAL_LIFT) => out.poly([[s0, x0], [s0, x1], [s1, x1], [s1, x0]], c, lift);
+    return out;
+  }
+
+  /// Broken bridges between c0 and c1: boards across the deck (none over
+  /// the hole but the beam's), and the river below, right across the
+  /// valley. Returns the deck stretches ([from, to]) here.
+  bridgeDecals(d, c0, c1) {
+    const { track } = this;
+    const onDeck = [];
+    for (const r of track.rivers) {
+      const a = Math.max(c0, r.deckFrom);
+      const b = Math.min(c1, r.deckTo);
+      if (b > a) onDeck.push([a, b]);
+      const boards = (s, e, piece, c) => {
+        if (piece.hole) d.quad(s, e, r.beamMin, r.beamMax, c, 0.01);
+        else d.quad(s, e, -track.edge, track.edge, c, 0.01);
+      };
+      for (const piece of this.holePieces(a, b)) {
+        for (let s = Math.ceil(piece.a); s < piece.b; s++) {
+          boards(s, Math.min(piece.b, s + 1), piece, hash(s * 7 + 3) % 3 === 0 ? PLANK_DARK : PLANK);
+        }
+        if (piece.a < Math.ceil(piece.a)) boards(piece.a, Math.min(piece.b, Math.ceil(piece.a)), piece, PLANK);
+      }
+      const w0 = Math.max(c0, r.mid - r.half);
+      const w1 = Math.min(c1, r.mid + r.half);
+      if (w1 > w0) {
+        d.quad(w0, w1, -TERRAIN_EDGE, TERRAIN_EDGE, WATER, -WATER_DOWN);
+        for (let k = 0; k < 6; k++) {
+          const s = r.mid - r.half * 0.8 + k * r.half * 0.3;
+          const x = ((hash(k + Math.round(r.s)) % 1000) / 1000 - 0.5) * 40;
+          if (s > w0 && s + 0.3 < w1) d.quad(s, s + 0.3, x - 3, x + 3, WATER_SHINE, -WATER_DOWN + 0.01);
+        }
+      }
+    }
+    return onDeck;
+  }
+
+  /// Segment i's markings: speed pads, the start line or lane dashes (not
+  /// on a bridge deck), mud, cliff lips.
+  segmentDecals(d, i, deckAt) {
+    const { track, world } = this;
+    const hw = world.halfWidth;
+    const segLen = track.segLen;
+    const s0 = i * segLen;
+    const s1 = s0 + segLen;
+    const pal = track.paletteAt(s0 + segLen / 2).lin;
+    for (const pad of this.inSegment("pads", i)) padDecal(d, pad);
+    if (this.atLine(i)) {
+      // Checkered start line, two rows of ten.
+      const cols = 10;
+      for (let r = 0; r < 2; r++) {
+        for (let k = 0; k < cols; k++) {
+          const x0 = -hw + (2 * hw * k) / cols;
+          d.quad(s0 + r * segLen / 2, s0 + (r + 1) * segLen / 2, x0, x0 + (2 * hw) / cols,
+            (k + r) % 2 ? pal.checkDark : pal.rumbleA);
+        }
+      }
+    } else if (Math.floor(i / 3) % 2 === 0 && !deckAt(s0) && !deckAt(s1)) {
+      for (const u of [-0.5, 0, 0.5]) d.quad(s0, s1, u * hw - LANE_HALF, u * hw + LANE_HALF, pal.lane);
+    }
+    for (const m of this.inSegment("mud", i)) {
+      const a = s0 + m.from * segLen;
+      const b = s0 + m.to * segLen;
+      const mid = (m.xMin + m.xMax) / 2;
+      const half = (m.xMax - m.xMin) / 2;
+      d.quad(a, b, m.xMin, m.xMax, pal.mud, DECAL_LIFT + 0.01);
+      d.quad(a, b, mid - half * 0.25, mid + half * 0.25, pal.mudShine, DECAL_LIFT + 0.02);
+    }
+    for (const lip of this.inSegment("lips", i)) {
+      d.quad(lip - 0.7, lip, -track.edge, track.edge, pal.cliffEdge, DECAL_LIFT + 0.03);
+    }
+  }
+
+  /// The timber of broken bridges between road positions c0 and c1: side
+  /// beams and railings along the deck (broken off at the hole), the
+  /// splintered deck ends, the beam across the hole and posts down to the
+  /// river bed.
+  buildBridges(c0, c1, chunk, b) {
+    const { track } = this;
+    const edge = track.edge;
+    const p = {};
+    // A box `len` m along the road centred at (s, x), `up` m above the road.
+    const beam = (s, x, up, w, h, len, color, top = color) => {
+      this.local(chunk, s, x, p);
+      b.add(BOX, { x: p.x, y: track.roadHeight(s) + up, z: p.z, sx: w, sy: h, sz: len, yaw: -p.th }, color, top);
+    };
+    for (const r of track.rivers) {
+      if (r.deckTo <= c0 || r.deckFrom >= c1) continue;
+      for (let s = r.deckFrom; s < r.deckTo - 0.01; s += RAIL_STEP) {
+        const mid = s + RAIL_STEP / 2;
+        if (mid < c0 || mid >= c1) continue;
+        const inHole = s + RAIL_STEP > r.s && s < r.s + r.len;
+        for (const side of [-1, 1]) {
+          const x = side * (edge + 0.15);
+          if (!inHole) {
+            beam(mid, x, -0.45, 0.3, 0.9, RAIL_STEP + 0.02, TIMBER); // side beam
+            beam(mid, x, 1.05, 0.09, 0.09, RAIL_STEP, TIMBER); // rail
+          }
+          if (s + RAIL_STEP <= r.s || s >= r.s + r.len) beam(s + 0.06, x, 0.55, 0.13, 1.1, 0.13, TIMBER);
+        }
+      }
+      // The hole: deck ends with splintered boards, the beam, posts.
+      const hole = [r.s, r.s + r.len];
+      for (const [k, at] of hole.entries()) {
+        if (at < c0 || at >= c1) continue;
+        const dir = k === 0 ? 1 : -1; // into the hole
+        for (const [x0, x1] of [[-edge - 0.3, r.beamMin], [r.beamMax, edge + 0.3]]) {
+          beam(at - dir * 0.15, (x0 + x1) / 2, -DECK_DEPTH / 2, x1 - x0, DECK_DEPTH, 0.3, TIMBER, PLANK);
+          for (let x = x0 + 0.3; x < x1 - 0.2; x += 0.55) {
+            const len = 0.15 + (hash(Math.round(x * 10) + k * 97 + Math.round(at)) % 100) / 100 * 0.8;
+            beam(at + dir * len / 2, x, -0.05, 0.45, 0.07, len, PLANK_DARK, PLANK);
+          }
+        }
+        for (const x of [-(edge - 1), edge - 1]) {
+          beam(at - dir * 0.4, x, -(WATER_DOWN + 1) / 2 - DECK_DEPTH, 0.5, WATER_DOWN + 1, 0.5, TIMBER);
+        }
+      }
+      const beamMid = r.s + r.len / 2;
+      if (beamMid >= c0 && beamMid < c1) {
+        beam(beamMid, (r.beamMin + r.beamMax) / 2, -0.2, r.beamMax - r.beamMin, 0.36, r.len + 0.6, TIMBER, PLANK);
+      }
+    }
+  }
+
+  /// Billboard faces for chunk `c` (one textured quad each, for the
+  /// billboard material), with their backs and posts added to `b` (the
+  /// scenery). Each faces the road, turned toward the riders coming.
+  buildBillboards(c, chunk, b) {
+    const boards = this.inChunk("boards", c);
+    if (!boards.length) return null;
+    const { track } = this;
+    const pos = [];
+    const nor = [];
+    const uv = [];
+    const p = {};
+    const back = [0.16, 0.16, 0.18];
+    const steel = [0.32, 0.32, 0.34];
+    for (const bd of boards) {
+      this.local(chunk, bd.s, bd.x, p);
+      const side = Math.sign(bd.x);
+      const fx = Math.sin(p.th);
+      const fz = -Math.cos(p.th); // along the road
+      const rx = Math.cos(p.th);
+      const rz = Math.sin(p.th); // right of the road
+      const ct = Math.cos(BOARD.turn);
+      const st = Math.sin(BOARD.turn);
+      const nx = -side * rx * ct - fx * st; // the way the face looks
+      const nz = -side * rz * ct - fz * st;
+      const ux = nz;
+      const uz = -nx; // left to right, as seen from in front
+      const ground = track.groundAt(bd.s, bd.x);
+      const y0 = ground + BOARD.lift;
+      const y1 = y0 + BOARD.h;
+      const hw = BOARD.w / 2;
+      const cx = p.x + nx * 0.02;
+      const cz = p.z + nz * 0.02;
+      const lx = cx - ux * hw;
+      const lz = cz - uz * hw;
+      const qx = cx + ux * hw;
+      const qz = cz + uz * hw;
+      // Bottom left, bottom right, top right; bottom left, top right, top left.
+      pos.push(lx, y0, lz, qx, y0, qz, qx, y1, qz, lx, y0, lz, qx, y1, qz, lx, y1, lz);
+      for (let k = 0; k < 6; k++) nor.push(nx, 0, nz);
+      uv.push(0, 0, 1, 0, 1, 1, 0, 0, 1, 1, 0, 1);
+      const yaw = Math.atan2(nx, nz); // BOX: x along the face, z the way it looks
+      b.add(BOX, { x: p.x - nx * 0.12, y: (y0 + y1) / 2, z: p.z - nz * 0.12,
+        sx: BOARD.w + 0.5, sy: BOARD.h + 0.5, sz: 0.2, yaw }, back);
+      const top = y0 + BOARD.h / 2;
+      for (const k of [-1, 1]) {
+        const off = k * (hw - 1.2);
+        b.add(BOX, { x: p.x + ux * off - nx * 0.35, y: (ground - 0.5 + top) / 2, z: p.z + uz * off - nz * 0.35,
+          sx: 0.3, sy: top - ground + 0.5, sz: 0.3, yaw }, steel);
+      }
+    }
+    return geometry({ pos, nor, uv });
+  }
+
+  /// Roadside objects picked per segment from its region (town buildings
+  /// in rows), marker posts every 50 m, rocks on the road, scree, bridge
+  /// timber, ramps and cliff warning signs, added to `b`; their shadows to
+  /// `shadows`. Pauses after every segment (see buildSteps).
+  *buildScenery(c, i0, i1, chunk, b, shadows) {
+    const { track, world } = this;
+    const segLen = track.segLen;
+    const edge = track.edge;
+    const put = this.scenePutter(chunk, b, shadows);
+    // Nothing grows into a billboard (boards near this chunk's edges too).
+    const boardsNear = [c - 1, c, c + 1].flatMap((k) => this.inChunk("boards", k));
+    for (let i = i0; i < i1; i++) {
+      // Nothing grows in a river.
+      if (track.riverAt((i + 0.5) * segLen)) continue;
+      if (i % 10 === 0) {
+        for (const side of [-1, 1]) put("post", i * segLen, side * (world.halfWidth + 1.6), 1.1, -track.point(i).th, 0);
+      }
+      const { a, b: kb, u } = track.regionMix((i + 0.5) * segLen);
+      const h = hash(i - this.lapStart(i));
+      if (this.lapSegs && this.atLine(i)) {
+        put("gate", i * segLen, 0, 1, -track.point(i).th, 0, false);
+      }
+      const region = REGION_SCENERY[(h % 1000) / 1000 < u ? kb : a];
+      this.townRows(put, region, i, boardsNear);
+      this.roadsideObjects(put, region, i, h, boardsNear);
+      yield;
+    }
+    for (const rock of this.inChunk("rocks", c)) {
+      put("boulder", rock.s, rock.x, 1, ((rock.h >>> 8) % 628) / 100, rock.h, false);
+    }
+    for (const scree of this.inChunk("screes", c)) {
+      for (let k = 0; k < 9; k++) {
+        const h = hash(scree.h + k * 13);
+        const s = scree.s - 4 + (h % 1000) / 1000 * 22;
+        const out = edge + 1.5 + ((h >>> 10) % 1000) / 1000 * 7;
+        put("rock", s, scree.side * out, 1.2 + ((h >>> 20) % 100) / 60, (h % 628) / 100, h);
+      }
+    }
+    this.buildBridges(i0 * segLen, i1 * segLen, chunk, b);
+    const p = {};
+    for (const name of ["ramps", "signs"]) {
+      for (const o of this.inChunk(name, c)) {
+        this.local(chunk, o.s, o.x, p);
+        put(name === "ramps" ? "ramp" : "sign", o.s, o.x, 1, -p.th, 0, false);
+      }
+    }
+  }
+
+  /// put(kind, s, x, size, yaw, h, onGround = true): one scenery object
+  /// (OBJECTS[kind]) at road position s, lateral x, on the ground (else at
+  /// road height), with its shadow on the flat field.
+  scenePutter(chunk, b, shadows) {
+    const { track } = this;
+    const edge = track.edge;
+    const p = {};
+    return (kind, s, x, size, yaw, h, onGround = true) => {
+      this.local(chunk, s, x, p);
+      const y = onGround ? track.groundAt(s, x) : track.roadHeight(s);
+      const pal = track.paletteAt(s).lin;
+      const r = OBJECTS[kind](b, p.x, y, p.z, size, yaw, pal, h, Math.abs(x) - edge);
+      // Shadows lie flat, so only on the flat field (not up the valley walls).
+      if (r > 0 && Math.abs(x) < FLAT + 4) shadows.add(p.x, y + 0.06, p.z, r * 1.25, r * 1.25, yaw);
+    };
+  }
+
+  /// Towns: buildings in rows along the street, square to it (one per lot
+  /// on each side whose start falls in segment i).
+  townRows(put, region, i, boardsNear) {
+    const { track } = this;
+    const segLen = track.segLen;
+    const roadYaw = -track.point(i).th;
+    const lap = this.lapStart(i); // lots are counted from the start of the lap
+    (region.rows ?? []).forEach(([kind, lot, near, min, max, chance], row) => {
+      for (let n = Math.ceil(((i - lap) * segLen) / lot); n * lot < (i - lap + 1) * segLen; n++) {
+        for (const side of [-1, 1]) {
+          const hr = hash(Math.imul(n, 7919) + row * 104729 + (side > 0 ? 1 : 0) * 15485863);
+          if (hr % 1000 >= chance * 1000) continue;
+          const s = lap * segLen + (n + 0.5) * lot;
+          const offset = side * (track.edge + near);
+          // Buildings reach up to 7 m either side of their middle across
+          // the road; keep them out of the boards.
+          const inBoard = boardsNear.some((bd) => Math.abs(s - bd.s) < lot / 2 + BOARD.w / 2 &&
+            offset * bd.x > 0 && Math.abs(Math.abs(offset) - Math.abs(bd.x)) < 9.5);
+          if (inBoard || track.riverAt(s)) continue;
+          put(kind, s, offset, min + (max - min) * (((hr >>> 10) % 1000) / 1000), roadYaw, hash(hr));
+        }
+      }
+    });
+  }
+
+  /// The region's roadside things for segment i (trees, cacti, tents, ...):
+  /// `region.tries` chances, kinds weighted, from the hash `h`.
+  roadsideObjects(put, region, i, h, boardsNear) {
+    const segLen = this.track.segLen;
+    const edge = this.track.edge;
+    const clearOfBoards = (s, x) =>
+      !boardsNear.some((bd) => Math.abs(s - bd.s) < BOARD.w && x * bd.x > 0 && Math.abs(Math.abs(x) - Math.abs(bd.x)) < 7);
+    const total = region.kinds.reduce((sum, k) => sum + k[1], 0);
+    for (let k = 0; k < region.tries; k++) {
+      h = hash(h + k);
+      if (h % 1000 >= region.chance * 1000) continue;
+      const side = h & 1 ? 1 : -1;
+      let r = (h >>> 8) % total;
+      const [kind, , size, near, spread] = region.kinds.find((kd) => (r -= kd[1]) < 0);
+      const h2 = hash(h ^ 0x5bd1e995);
+      const offset = side * (edge + near + ((h >>> 4) % 1000) / 1000 * spread);
+      const s = (i + (h2 % 1000) / 1000) * segLen;
+      if (!clearOfBoards(s, offset)) continue;
+      put(kind, s, offset, size * (0.75 + ((h >>> 16) % 50) / 100), ((h2 >>> 10) % 628) / 100, h2);
+    }
+  }
+}
+
+/// A speed pad: a dark blue strip with bright arrows pointing ahead.
+function padDecal(d, pad) {
+  const mid = (pad.xMin + pad.xMax) / 2;
+  const half = (pad.xMax - pad.xMin) / 2;
+  d.quad(pad.s, pad.s + pad.len, pad.xMin, pad.xMax, PAD_BASE, DECAL_LIFT + 0.01);
+  for (let k = 0; k < 3; k++) {
+    const back = pad.s + 0.5 + k * 1.4;
+    const tip = back + 1.0;
+    const t = 0.45;
+    for (const side of [-1, 1]) {
+      const outer = mid + side * half * 0.8;
+      d.poly([[back, outer], [back + t, outer], [tip + t, mid], [tip, mid]], PAD_ARROW, DECAL_LIFT + 0.02);
+    }
+  }
+}
+
+/// The ground's normal from its slope across the road and along it, where
+/// the road heads `th`.
+function slopeNormal(across, along, th) {
+  const nx = -across * Math.cos(th) - along * Math.sin(th);
+  const nz = -across * Math.sin(th) + along * Math.cos(th);
+  const len = Math.hypot(nx, 1, nz);
+  return [nx / len, 1 / len, nz / len];
+}
+
+/// Triangles for a terrain grid of `rows` × `w`, leaving out the middle
+/// column gap where the road lies.
+function terrainIndex(rows, w) {
+  const index = [];
+  for (let r = 0; r + 1 < rows; r++) {
+    for (let j = 0; j + 1 < w; j++) {
+      if (j === w / 2 - 1) continue; // the road lies here
+      const a = r * w + j;
+      const b = a + 1;
+      const cc = a + w + 1;
+      const d = a + w;
+      index.push(a, b, cc, a, cc, d);
+    }
+  }
+  return index;
+}
+
+/// A BufferGeometry from flat arrays: position and normal (3 numbers per
+/// vertex), color (3) and uv (2) when given, and an index when given.
+function geometry({ pos, nor, col, uv, index }) {
+  const g = new THREE.BufferGeometry();
+  g.setAttribute("position", new THREE.Float32BufferAttribute(pos, 3));
+  g.setAttribute("normal", new THREE.Float32BufferAttribute(nor, 3));
+  if (col) g.setAttribute("color", new THREE.Float32BufferAttribute(col, 3));
+  if (uv) g.setAttribute("uv", new THREE.Float32BufferAttribute(uv, 2));
+  if (index) g.setIndex(index);
+  g.computeBoundingSphere();
+  return g;
+}

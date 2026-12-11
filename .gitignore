@@ -1,0 +1,18 @@
+# Built
+/target
+/client/pkg
+node_modules
+# Settings and data of one machine
+.env
+.env.*
+!.env.example
+/backups
+*.dump
+*.db*
+*.log
+*.pem
+*.key
+# Notes and tools, kept private
+*.md
+/docs
+.claude

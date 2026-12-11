@@ -1,0 +1,19 @@
+[workspace]
+resolver = "3"
+members = ["shared", "server", "loadtest"]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2024"
+license = "AGPL-3.0-only"
+
+# Debug builds would take seconds to compress the client files.
+[profile.dev.package.miniz_oxide]
+opt-level = 3
+
+[profile.release]
+lto = "thin"
+
+# Smaller WASM output for the client.
+[profile.release.package.gallop-shared]
+opt-level = "s"

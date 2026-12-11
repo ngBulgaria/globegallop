@@ -1,0 +1,62 @@
+# syntax=docker/dockerfile:1
+
+# ---- Stage 1: build the server binary and the client WASM package ----
+FROM rust:1-slim-trixie AS build
+
+# The checksums are those of this version's release: change them with it
+# (sha256sum of wasm-pack-v<version>-<arch>-unknown-linux-musl.tar.gz).
+ARG WASM_PACK_VERSION=0.15.1
+ARG WASM_PACK_SHA256_x86_64=410101009739b9d01c7d5affaaad6e9c9a24b4cba6791a4805db8e89b9bf7af2
+ARG WASM_PACK_SHA256_aarch64=7004853c7925ae1984033b5f25866ec604bbc921ef956d5e6c5595bc5af6d30c
+RUN apt-get update \
+ && apt-get install -y --no-install-recommends curl ca-certificates \
+ && rm -rf /var/lib/apt/lists/* \
+ && rustup target add wasm32-unknown-unknown \
+ && case "$(uname -m)" in \
+      x86_64) sum="$WASM_PACK_SHA256_x86_64" ;; \
+      aarch64) sum="$WASM_PACK_SHA256_aarch64" ;; \
+      *) echo "no wasm-pack checksum for $(uname -m)" >&2; exit 1 ;; \
+    esac \
+ && curl -sSfL -o /tmp/wasm-pack.tar.gz "https://github.com/wasm-bindgen/wasm-pack/releases/download/v${WASM_PACK_VERSION}/wasm-pack-v${WASM_PACK_VERSION}-$(uname -m)-unknown-linux-musl.tar.gz" \
+ && echo "$sum  /tmp/wasm-pack.tar.gz" | sha256sum -c - \
+ && tar xzf /tmp/wasm-pack.tar.gz --strip-components=1 -C /usr/local/bin --wildcards '*/wasm-pack' \
+ && rm /tmp/wasm-pack.tar.gz
+
+WORKDIR /src
+COPY Cargo.toml Cargo.lock ./
+COPY shared shared
+COPY server server
+COPY loadtest loadtest
+COPY client client
+
+# Cache mounts keep the cargo registry, build artifacts and wasm-pack's tool
+# downloads between builds. Outputs are copied out of the cached target dir.
+RUN --mount=type=cache,target=/usr/local/cargo/registry \
+    --mount=type=cache,target=/src/target \
+    --mount=type=cache,target=/root/.cache/.wasm-pack \
+    cargo build --release --locked -p gallop-server \
+ && cp target/release/gallop-server /usr/local/bin/ \
+ && wasm-pack build shared --release --target web --out-dir ../client/pkg --no-pack -- --features wasm --locked \
+ && rm -f client/pkg/.gitignore
+
+# ---- Stage 2: slim runtime image ----
+FROM debian:trixie-slim
+
+# CA certificates: TLS to the mail provider.
+RUN apt-get update \
+ && apt-get install -y --no-install-recommends ca-certificates \
+ && rm -rf /var/lib/apt/lists/* \
+ && useradd --system --uid 10001 gallop
+WORKDIR /app
+COPY --from=build /usr/local/bin/gallop-server /app/gallop-server
+COPY --from=build /src/client /app/client
+
+ENV PORT=8080 \
+    CLIENT_DIR=/app/client
+EXPOSE 8080
+USER gallop
+# "unhealthy" in `docker ps` when the game loop hangs (503). Docker doesn't
+# restart it for that; a crashed loop ends the server, and that it does.
+HEALTHCHECK --interval=30s --timeout=5s --start-period=10s CMD ["bash", "-c", \
+  "exec 3<>/dev/tcp/127.0.0.1/$PORT && printf 'GET /healthz HTTP/1.0\\r\\n\\r\\n' >&3 && head -n 1 <&3 | grep -q ' 200 '"]
+CMD ["/app/gallop-server"]

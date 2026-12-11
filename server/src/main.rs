@@ -1,0 +1,135 @@
+//! Globe Gallop server entry point.
+
+use std::net::SocketAddr;
+use std::sync::Arc;
+use std::time::Duration;
+
+use axum::Router;
+use axum::routing::get;
+use axum::serve::ListenerExt;
+use gallop_server::accounts::Accounts;
+use gallop_server::auth::Auth;
+use gallop_server::config::Config;
+use gallop_server::game::GameServer;
+use gallop_server::mail::Mailer;
+use gallop_shared::PROTOCOL_VERSION;
+use metrics_exporter_prometheus::PrometheusBuilder;
+use tracing::{error, info};
+use tracing_subscriber::EnvFilter;
+
+#[tokio::main]
+async fn main() {
+    tracing_subscriber::fmt()
+        .with_env_filter(EnvFilter::try_from_default_env().unwrap_or_else(|_| "info".into()))
+        .init();
+    let config = match Config::from_env() {
+        Ok(c) => c,
+        Err(e) => {
+            error!("config error: {e}");
+            std::process::exit(1);
+        }
+    };
+    info!("protocol v{PROTOCOL_VERSION}, {config:?}");
+
+    if let Some(addr) = config.metrics_addr {
+        start_metrics(addr).await;
+    }
+
+    let accounts = Accounts::connect(
+        &config.database_url.0,
+        config.auth_secret.as_ref().map(|s| s.0.as_str()),
+    )
+    .await
+    .unwrap_or_else(|e| {
+        error!("accounts database: {e}");
+        std::process::exit(1);
+    });
+    let mailer =
+        Mailer::from_config(config.smtp.as_ref(), &config.mail_from.0).unwrap_or_else(|e| {
+            error!("mail config: {e}");
+            std::process::exit(1);
+        });
+    if !mailer.enabled() {
+        info!("SMTP_HOST is not set: sign-in is off");
+    }
+    let auth = Arc::new(Auth::new(accounts, mailer));
+    // Expired sign-in codes and sessions: swept at start and every hour.
+    auth.spawn_sweeper(Duration::from_secs(3600));
+    auth.spawn_save_retries();
+
+    let game = gallop_server::spawn_game(GameServer::new(&config), &config, Some(auth.clone()));
+    let app = gallop_server::app(game.clone(), auth, &config);
+
+    let addr = SocketAddr::from(([0, 0, 0, 0], config.port));
+    let listener = tokio::net::TcpListener::bind(addr)
+        .await
+        .unwrap_or_else(|e| panic!("cannot bind {addr}: {e}"))
+        // Snapshots go out as they are made; by default the system holds
+        // small ones back until the last one's arrival is confirmed.
+        .tap_io(|stream| {
+            if let Err(e) = stream.set_nodelay(true) {
+                tracing::debug!("cannot set TCP_NODELAY: {e}");
+            }
+        });
+    info!("listening on http://{addr}");
+
+    let running = game.clone();
+    let server = axum::serve(
+        listener,
+        app.into_make_service_with_connect_info::<SocketAddr>(),
+    )
+    .with_graceful_shutdown(async move {
+        shutdown_signal().await;
+        // Riders' progress since the last periodic save would be lost.
+        game.save_progress_now().await;
+    });
+    tokio::select! {
+        ended = server.into_future() => ended.expect("server error"),
+        // Nobody could play on, and pages would still load: end, so that
+        // Docker starts the server again.
+        () = running.crashed() => {
+            error!("the game loop crashed, ending the server");
+            std::process::exit(1);
+        }
+    }
+}
+
+/// Prometheus `/metrics` on its own listener, so it never goes through the
+/// public reverse proxy.
+async fn start_metrics(addr: SocketAddr) {
+    let handle = PrometheusBuilder::new()
+        .install_recorder()
+        .expect("install metrics recorder");
+    let upkeep = handle.clone();
+    tokio::spawn(async move {
+        let mut every = tokio::time::interval(Duration::from_secs(5));
+        loop {
+            every.tick().await;
+            upkeep.run_upkeep();
+        }
+    });
+    let router = Router::new().route("/metrics", get(move || async move { handle.render() }));
+    let listener = tokio::net::TcpListener::bind(addr)
+        .await
+        .unwrap_or_else(|e| panic!("cannot bind metrics on {addr}: {e}"));
+    info!("metrics on http://{addr}/metrics");
+    tokio::spawn(async move { axum::serve(listener, router).await });
+}
+
+async fn shutdown_signal() {
+    let ctrl_c = async { tokio::signal::ctrl_c().await.ok() };
+    #[cfg(unix)]
+    let term = async {
+        tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate())
+            .expect("install SIGTERM handler")
+            .recv()
+            .await
+    };
+    #[cfg(not(unix))]
+    let term = std::future::pending::<()>();
+    tokio::select! {
+        _ = ctrl_c => {},
+        _ = term => {},
+    }
+    info!("shutting down");
+}

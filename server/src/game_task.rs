@@ -1,0 +1,622 @@
+//! The game task: one tokio task that owns the [`GameServer`] and runs it at
+//! a fixed rate. Connection tasks ([`crate::connection`]) talk to it over a
+//! channel ([`GameHandle`]): commands in (join, input, leave, ...), messages
+//! (snapshots, race rooms) out through each connection's outbox. The race
+//! rooms ([`Rooms`]) live here too.
+
+use std::collections::HashMap;
+use std::net::IpAddr;
+use std::sync::Arc;
+use std::sync::atomic::AtomicU64;
+use std::time::{Duration, Instant};
+
+use gallop_shared::protocol::{
+    Mode, RoomAction, RoomWelcome, ServerMsg, SessionToken, WatchPick, Welcome,
+};
+use gallop_shared::rider::Input;
+use metrics::counter;
+use tokio::sync::{mpsc, oneshot};
+use tokio::time::MissedTickBehavior;
+use tracing::{info, warn};
+
+use crate::auth::Auth;
+use crate::config::Config;
+use crate::game::{GameServer, Joined, Save, SavedAccount, TickOutput};
+use crate::limits::{Block, blocks};
+use crate::locks::lock;
+use crate::rooms::{Newcomer, Rooms};
+use crate::stats::{Gauges, Stats, TickWindow, Totals, summary};
+
+/// Commands queued for the game task; it handles them all at the start of
+/// each tick.
+pub(crate) enum Command {
+    Join {
+        token: Option<SessionToken>,
+        /// Display name, already checked.
+        name: Option<String>,
+        /// Signed in: the account id, saved progress and place.
+        account: Option<SavedAccount>,
+        /// Where they connect from ([`crate::limits::limit_key`]); never logged.
+        address: IpAddr,
+        /// A spectator: no rider, follows others.
+        watch: bool,
+        conn: u64,
+        outbox: mpsc::Sender<ServerMsg>,
+        reply: oneshot::Sender<Option<Welcome>>,
+    },
+    /// Into a race room, new or by code (`mode`). Refused: what to answer.
+    EnterRoom {
+        mode: Mode,
+        token: Option<SessionToken>,
+        /// Display name, already checked.
+        name: Option<String>,
+        account: Option<SavedAccount>,
+        address: IpAddr,
+        conn: u64,
+        outbox: mpsc::Sender<ServerMsg>,
+        reply: oneshot::Sender<Result<RoomWelcome, ServerMsg>>,
+    },
+    Room {
+        conn: u64,
+        action: RoomAction,
+    },
+    /// [`Command::Input`] from somebody in a room's race.
+    RaceInput {
+        conn: u64,
+        seq: u32,
+        input: Input,
+        target: u32,
+    },
+    /// The connection of somebody in a room ended.
+    DropRoom {
+        conn: u64,
+    },
+    Pick {
+        conn: u64,
+        pick: WatchPick,
+    },
+    Unwatch {
+        conn: u64,
+    },
+    Input {
+        id: u32,
+        conn: u64,
+        seq: u32,
+        input: Input,
+        /// The rider a kick went at on the player's screen (0: nobody).
+        target: u32,
+    },
+    Leave {
+        id: u32,
+        conn: u64,
+    },
+    /// Saves every signed-in player's progress now and answers when the
+    /// writes are done (on shutdown).
+    SaveProgress(oneshot::Sender<()>),
+    /// Blocks the game task, to test health checks.
+    Stall(Duration),
+    /// Panics in the game task, to test that the server notices.
+    Crash,
+}
+
+/// Cheap handle to the game task, shared by all connections.
+#[derive(Clone)]
+pub struct GameHandle {
+    pub(crate) commands: mpsc::Sender<Command>,
+    pub stats: Arc<Stats>,
+    /// Everyone riding (`/riders`) and the open races (`/races`).
+    pub roster: Arc<Listing>,
+    pub races: Arc<Listing>,
+    pub(crate) next_conn: Arc<AtomicU64>,
+}
+
+/// A list for the pages, as JSON ([`GameServer::roster_json`],
+/// [`Rooms::list_json`]), refreshed by the game task once a second so
+/// `/riders` and `/races` never wait on it.
+#[derive(Default)]
+pub struct Listing(std::sync::Mutex<Arc<str>>);
+
+impl Listing {
+    pub fn get(&self) -> Arc<str> {
+        lock(&self.0).clone()
+    }
+
+    fn set(&self, json: String) {
+        *lock(&self.0) = json.into();
+    }
+}
+
+impl GameHandle {
+    /// Saves every signed-in player's progress (connected or within the
+    /// reconnect grace) and waits for the writes. Call on shutdown, so a
+    /// deploy doesn't lose what was ridden since the last periodic save.
+    pub async fn save_progress_now(&self) {
+        let (done, wait) = oneshot::channel();
+        if self
+            .commands
+            .send(Command::SaveProgress(done))
+            .await
+            .is_ok()
+        {
+            let _ = wait.await;
+        }
+    }
+
+    /// Freezes the game task (a blocking sleep), as a hung tick would.
+    /// Only on a multi-threaded runtime.
+    #[doc(hidden)]
+    pub async fn stall_for_test(&self, d: Duration) {
+        let _ = self.commands.send(Command::Stall(d)).await;
+    }
+
+    /// Ends the game task the way a bug in it would.
+    #[doc(hidden)]
+    pub async fn crash_for_test(&self) {
+        let _ = self.commands.send(Command::Crash).await;
+    }
+
+    /// Waits until the game task is gone. It runs for as long as the
+    /// server does, so this only returns when it crashed: the game is lost then,
+    /// and the server should end so that it is started again.
+    pub async fn crashed(&self) {
+        self.commands.closed().await;
+    }
+}
+
+/// Starts the game task. Signed-in players' progress is saved through
+/// `saver` (none: not saved).
+pub fn spawn_game(game: GameServer, config: &Config, saver: Option<Arc<Auth>>) -> GameHandle {
+    let (tx, rx) = mpsc::channel(4096);
+    let stats = Arc::new(Stats::new(game.max_players() as u32));
+    let rooms = Rooms::new(config);
+    let roster = Arc::new(Listing::default());
+    roster.set(game.roster_json());
+    let races = Arc::new(Listing::default());
+    races.set(rooms.list_json());
+    let task = GameTask {
+        game,
+        rooms,
+        commands: rx,
+        stats: stats.clone(),
+        roster: roster.clone(),
+        races: races.clone(),
+        lists_every: config.tick_rate.max(1) as u64,
+        period: Duration::from_secs_f64(1.0 / config.tick_rate.max(1) as f64),
+        summary_every: Duration::from_secs(config.summary_interval_s.max(1) as u64),
+        saver,
+        max_places: config.max_connections_per_ip as usize,
+        ticks: 0,
+        outboxes: HashMap::new(),
+        spectators: HashMap::new(),
+        in_rooms: HashMap::new(),
+        window: TickWindow::default(),
+        prev_totals: stats.totals(),
+        window_start: Instant::now(),
+    };
+    tokio::spawn(task.run());
+    GameHandle {
+        commands: tx,
+        stats,
+        roster,
+        races,
+        next_conn: Arc::new(AtomicU64::new(1)),
+    }
+}
+
+/// A player connection's message queue, and which connection it is (a
+/// rider taken over by a newer connection gets a new outbox).
+struct Outbox {
+    conn: u64,
+    tx: mpsc::Sender<ServerMsg>,
+}
+
+/// The game task's state: the game, the race rooms, the connections it sends to, and the
+/// numbers for the summary line.
+struct GameTask {
+    game: GameServer,
+    rooms: Rooms,
+    commands: mpsc::Receiver<Command>,
+    stats: Arc<Stats>,
+    roster: Arc<Listing>,
+    races: Arc<Listing>,
+    /// Ticks between refreshes of the two lists (a second).
+    lists_every: u64,
+    period: Duration,
+    summary_every: Duration,
+    saver: Option<Arc<Auth>>,
+    /// Most places one address may hold (0: no limit), see
+    /// [`GameTask::limit_places`].
+    max_places: usize,
+    ticks: u64,
+    /// Player connections by rider id.
+    outboxes: HashMap<u32, Outbox>,
+    /// Spectator connections by connection id.
+    spectators: HashMap<u64, mpsc::Sender<ServerMsg>>,
+    /// Connections in race rooms by connection id.
+    in_rooms: HashMap<u64, mpsc::Sender<ServerMsg>>,
+    window: TickWindow,
+    prev_totals: Totals,
+    window_start: Instant,
+}
+
+impl GameTask {
+    /// Ticks forever: commands first, then the game, then the snapshots out.
+    async fn run(mut self) {
+        let mut interval = tokio::time::interval(self.period);
+        interval.set_missed_tick_behavior(MissedTickBehavior::Skip);
+        let mut last_scheduled: Option<tokio::time::Instant> = None;
+        loop {
+            let scheduled = interval.tick().await;
+            if let Some(prev) = last_scheduled {
+                // With `Skip`, a late tick jumps to the next multiple of the period.
+                let periods =
+                    ((scheduled - prev).as_secs_f64() / self.period.as_secs_f64()).round() as u64;
+                if periods > 1 {
+                    self.window.skipped(periods - 1);
+                }
+            }
+            last_scheduled = Some(scheduled);
+            let started = Instant::now();
+
+            while let Ok(cmd) = self.commands.try_recv() {
+                self.handle(cmd).await;
+            }
+            let out = self.game.tick();
+            self.rooms.tick(self.game.unseat_log());
+            self.ticks += 1;
+            if self.ticks.is_multiple_of(self.lists_every) {
+                self.roster.set(self.game.roster_json());
+                self.races.set(self.rooms.list_json());
+            }
+            self.deliver(out);
+            self.deliver_rooms();
+            let players = self.game.player_count() + self.rooms.member_count();
+            self.stats.tick_done(players);
+
+            let took = started.elapsed();
+            self.window.tick(took);
+            if took > self.period / 2 {
+                warn!(ms = took.as_secs_f64() * 1000.0, "slow tick");
+            }
+            if self.window_start.elapsed() >= self.summary_every {
+                self.report();
+            }
+        }
+    }
+
+    async fn handle(&mut self, cmd: Command) {
+        match cmd {
+            Command::Join {
+                watch: true,
+                conn,
+                outbox,
+                reply,
+                ..
+            } => self.join_spectator(conn, outbox, reply),
+            Command::Join {
+                token,
+                name,
+                account,
+                address,
+                conn,
+                outbox,
+                reply,
+                ..
+            } => {
+                self.game.set_elsewhere(self.rooms.member_count());
+                let joined = self.game.join(token, new_token(), name, account);
+                if let Some(j) = &joined {
+                    self.game.set_address(j.rider_id, address);
+                    self.limit_places(address);
+                }
+                self.welcome_player(joined, conn, outbox, reply);
+            }
+            Command::Input {
+                id,
+                conn,
+                seq,
+                input,
+                target,
+            } => {
+                if self.is_current(id, conn) {
+                    self.game.queue_input(id, seq, input, target);
+                }
+            }
+            Command::Leave { id, conn } => {
+                if self.is_current(id, conn) {
+                    self.outboxes.remove(&id);
+                    self.game.disconnect(id);
+                    self.window.disconnect();
+                    info!(rider = id, "player disconnected, rider waits");
+                }
+            }
+            Command::EnterRoom {
+                mode,
+                token,
+                name,
+                account,
+                address,
+                conn,
+                outbox,
+                reply,
+            } => {
+                self.game.set_elsewhere(self.rooms.member_count());
+                let space = self.game.has_space();
+                let who = Newcomer {
+                    token,
+                    new_token: new_token(),
+                    name,
+                    account,
+                    address: Some(address),
+                    conn,
+                };
+                let entered = self.rooms.enter(&mode, who, space);
+                if let Ok(e) = &entered {
+                    // Ends the connection this one took over from.
+                    if let Some(old) = e.replaced {
+                        self.in_rooms.remove(&old);
+                    }
+                    self.in_rooms.insert(conn, outbox);
+                    self.limit_places(address);
+                    self.window.connect();
+                    info!(
+                        rooms = self.rooms.room_count(),
+                        in_rooms = self.rooms.member_count(),
+                        "player entered a race room"
+                    );
+                }
+                let _ = reply.send(entered.map(|e| e.welcome));
+            }
+            Command::Room { conn, action } => self.rooms.act(conn, action),
+            Command::DropRoom { conn } => self.drop_room_conn(conn),
+            Command::RaceInput {
+                conn,
+                seq,
+                input,
+                target,
+            } => self.rooms.queue_input(conn, seq, input, target),
+            // A spectator of the endless road, or somebody who finished.
+            Command::Pick { conn, pick } => {
+                self.game.watch_pick(conn, pick);
+                self.rooms.watch_pick(conn, pick);
+            }
+            Command::Unwatch { conn } => {
+                if self.spectators.remove(&conn).is_some() {
+                    self.game.unwatch(conn);
+                    self.window.disconnect();
+                    info!(spectators = self.game.spectator_count(), "spectator left");
+                }
+            }
+            Command::SaveProgress(done) => {
+                let mut progress = self.game.progress_to_save();
+                progress.extend(self.rooms.progress_to_save(true));
+                if let Some(auth) = &self.saver {
+                    auth.queue_saves(progress);
+                    auth.store_saves().await;
+                }
+                let _ = done.send(());
+            }
+            // Hands this worker's other tasks away first, so only the game
+            // task hangs. Needs the multi-threaded runtime.
+            Command::Stall(d) => tokio::task::block_in_place(|| std::thread::sleep(d)),
+            Command::Crash => panic!("crash asked for by a test"),
+        }
+    }
+
+    /// Is `conn` the connection currently riding rider `id`? (An older
+    /// connection's late messages are ignored.)
+    fn is_current(&self, id: u32, conn: u64) -> bool {
+        self.outboxes.get(&id).is_some_and(|o| o.conn == conn)
+    }
+
+    /// Somebody from `address` came in: one address holds at most
+    /// `MAX_CONNECTIONS_PER_IP` places (more in an IPv6 /48, see
+    /// [`blocks`]), on the road and in race rooms together.
+    /// Riders waiting for a lost connection hold one too, so joining and
+    /// leaving over and over would otherwise fill the server. Beyond the
+    /// limit those waiting longest go; nobody connected does, as the
+    /// connections themselves are limited.
+    fn limit_places(&mut self, address: IpAddr) {
+        if self.max_places == 0 {
+            return;
+        }
+        for (block, share) in blocks(address) {
+            self.limit_places_in(block, self.max_places * share as usize);
+        }
+    }
+
+    fn limit_places_in(&mut self, block: Block, max: usize) {
+        while self.game.places_from(block) + self.rooms.places_from(block) > max {
+            let rider = self.game.longest_away(block);
+            let member = self.rooms.longest_away(block);
+            if rider >= member
+                && let Some((_, id)) = rider
+            {
+                self.game.remove(id);
+                info!(
+                    rider = id,
+                    "too many places from one address, rider removed"
+                );
+            } else if let Some((_, id)) = member {
+                self.rooms.remove(id);
+                info!("too many places from one address, race room member removed");
+            } else {
+                break;
+            }
+        }
+    }
+
+    /// A connection in a race room is gone: its member is away.
+    fn drop_room_conn(&mut self, conn: u64) {
+        self.rooms.disconnect(conn);
+        if self.in_rooms.remove(&conn).is_some() {
+            self.window.disconnect();
+        }
+    }
+
+    /// Saves progress, off the game task.
+    fn save(&self, saves: Vec<Save>) {
+        let Some(auth) = &self.saver else { return };
+        if saves.is_empty() {
+            return;
+        }
+        auth.queue_saves(saves);
+        let auth = auth.clone();
+        tokio::spawn(async move { auth.store_saves().await });
+    }
+
+    /// Sends everyone in a changed race room the room as it is now, and
+    /// everyone racing their snapshot; saves what racers rode.
+    fn deliver_rooms(&mut self) {
+        let saves = self.rooms.progress_to_save(false);
+        self.save(saves);
+        let mut gone = Vec::new();
+        let in_rooms = &self.in_rooms;
+        self.rooms.deliver(|conn, msg| {
+            let Some(tx) = in_rooms.get(&conn) else {
+                return true;
+            };
+            match tx.try_send(msg) {
+                Ok(()) => true,
+                Err(mpsc::error::TrySendError::Full(_)) => false,
+                Err(mpsc::error::TrySendError::Closed(_)) => {
+                    gone.push(conn);
+                    true
+                }
+            }
+        });
+        for conn in gone {
+            self.drop_room_conn(conn);
+        }
+    }
+
+    fn join_spectator(
+        &mut self,
+        conn: u64,
+        outbox: mpsc::Sender<ServerMsg>,
+        reply: oneshot::Sender<Option<Welcome>>,
+    ) {
+        let Some(welcome) = self.game.watch(conn) else {
+            let _ = reply.send(None);
+            counter!("gallop_connections_refused_total", "reason" => "spectators_full")
+                .increment(1);
+            return;
+        };
+        if reply.send(Some(welcome)).is_err() {
+            self.game.unwatch(conn);
+            return;
+        }
+        self.spectators.insert(conn, outbox);
+        self.window.connect();
+        info!(spectators = self.game.spectator_count(), "spectator joined");
+    }
+
+    fn welcome_player(
+        &mut self,
+        joined: Option<Joined>,
+        conn: u64,
+        outbox: mpsc::Sender<ServerMsg>,
+        reply: oneshot::Sender<Option<Welcome>>,
+    ) {
+        let Some(joined) = joined else {
+            let _ = reply.send(None);
+            counter!("gallop_connections_refused_total", "reason" => "full").increment(1);
+            info!(
+                players = self.game.player_count(),
+                "world full, refused a player"
+            );
+            return;
+        };
+        let id = joined.rider_id;
+        // A rider dropped for another account: its old connection (another
+        // tab) ends.
+        if let Some(old) = joined.dropped {
+            self.outboxes.remove(&old);
+        }
+        // Replacing an old connection's outbox ends that connection.
+        self.outboxes.insert(id, Outbox { conn, tx: outbox });
+        if reply.send(Some(self.game.welcome(id))).is_err() {
+            self.outboxes.remove(&id);
+            self.game.disconnect(id);
+            return;
+        }
+        self.window.connect();
+        info!(
+            rider = id,
+            resumed = joined.resumed,
+            players = self.game.player_count(),
+            bots = self.game.bot_count(),
+            "player joined"
+        );
+    }
+
+    /// Sends a tick's snapshots (connections whose task is gone are dropped),
+    /// saves progress off the game task, and logs riders whose player didn't
+    /// come back.
+    fn deliver(&mut self, out: TickOutput) {
+        self.save(out.progress);
+        for id in out.expired {
+            info!(
+                rider = id,
+                players = self.game.player_count(),
+                bots = self.game.bot_count(),
+                "player did not come back, rider removed"
+            );
+        }
+        let mut gone = Vec::new();
+        for (id, snap) in out.snapshots {
+            if let Some(outbox) = self.outboxes.get(&id)
+                && let Err(mpsc::error::TrySendError::Closed(_)) =
+                    outbox.tx.try_send(ServerMsg::Snapshot(Box::new(snap)))
+            {
+                gone.push(id);
+            }
+        }
+        for id in gone {
+            self.outboxes.remove(&id);
+            self.game.disconnect(id);
+            self.window.disconnect();
+        }
+        let mut gone = Vec::new();
+        for (conn, snap) in out.spectators {
+            if let Some(tx) = self.spectators.get(&conn)
+                && let Err(mpsc::error::TrySendError::Closed(_)) =
+                    tx.try_send(ServerMsg::Snapshot(Box::new(snap)))
+            {
+                gone.push(conn);
+            }
+        }
+        for conn in gone {
+            self.spectators.remove(&conn);
+            self.game.unwatch(conn);
+            self.window.disconnect();
+        }
+    }
+
+    /// Logs the summary line for the window just ended and starts a new one.
+    fn report(&mut self) {
+        let totals = self.stats.totals();
+        let gauges = Gauges {
+            players: self.game.player_count(),
+            bots: self.game.bot_count(),
+            connections: self.outboxes.len() + self.spectators.len() + self.in_rooms.len(),
+            rooms: self.rooms.room_count(),
+            in_rooms: self.rooms.member_count(),
+            snapshot_max: self.stats.take_snapshot_max(),
+        };
+        let secs = self.window_start.elapsed().as_secs_f64();
+        info!(
+            "{}",
+            summary(&self.window, totals, self.prev_totals, secs, &gauges)
+        );
+        self.window = TickWindow::default();
+        self.prev_totals = totals;
+        self.window_start = Instant::now();
+    }
+}
+
+fn new_token() -> SessionToken {
+    let mut token = [0; 16];
+    getrandom::fill(&mut token).expect("no OS randomness");
+    token
+}

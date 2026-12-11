@@ -1,0 +1,6 @@
+target
+client/pkg
+.git
+.env
+*.md
+backups

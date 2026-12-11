@@ -1,0 +1,395 @@
+//! A race being ridden online (M19 C): its own [`Sim`] and [`Race`], the
+//! players in it with their inputs, the bots, and the snapshots they are
+//! sent. Pure logic; a room ([`crate::rooms`]) owns it and steps it in the
+//! same tick as the endless road.
+//!
+//! A rider has the id of their member in the room. Once finished (and gone
+//! from the road) a player watches the others, until they go back to the
+//! room.
+
+use std::collections::BTreeMap;
+use std::net::IpAddr;
+
+use gallop_shared::bot::{Bot, BotLevel};
+use gallop_shared::protocol::{RaceStart, Snapshot};
+use gallop_shared::race::{Race, RaceRules, RaceView};
+use gallop_shared::rider::Input;
+use gallop_shared::rng::Rng;
+use gallop_shared::room::Racing;
+use gallop_shared::sim::{Event, Sim};
+use gallop_shared::watch::{WatchPick, Watcher};
+
+use crate::game::{Player, SavedAccount, UnseatLog, View};
+
+/// The race's table goes out every so many ticks (a quarter second), and
+/// at once when somebody finishes a lap or the race, or leaves.
+const TABLE_EVERY: u64 = 5;
+
+/// Somebody on the grid.
+pub(crate) struct Entry {
+    pub(crate) id: u32,
+    pub(crate) name: Option<String>,
+    pub(crate) account: Option<SavedAccount>,
+    pub(crate) address: Option<IpAddr>,
+}
+
+pub(crate) struct RaceRun {
+    race: Race,
+    sim: Sim,
+    seed: u32,
+    tick_rate: u32,
+    /// Those who haven't gone back to the room, by rider id.
+    players: BTreeMap<u32, Player>,
+    /// Their total metres ridden, up to their finish.
+    progress: BTreeMap<u32, f64>,
+    /// Whom players without a horse (any more) follow.
+    watchers: BTreeMap<u32, Watcher>,
+    bots: BTreeMap<u32, Bot>,
+    names: BTreeMap<u32, String>,
+    /// The table as of the last tick, and what happened in it.
+    view: RaceView,
+    events: Vec<Event>,
+    /// Everyone is due the table.
+    table_due: bool,
+    /// Ticks since the race was over.
+    over_for: u64,
+}
+
+impl RaceRun {
+    /// Everyone on the grid, the players in random order ahead of the bots.
+    pub(crate) fn new(
+        rules: RaceRules,
+        seed: u32,
+        tick_rate: u32,
+        mut entries: Vec<Entry>,
+        bots: u32,
+        level: BotLevel,
+    ) -> Self {
+        let mut rng = Rng::new(seed as u64);
+        for k in (1..entries.len()).rev() {
+            entries.swap(k, rng.range_usize(0, k));
+        }
+        let ids: Vec<u32> = entries.iter().map(|e| e.id).collect();
+        let (race, mut sim) = Race::new(rules, seed as u64, tick_rate, &ids, bots as usize);
+        let mut progress = BTreeMap::new();
+        for e in &entries {
+            let metres = e.account.map_or(0.0, |a| a.progress_m.max(0.0));
+            if let Some(i) = sim.index_of(e.id) {
+                sim.riders[i].set_progress(metres);
+            }
+            progress.insert(e.id, metres);
+        }
+        let bots = sim.riders.iter().filter(|r| !ids.contains(&r.id));
+        let bots = bots.map(|r| {
+            (
+                r.id,
+                Bot::of_level((seed as u64) << 32 | r.id as u64, level),
+            )
+        });
+        Self {
+            bots: bots.collect(),
+            view: race.view(),
+            race,
+            sim,
+            seed,
+            tick_rate,
+            progress,
+            watchers: BTreeMap::new(),
+            names: entries
+                .iter()
+                .filter_map(|e| Some((e.id, e.name.clone()?)))
+                .collect(),
+            players: entries
+                .iter()
+                .map(|e| (e.id, Player::new(e.account, e.address)))
+                .collect(),
+            events: Vec::new(),
+            table_due: true,
+            over_for: 0,
+        }
+    }
+
+    /// What a client needs to ride in this race.
+    pub(crate) fn start(&self, id: u32) -> RaceStart {
+        RaceStart {
+            seed: self.seed,
+            tick_rate: self.tick_rate,
+            rider_id: id,
+            race: self.view.clone(),
+        }
+    }
+
+    /// Is this member still in the race (riding or watching)?
+    pub(crate) fn has(&self, id: u32) -> bool {
+        self.players.contains_key(&id)
+    }
+
+    /// Has everyone gone back to the room?
+    pub(crate) fn is_empty(&self) -> bool {
+        self.players.is_empty()
+    }
+
+    /// How far the race is; `None` once it is over.
+    pub(crate) fn racing(&self) -> Option<Racing> {
+        (!self.view.over).then(|| Racing {
+            laps_done: self.view.lines.iter().map(|l| l.laps).max().unwrap_or(0),
+            laps: self.view.rules.laps,
+        })
+    }
+
+    /// Seconds since the race was over.
+    pub(crate) fn over_for(&self) -> f32 {
+        self.over_for as f32 / self.tick_rate.max(1) as f32
+    }
+
+    /// A player's account with the km, knock-offs and falls of this race
+    /// added (`None`: a guest, or not in the race).
+    pub(crate) fn account(&self, id: u32, before: SavedAccount) -> Option<SavedAccount> {
+        let p = self.players.get(&id)?;
+        (p.account == Some(before.id)).then(|| SavedAccount {
+            progress_m: self.progress[&id].max(before.progress_m),
+            tally: p.tally.max(before.tally),
+            ..before
+        })
+    }
+
+    pub(crate) fn queue_input(&mut self, id: u32, seq: u32, input: Input, target: u32) {
+        if let Some(p) = self.players.get_mut(&id) {
+            p.queue_input(seq, input, target);
+        }
+    }
+
+    /// A player who watches picks whom to follow.
+    pub(crate) fn pick(&mut self, id: u32, pick: WatchPick) {
+        if let Some(w) = self.watchers.get_mut(&id) {
+            w.pick(&self.sim, pick);
+        }
+    }
+
+    /// The connection dropped: the horse walks on.
+    pub(crate) fn disconnect(&mut self, id: u32) {
+        if let Some(p) = self.players.get_mut(&id) {
+            p.disconnect(self.sim.tick);
+        }
+    }
+
+    pub(crate) fn reconnect(&mut self, id: u32) {
+        if let Some(p) = self.players.get_mut(&id) {
+            p.reconnect();
+        }
+    }
+
+    /// A player is out of the race: their horse goes, and unless they
+    /// finished they are listed as not finished.
+    pub(crate) fn retire(&mut self, id: u32) {
+        if self.players.remove(&id).is_some() {
+            self.watchers.remove(&id);
+            self.race.retire(&mut self.sim, id);
+            self.table_due = true;
+        }
+    }
+
+    /// One tick. Knock-offs and falls count up to a rider's finish, in the
+    /// same `log` as on the endless road.
+    pub(crate) fn tick(&mut self, log: &mut UnseatLog) {
+        let sim = &self.sim;
+        let (inputs, claims): (Vec<_>, Vec<_>) = (sim.riders.iter().enumerate())
+            .map(|(i, r)| {
+                if let Some(p) = self.players.get_mut(&r.id) {
+                    p.next_input(r)
+                } else if let Some(bot) = self.bots.get_mut(&r.id) {
+                    (bot.think(sim, i), None)
+                } else {
+                    (Input::default(), None)
+                }
+            })
+            .unzip();
+        let ids = sim.riders.iter().map(|r| r.id);
+        let (done, riding): (Vec<u32>, Vec<u32>) = ids.partition(|&id| self.race.has_finished(id));
+        self.events = self.race.step(&mut self.sim, &inputs, &claims);
+
+        let counted: Vec<Event> = (self.events.iter())
+            .filter(|e| !done.iter().any(|&id| e.involves(id)))
+            .copied()
+            .collect();
+        log.count(&counted, &mut self.players);
+        for id in riding {
+            if let (Some(metres), Some(r)) = (self.progress.get_mut(&id), self.sim.rider(id)) {
+                *metres = r.odometer;
+            }
+        }
+        let view = self.race.view();
+        // What changes the table other than riding along.
+        let standing = |v: &RaceView| -> Vec<_> {
+            let line = |l: &gallop_shared::race::RaceLine| (l.id, l.laps, l.finish.is_some());
+            v.lines.iter().map(line).collect()
+        };
+        self.table_due |= self.sim.tick.is_multiple_of(TABLE_EVERY)
+            || view.over != self.view.over
+            || standing(&view) != standing(&self.view);
+        self.over_for += view.over as u64;
+        self.view = view;
+    }
+
+    /// Sends every connected player their snapshot of this tick with
+    /// `send(id, snapshot)`, which says whether it went out. Players whose
+    /// horse is gone get the rider they follow.
+    pub(crate) fn snapshots(&mut self, mut send: impl FnMut(u32, Snapshot) -> bool) {
+        let players = self.players.len();
+        let view =
+            View::new(&self.sim, &self.names, &self.bots, &self.events, players).racing(&self.view);
+        let here = self.players.iter_mut();
+        for (&id, p) in here.filter(|(_, p)| p.away_since.is_none()) {
+            let own = self.sim.index_of(id);
+            let followed = own.or_else(|| {
+                let watcher = self.watchers.entry(id).or_default();
+                watcher.update(&self.sim);
+                watcher.index(&self.sim)
+            });
+            let Some(i) = followed else { continue };
+            let first = p.told.is_empty();
+            let mut snap = view.snapshot(i, p.ack, &mut p.told, own.is_none());
+            if self.table_due || first {
+                snap.race = Some(self.view.clone());
+            }
+            if !send(id, snap) {
+                // The names and the table in it are still to be told.
+                p.told.clear();
+            }
+        }
+        self.table_due = false;
+    }
+}
+
+#[cfg(test)]
+impl RaceRun {
+    /// What a bot would do in rider `id`'s place.
+    pub(crate) fn bot_input(&self, id: u32, bot: &mut Bot) -> Option<Input> {
+        Some(bot.think(&self.sim, self.sim.index_of(id)?))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::game::Tally;
+    use gallop_shared::tuning::{GALLOP_SPEED, RACE_COUNTDOWN, RACE_ROLL_OUT};
+
+    const RATE: u32 = 20;
+
+    fn entry(id: u32, account: Option<SavedAccount>) -> Entry {
+        Entry {
+            id,
+            name: (id == 11).then(|| "Ada".to_string()),
+            account,
+            address: None,
+        }
+    }
+
+    /// Ada (11, signed in with 1 km) and a guest (12), with `bots`.
+    fn run(bots: u32) -> RaceRun {
+        let ada = SavedAccount {
+            id: 5,
+            progress_m: 1_000.0,
+            tally: Tally::default(),
+            place: None,
+        };
+        let entries = vec![entry(11, Some(ada)), entry(12, None)];
+        RaceRun::new(RaceRules::new(1, 3), 5, RATE, entries, bots, BotLevel::Easy)
+    }
+
+    fn secs(r: &mut RaceRun, s: f32) -> BTreeMap<u32, Vec<Snapshot>> {
+        let mut log = UnseatLog::new(RATE);
+        let mut sent: BTreeMap<u32, Vec<Snapshot>> = BTreeMap::new();
+        for _ in 0..(s * RATE as f32) as u32 {
+            r.tick(&mut log);
+            r.snapshots(|id, snap| {
+                sent.entry(id).or_default().push(snap);
+                true
+            });
+        }
+        sent
+    }
+
+    fn near_finish(r: &mut RaceRun, id: u32) {
+        let line = r.view.rules.line(1);
+        let i = r.sim.index_of(id).unwrap();
+        r.sim.riders[i].teleport(line - 1.0, 0.0);
+        r.sim.riders[i].set_pace(GALLOP_SPEED);
+    }
+
+    #[test]
+    fn everyone_hears_all_names_at_once_and_the_table_now_and_then() {
+        let mut r = run(2);
+        let sent = secs(&mut r, 1.0);
+        for snaps in sent.values() {
+            let names = &snaps[0].names;
+            assert_eq!(names.len(), 4, "everyone in the results");
+            assert_eq!(names.iter().filter(|n| n.bot).count(), 2);
+            assert!(snaps[0].race.is_some());
+            assert!(snaps[1..].iter().all(|s| s.names.is_empty()));
+            let tables = snaps.iter().filter(|s| s.race.is_some()).count();
+            assert!((4..=6).contains(&tables), "{tables}");
+            assert!(snaps[0].standings.first.is_none());
+        }
+    }
+
+    #[test]
+    fn bots_are_of_the_level_picked() {
+        assert!(run(8).bots.values().all(|b| b.skill() <= 0.3));
+    }
+
+    #[test]
+    fn a_snapshot_that_did_not_go_out_is_made_up_for() {
+        let mut r = run(0);
+        r.tick(&mut UnseatLog::new(RATE));
+        r.snapshots(|_, _| false);
+        let sent = secs(&mut r, 0.05);
+        assert_eq!(sent[&11][0].names.len(), 2);
+        assert!(sent[&11][0].race.is_some());
+    }
+
+    #[test]
+    fn km_count_up_to_the_finish_and_then_you_watch() {
+        let mut r = run(1);
+        secs(&mut r, RACE_COUNTDOWN + 1.0);
+        near_finish(&mut r, 11);
+        secs(&mut r, 0.2);
+        assert!(r.race.has_finished(11));
+        let before = SavedAccount {
+            id: 5,
+            progress_m: 1_000.0,
+            tally: Tally::default(),
+            place: Some(0.5),
+        };
+        let after = r.account(11, before).unwrap();
+        assert!(after.progress_m > 1_000.0 && after.progress_m < 1_050.0);
+        assert_eq!(r.account(12, before), None, "a guest");
+        let sent = secs(&mut r, RACE_ROLL_OUT + 0.5);
+        assert_eq!(r.account(11, before), Some(after), "the roll-out is free");
+        // Ada's horse is gone: they follow the one furthest along.
+        let last = sent[&11].last().unwrap();
+        assert_ne!(last.you.id, 11);
+        assert_eq!(sent[&12].last().unwrap().you.id, 12);
+        let other = if last.you.id == 12 { 13 } else { 12 };
+        r.pick(11, WatchPick::Rider(other));
+        assert_eq!(secs(&mut r, 0.05)[&11][0].you.id, other);
+    }
+
+    #[test]
+    fn a_dropped_rider_walks_on_and_a_retired_one_is_gone() {
+        let mut r = run(0);
+        secs(&mut r, RACE_COUNTDOWN + 3.0);
+        r.disconnect(12);
+        assert!(!secs(&mut r, 5.0).contains_key(&12));
+        let guest = r.sim.rider(12).unwrap();
+        assert!(guest.speed < GALLOP_SPEED / 2.0, "{}", guest.speed);
+        r.reconnect(12);
+        assert_eq!(secs(&mut r, 0.05)[&12][0].names.len(), 2);
+        r.retire(12);
+        let sent = secs(&mut r, 0.05);
+        assert!(!r.has(12) && !sent.contains_key(&12));
+        let table = sent[&11][0].race.clone().unwrap();
+        assert!(table.lines[1].out && table.lines[1].id == 12);
+    }
+}
