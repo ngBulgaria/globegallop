@@ -10,4 +10,4 @@ publish = false
 gallop-shared = { path = "../shared" }
 futures-util = { version = "0.3", default-features = false, features = ["sink"] }
 tokio = { version = "1", features = ["rt-multi-thread", "macros", "net", "sync", "time"] }
-tokio-tungstenite = "0.27"
+tokio-tungstenite = "0.29"
