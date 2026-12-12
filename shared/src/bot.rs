@@ -1,11 +1,11 @@
 //! Simple computer riders: race at full speed, tuck in behind riders ahead
 //! (the slipstream carries them up), steer through orbs and cast their
 //! spell when it helps, ride over speed pads and off ramps, steer around
-//! rocks, mud and fallen trees (or jump them), pump the brake for bends and
-//! in mud, take cliffs straight, ride the beam of a broken bridge or jump its
-//! hole. Each has a skill (M16 B, `BOT_*` in tuning.rs): weak ones brake
-//! early, see things late, wander off their line, miss boosts and have the
-//! odd lapse; strong ones race. Nobody waits for the riders behind (M16 B).
+//! rocks, mud and fallen trees (or jump them) and charging herds of cattle,
+//! pump the brake for bends and in mud, take cliffs straight, ride the beam
+//! of a broken bridge or jump its hole. Each has a skill (M16 B, `BOT_*` in
+//! tuning.rs): weak ones brake early, see things late, wander off their
+//! line, miss boosts and have the odd lapse; strong ones race. Nobody waits for the riders behind (M16 B).
 //! They kick only rarely (M15: players should score off them, not the other
 //! way round) and now and then land on a rider ahead. Deterministic (own
 //! RNG), so the server can run the same bots.
@@ -17,13 +17,15 @@ use crate::magic::Spell;
 use crate::obstacles::ObstacleKind;
 use crate::rider::{Input, Rider, steer_rate};
 use crate::rng::Rng;
-use crate::sim::{HazardPhase, Sim, hazard_extent, hazard_phase};
+use crate::sim::{
+    HazardPhase, Sim, StampedePhase, hazard_extent, hazard_phase, stampede_extent, stampede_phase,
+};
 use crate::tuning::{
-    BOT_BEND_LOOK, BOT_BEND_STEER, BOT_BONUS_LOOK, BOT_CAST_CHANCE, BOT_DRAFT_LOOK,
+    BOT_BEND_LOOK, BOT_BEND_STEER, BOT_BONUS_LOOK, BOT_CAST_CHANCE, BOT_DRAFT_LOOK, BOT_HERD_LOOK,
     BOT_HOLD_AT_MOST, BOT_LAPSE_PER_S, BOT_LAPSE_S, BOT_OBSTACLE_LOOK, BOT_SKILL_EASY,
     BOT_SKILL_HARD, BOT_SKILL_MEDIUM, BOT_SLING_AT, BOT_WANDER, CANTER_SPEED, CURVE_DRIFT,
-    GALLOP_SPEED, JUMP_AIRTIME, MUD_SLIP_SPEED, RAIN_DRIFT, RAIN_GRIP, STOMP_HALF_WIDTH,
-    TROT_SPEED,
+    GALLOP_SPEED, JUMP_AIRTIME, MUD_SLIP_SPEED, RAIN_DRIFT, RAIN_GRIP, STAMPEDE_SPEED,
+    STOMP_HALF_WIDTH, TROT_SPEED,
 };
 use crate::world::{ROAD_HALF_WIDTH, signed_delta};
 
@@ -164,7 +166,8 @@ impl Bot {
                 jump: false,
             }
         } else {
-            avoid_obstacles(sim, me, target_x, bend, self.at(BOT_OBSTACLE_LOOK))
+            let look = (self.at(BOT_OBSTACLE_LOOK), self.at(BOT_HERD_LOOK));
+            avoid_obstacles(sim, me, target_x, bend, look)
         };
         let bridge = cross_bridge(sim, me, &mut plan);
         let steer = steering(sim, me, plan.target_x, careless);
@@ -413,7 +416,7 @@ fn draft_target(sim: &Sim, me: usize, look: f32) -> Option<(&Rider, f32)> {
 /// rocks and mud (moving to the free road nearest to where it is), brakes
 /// below slipping speed in mud it can't avoid, and jumps a rock right in its
 /// path.
-fn avoid_obstacles(sim: &Sim, me: usize, target_x: f32, want: f32, look_s: f32) -> Plan {
+fn avoid_obstacles(sim: &Sim, me: usize, target_x: f32, want: f32, look_s: (f32, f32)) -> Plan {
     let r = &sim.riders[me];
     let mut plan = Plan {
         target_x,
@@ -425,7 +428,7 @@ fn avoid_obstacles(sim: &Sim, me: usize, target_x: f32, want: f32, look_s: f32) 
         return plan;
     }
     take_cliffs_and_ramps(sim, me, &mut plan);
-    let near = things_ahead(sim, me, r.speed * look_s + 6.0);
+    let near = things_ahead(sim, me, r.speed * look_s.0 + 6.0, look_s.1);
     plan.target_x = free_line(r, &near, plan.target_x);
     // Mud in our line close ahead: below slipping speed.
     let muddy = near.iter().any(|t| {
@@ -439,6 +442,7 @@ fn avoid_obstacles(sim: &Sim, me: usize, target_x: f32, want: f32, look_s: f32) 
         && near.iter().any(|t| {
             let ds = (t.start + t.end) * 0.5;
             !t.mud
+                && !t.herd
                 && ds > 0.0
                 && ds < r.speed * 0.35 + 1.0
                 && (t.lo - 0.3..=t.hi + 0.3).contains(&r.x)
@@ -470,8 +474,9 @@ fn take_cliffs_and_ramps(sim: &Sim, me: usize, plan: &mut Plan) {
 }
 
 /// Everything in the way up to `look` metres ahead (and just behind):
-/// rocks, mud, and trees and boulders falling or down.
-fn things_ahead(sim: &Sim, me: usize, look: f32) -> Vec<Thing> {
+/// rocks, mud, trees and boulders falling or down, and herds charging at us
+/// that we meet within `herd_look` seconds (big and loud: seen from far).
+fn things_ahead(sim: &Sim, me: usize, look: f32, herd_look: f32) -> Vec<Thing> {
     let r = &sim.riders[me];
     let mut near: Vec<Thing> = sim
         .world
@@ -483,6 +488,7 @@ fn things_ahead(sim: &Sim, me: usize, look: f32) -> Vec<Thing> {
             let (lo, hi) = o.blocked();
             Thing {
                 mud: o.kind == ObstacleKind::Mud,
+                herd: false,
                 start: signed_delta(r.s, a),
                 end: signed_delta(r.s, b),
                 lo,
@@ -501,8 +507,29 @@ fn things_ahead(sim: &Sim, me: usize, look: f32) -> Vec<Thing> {
         if d - reach < look {
             near.push(Thing {
                 mud: false,
+                herd: false,
                 start: d - reach,
                 end: d + reach,
+                lo,
+                hi,
+            });
+        }
+    }
+    // A herd charging at us, as far ahead as it would be if it stood still
+    // (for the time it takes to meet it).
+    for e in &sim.entities {
+        if e.kind != EntityKind::Stampede || stampede_phase(e) != StampedePhase::Running {
+            continue;
+        }
+        let (lo, hi, front, back) = stampede_extent(e);
+        let closing = r.speed.max(1.0) / (r.speed.max(1.0) + STAMPEDE_SPEED);
+        let (d, end) = (signed_delta(r.s, front), signed_delta(r.s, back));
+        if d / (r.speed.max(1.0) + STAMPEDE_SPEED) < herd_look {
+            near.push(Thing {
+                mud: false,
+                herd: true,
+                start: d * closing,
+                end,
                 lo,
                 hi,
             });
@@ -520,16 +547,25 @@ fn things_ahead(sim: &Sim, me: usize, look: f32) -> Vec<Thing> {
 fn free_line(r: &Rider, near: &[Thing], target_x: f32) -> f32 {
     // Free road considering everything in view, and considering only what
     // we reach within about a second (never steer across those).
-    let spans = |within: f32, with_mud: bool| {
+    let blocked_by = |keep: &dyn Fn(&Thing) -> bool| {
         let mut blocked: Vec<(f32, f32)> = near
             .iter()
-            .filter(|t| t.start < within && (with_mud || !t.mud))
+            .filter(|t| keep(t))
             .map(|t| (t.lo - OBSTACLE_MARGIN, t.hi + OBSTACLE_MARGIN))
             .collect();
         blocked.sort_by(|a, b| a.0.total_cmp(&b.0));
         free_spans(&blocked)
     };
-    let free_all = spans(f32::INFINITY, true);
+    let spans = |within: f32, with_mud: bool| {
+        blocked_by(&|t: &Thing| t.start < within && (with_mud || !t.mud))
+    };
+    let usable = |&(a, b): &(f32, f32)| b - a >= 1.0;
+    // A herd outranks the rest: with no way past everything, get out of
+    // its way (and jump a rock there, ride through mud).
+    let mut free_all = spans(f32::INFINITY, true);
+    if !free_all.iter().any(usable) && near.iter().any(|t| t.herd) {
+        free_all = blocked_by(&|t: &Thing| t.herd);
+    }
     let free_soon = spans(r.speed * 0.8 + 4.0, true);
     // What we reach within a third of a second: never steer across that
     // (mud we can ride through, and whatever is in our own line is what
@@ -545,7 +581,6 @@ fn free_line(r: &Rider, near: &[Thing], target_x: f32) -> f32 {
         .into_iter()
         .find(|&(a, b)| (a..=b).contains(&r.x))
         .unwrap_or((r.x, r.x));
-    let usable = |&(a, b): &(f32, f32)| b - a >= 1.0;
     let here = free_soon
         .iter()
         .copied()
@@ -585,6 +620,8 @@ fn free_line(r: &Rider, near: &[Thing], target_x: f32) -> f32 {
 /// ahead of us and the sideways range it blocks.
 struct Thing {
     mud: bool,
+    /// A herd of cattle: can't be jumped, only ridden around.
+    herd: bool,
     start: f32,
     end: f32,
     lo: f32,
@@ -692,8 +729,13 @@ mod tests {
                 })
                 .count();
             // Over rocks, mud, fallen trees, rockfalls, rain and broken
-            // bridges without a fall.
+            // bridges, and past stampedes, without a fall.
             assert_eq!(falls, 0, "seed {seed}");
+            let herds = sim
+                .world
+                .stampedes_near(10.0, sim.riders[0].odometer as f32)
+                .len();
+            assert!(herds >= 3, "seed {seed}: {herds} herds met");
             // It rode over speed pads.
             let pads = events
                 .iter()
@@ -952,8 +994,9 @@ mod tests {
             let (m, falls) = lone_ride(seed, 0.0);
             weak_m += m;
             weak_falls += falls;
+            // (M23: a herd every km adds a fall or two.)
             assert!(
-                falls <= 4,
+                falls <= 6,
                 "seed {seed}: the weakest fell {falls} times in 5 minutes"
             );
         }

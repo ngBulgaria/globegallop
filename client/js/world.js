@@ -41,6 +41,7 @@ export function worldOf(g) {
     topSpeed: g.top_speed,
     kickZone: g.kick_zone(),
     hazardNumbers: g.hazard_numbers(),
+    stampedeNumbers: g.stampede_numbers(),
     // A race track: how long a lap is and where its line lies (null: the
     // endless road).
     lap: g.lap_length > 0 ? { length: g.lap_length, line: g.race_line } : null,
@@ -122,14 +123,16 @@ export function announceHazards(s) {
 }
 
 /// Hazards seen coming down: a creak as a tree starts to fall, a crash as
-/// it lands, a rumble as rocks come down (sounds at where they are).
+/// it lands, a rumble as rocks come down (sounds at where they are); herds
+/// of cattle charging (see `stampedes`).
 const hazardSeen = new Map(); // entity id -> phase last seen
 export function hazardSounds(entities, me) {
   const sound = app.sound;
   const sites = app.world.road.between("sites", me.s - 400, me.s + 400);
   const live = new Set();
+  stampedes(entities, me);
   for (const e of entities) {
-    if (e.kind === 0) continue;
+    if (e.kind === 0 || e.kind === ENTITY_STAMPEDE) continue;
     live.add(e.id);
     const before = hazardSeen.get(e.id);
     hazardSeen.set(e.id, e.phase);
@@ -139,4 +142,35 @@ export function hazardSounds(entities, me) {
     if (before === 0 && e.phase === 1) sound.play(e.kind === 1 ? "treeCrash" : "rock", { ...at, x: e.x }, me);
   }
   for (const id of hazardSeen.keys()) if (!live.has(id)) hazardSeen.delete(id);
+}
+
+/// Herds of cattle charging at you (M23): a banner naming the free side as
+/// one comes at you within `HERD_WARN` m (once per herd), and a drumming
+/// rumble with the odd bellow while one runs within hearing.
+const ENTITY_STAMPEDE = 4;
+const HERD_WARN = 220;
+const HERD_DRUM = 1.1; // s between drumming sounds
+const herdsWarned = new Set(); // entity ids
+let drumAt = 0;
+function stampedes(entities, me) {
+  const now = performance.now() / 1000;
+  const riding = app.started && !app.watchMode && me.mounted;
+  const live = new Set();
+  let nearest = null;
+  for (const e of entities) {
+    if (e.kind !== ENTITY_STAMPEDE || e.phase !== 0) continue;
+    live.add(e.id);
+    const d = e.s - me.s;
+    if (d > -18 && (!nearest || Math.abs(d) < Math.abs(nearest.s - me.s))) nearest = e;
+    if (riding && d > 0 && d < HERD_WARN && !herdsWarned.has(e.id)) {
+      herdsWarned.add(e.id);
+      showFlash(`Stampede! Keep ${e.x > 0 ? "left" : "right"}`, 2.2);
+      app.sound.play("stampede");
+    }
+  }
+  for (const id of herdsWarned) if (!live.has(id)) herdsWarned.delete(id);
+  if (nearest && now - drumAt > HERD_DRUM) {
+    drumAt = now;
+    app.sound.play("stampede", { id: -1, s: Math.max(nearest.s, me.s), x: nearest.x }, me);
+  }
 }

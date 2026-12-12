@@ -502,7 +502,7 @@ mod tests {
 
     const SEED: u32 = 6;
 
-    /// The test world, without orbs, mud or falling trees and rocks: those
+    /// The test world, without orbs, mud, falling trees and rocks or cattle: those
     /// are decided by the server alone (like being kicked), so they would
     /// break exact matches. Rocks, cliffs, rain and bridges stay: those are
     /// predicted.
@@ -510,6 +510,7 @@ mod tests {
         let mut chunk = (*World::generate(SEED as u64).chunk(0)).clone();
         chunk.orbs.clear();
         chunk.hazards.sites.clear();
+        chunk.hazards.stampedes.clear();
         let rocks = chunk
             .obstacles
             .iter()

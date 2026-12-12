@@ -22,7 +22,7 @@ use std::collections::BTreeMap;
 use std::sync::Arc;
 
 use crate::billboards::{Billboard, generate_billboards};
-use crate::hazards::{Bridge, HazardSite, Hazards, Rain, generate_hazards};
+use crate::hazards::{Bridge, HazardSite, Hazards, Rain, Stampede, generate_hazards};
 use crate::magic::{Orb, generate_orbs};
 use crate::obstacles::{Cliff, Obstacle, ObstacleKind, generate_bonuses, generate_obstacles};
 use crate::regions::{RegionSpan, region, region_at};
@@ -151,6 +151,9 @@ impl Chunk {
         for (k, site) in chunk.hazards.sites.iter_mut().enumerate() {
             site.id = site_id(index, k);
         }
+        for (k, herd) in chunk.hazards.stampedes.iter_mut().enumerate() {
+            herd.id = site_id(index, HERD_IDS_FROM + k);
+        }
         chunk.billboards = generate_billboards(seed, &chunk);
         obstacles.extend(generate_bonuses(salt, &chunk, &obstacles));
         chunk.set_obstacles(obstacles);
@@ -195,6 +198,10 @@ impl Chunk {
         for (k, site) in self.hazards.sites.iter_mut().enumerate() {
             site.id = site_id(index, k);
             site.s += by;
+        }
+        for (k, herd) in self.hazards.stampedes.iter_mut().enumerate() {
+            herd.id = site_id(index, HERD_IDS_FROM + k);
+            herd.s += by;
         }
         for bridge in &mut self.hazards.bridges {
             bridge.s += by;
@@ -269,6 +276,10 @@ fn chunk_salt(seed: u64, index: i64) -> u64 {
 }
 
 /// A hazard site's id: its chunk and its place in it (unique along the road).
+/// Herds of cattle number their ids from here within a chunk (after its
+/// hazard sites).
+const HERD_IDS_FROM: usize = 2048;
+
 fn site_id(chunk: i64, k: usize) -> u32 {
     ((chunk as u32) << 12) | (k as u32 & 0xFFF)
 }
@@ -560,6 +571,21 @@ impl World {
             .flat_map(|c| {
                 c.hazards
                     .sites
+                    .iter()
+                    .filter(|x| x.s >= a && x.s <= b)
+                    .copied()
+            })
+            .collect()
+    }
+
+    /// Herds of cattle grazing from `from` to `from + span`.
+    pub fn stampedes_near(&self, from: f64, span: f32) -> Vec<Stampede> {
+        let (a, b) = ordered(from, from + span as f64);
+        self.chunks_over(a, b)
+            .iter()
+            .flat_map(|c| {
+                c.hazards
+                    .stampedes
                     .iter()
                     .filter(|x| x.s >= a && x.s <= b)
                     .copied()

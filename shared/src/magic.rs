@@ -103,6 +103,12 @@ pub enum EntityKind {
     Boulder,
     /// A Fire Rocket in flight; `owner` fired it.
     Rocket,
+    /// A herd of cattle charging down the road (M23): `s` is its front
+    /// (it runs toward lower `s`), `x` the middle of the road it covers
+    /// (see `hazards::stampede_band`); `ttl` runs through running, leaving
+    /// the road and the spot re-arming (see `sim::stampede_phase`); `owner`
+    /// is the herd's id.
+    Stampede,
 }
 
 /// A spell's object or a hazard on the road (sent to clients within view).

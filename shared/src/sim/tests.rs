@@ -4,7 +4,7 @@ use crate::magic::{EntityKind, Orb, Standing};
 use crate::obstacles::Obstacle;
 use crate::obstacles::widest_gap;
 use crate::rider::Mode;
-use crate::world::{ROAD_EDGE, Segment};
+use crate::world::{ROAD_EDGE, ROAD_HALF_WIDTH, Segment};
 
 fn straight_sim() -> Sim {
     let world = World::from_segments(vec![
@@ -1337,6 +1337,106 @@ fn a_tree_falls_as_riders_come_near_and_crushes_whoever_is_under_it() {
             .count(),
         1
     );
+}
+
+fn herd(s: f64, side: f32, wide: bool) -> crate::hazards::Hazards {
+    crate::hazards::Hazards {
+        stampedes: vec![crate::hazards::Stampede {
+            id: 9,
+            s,
+            side,
+            wide,
+        }],
+        ..Default::default()
+    }
+}
+
+#[test]
+fn a_herd_charges_at_riders_and_throws_off_whoever_is_in_its_path_even_jumping() {
+    let mut sim = hazard_sim(herd(1000.0, 1.0, true));
+    // Out of reach: it grazes on.
+    riders(&mut sim, &[(800.0, 0.0)]);
+    pace(&mut sim, 0, 0.0);
+    sim.step(&[stand()]);
+    assert!(sim.entities.is_empty());
+    // Within 160 m: it charges down the road on the right two thirds.
+    // a stands in its path, b jumps as it comes, c keeps to the free third.
+    sim.riders[0].s = 850.0;
+    let ids = riders(&mut sim, &[(900.0, 3.0), (900.0, -5.0)]);
+    pace_all(&mut sim, 0.0);
+    let mut events = sim.step(&[stand(); 3]);
+    let e = sim.entities[0];
+    assert_eq!(
+        (e.kind, stampede_phase(&e)),
+        (EntityKind::Stampede, StampedePhase::Running)
+    );
+    let (lo, hi) = crate::hazards::stampede_band(e.x);
+    assert!(
+        lo < 3.0 && hi > ROAD_HALF_WIDTH && -5.0 < lo - 2.0,
+        "{lo}..{hi}"
+    );
+    let mut jumped = false;
+    for _ in 0..20 * 17 {
+        let front = sim.entities[0].s;
+        let jump = !jumped && front - sim.riders[0].s < 6.0;
+        jumped |= jump;
+        let a = if jump { with(Input::JUMP, 0) } else { stand() };
+        events.extend(sim.step(&[a, stand(), stand()]));
+    }
+    assert!(jumped);
+    let hits: Vec<u32> = hazard_hits(&events).into_iter().map(|(id, _)| id).collect();
+    assert_eq!(hits, vec![ids[0], sim.riders[0].id]);
+    assert!(events.iter().all(|e| !matches!(
+        e,
+        Event::HazardHit { hazard, thrown: false, .. } if *hazard == HazardKind::Stampede
+    )));
+    assert!(sim.riders[2].is_mounted());
+}
+
+#[test]
+fn a_herd_runs_its_course_leaves_the_road_and_comes_back_later() {
+    let mut sim = hazard_sim(herd(1000.0, -1.0, false));
+    riders(&mut sim, &[(900.0, 0.0)]);
+    pace(&mut sim, 0, 0.0);
+    sim.riders[0].x = 5.0; // out of its way: the left half
+    sim.step(&[stand()]);
+    let ticks = |secs: f32| (secs * 20.0).round() as usize;
+    for _ in 0..ticks(STAMPEDE_RUN_TIME) {
+        sim.step(&[stand()]);
+    }
+    let e = sim.entities[0];
+    assert_eq!(stampede_phase(&e), StampedePhase::Leaving);
+    let ran = 1000.0 - e.s;
+    assert!(
+        (ran - (STAMPEDE_SPEED * STAMPEDE_RUN_TIME) as f64).abs() < 1.0,
+        "{ran}"
+    );
+    assert!(sim.riders[0].is_mounted());
+    // Gone, and no new herd while the spot re-arms though a rider is near.
+    for _ in 0..ticks(STAMPEDE_LEAVE_TIME + 1.0) {
+        sim.step(&[stand()]);
+    }
+    assert_eq!(sim.entities.len(), 1);
+    assert_eq!(stampede_phase(&sim.entities[0]), StampedePhase::Gone);
+    for _ in 0..ticks(STAMPEDE_REARM_TIME) {
+        sim.step(&[stand()]);
+    }
+    // Re-armed: it charges again.
+    assert_eq!(sim.entities.len(), 1);
+    assert_eq!(stampede_phase(&sim.entities[0]), StampedePhase::Running);
+}
+
+#[test]
+fn nobody_gets_a_fresh_horse_in_the_path_of_a_herd() {
+    let mut sim = hazard_sim(herd(1000.0, 1.0, true));
+    riders(&mut sim, &[(900.0, -5.0)]);
+    sim.step(&[stand()]);
+    let (lo, _) = crate::hazards::stampede_band(sim.entities[0].x);
+    let (_, x) = sim.clear_spot(950.0, 4.0);
+    assert!(x < lo - 0.5, "{x}");
+    // Behind its back it's fine.
+    let (_, x) = sim.clear_spot(1100.0, 4.0);
+    assert_eq!(x, 4.0);
 }
 
 #[test]

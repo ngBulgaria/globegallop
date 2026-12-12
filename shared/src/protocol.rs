@@ -27,7 +27,7 @@ pub use crate::watch::WatchPick;
 
 /// Bump whenever any message type changes in an incompatible way.
 /// The server answers a mismatching client with [`ServerMsg::UpdateRequired`].
-pub const PROTOCOL_VERSION: u32 = 25;
+pub const PROTOCOL_VERSION: u32 = 26;
 
 /// Players receive riders, orbs and spell objects within this distance
 /// (metres along the road).

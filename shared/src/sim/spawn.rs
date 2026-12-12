@@ -1,8 +1,9 @@
 //! Where riders appear: spawn points behind the biggest group, clear spots, joining behind
 //! a herd, a fresh horse after a fall, and summoning riders back offline.
 
-use super::Sim;
+use super::{Sim, StampedePhase, stampede_extent, stampede_phase};
 use crate::herds::herds;
+use crate::magic::EntityKind;
 use crate::rider::Rider;
 use crate::tuning::*;
 use crate::world::signed_delta;
@@ -39,7 +40,8 @@ impl Sim {
     }
 
     /// The spot nearest to (`s`, `x`) whose line is free of rocks and mud for
-    /// [`SPAWN_CLEAR_AHEAD`] metres: another lane if needed, else 10 m
+    /// [`SPAWN_CLEAR_AHEAD`] metres and out of the way of a herd of cattle
+    /// charging at it within [`SPAWN_HERD_CLEAR`]: another lane if needed, else 10 m
     /// further back (a few times, never behind the start line). Falls back
     /// to the spot asked for.
     pub fn clear_spot(&self, s: f64, x: f32) -> (f64, f32) {
@@ -57,7 +59,7 @@ impl Sim {
             {
                 continue; // not just before or on a broken bridge
             }
-            let blocked: Vec<(f32, f32)> = self
+            let mut blocked: Vec<(f32, f32)> = self
                 .world
                 .obstacles_near(s - 1.0, SPAWN_CLEAR_AHEAD + 1.0)
                 .iter()
@@ -66,6 +68,16 @@ impl Sim {
                     (lo - 0.5, hi + 0.5)
                 })
                 .collect();
+            // Nor in the path of a herd charging down the road.
+            for e in &self.entities {
+                if e.kind == EntityKind::Stampede && stampede_phase(e) == StampedePhase::Running {
+                    let (lo, hi, front, back) = stampede_extent(e);
+                    let ahead = signed_delta(s, front);
+                    if ahead < SPAWN_HERD_CLEAR && signed_delta(s, back) > -1.0 {
+                        blocked.push((lo - 0.5, hi + 0.5));
+                    }
+                }
+            }
             let free = |c: f32| blocked.iter().all(|&(lo, hi)| c < lo || c > hi);
             if let Some(&c) = std::iter::once(&x).chain(&lanes).find(|&&c| free(c)) {
                 return (s, c);

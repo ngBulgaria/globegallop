@@ -28,7 +28,9 @@ mod spawn;
 mod tests;
 
 pub use events::{Event, UnseatHow};
-pub use hazards::{HazardPhase, hazard_extent, hazard_phase};
+pub use hazards::{
+    HazardPhase, StampedePhase, hazard_extent, hazard_phase, stampede_extent, stampede_phase,
+};
 pub use kicks::{in_kick_reach, kick_aim};
 use magic::Flight;
 
