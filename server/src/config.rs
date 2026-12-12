@@ -58,6 +58,11 @@ pub struct Config {
     pub handover_file: Option<PathBuf>,
     /// On stop, the longest it waits for running races to finish (seconds).
     pub max_update_wait_s: u32,
+    /// Seconds a client has to send a request's head (its first line and
+    /// headers); a connection that sends nothing is closed after this long
+    /// too. Behind Caddy it has its own limit; this one covers a server
+    /// reached directly. At least 1.
+    pub header_timeout_s: u32,
     /// The Postgres database for accounts (sign-in), with its password:
     /// `postgres://user:password@host:port/database`.
     pub database_url: Secret,
@@ -129,6 +134,7 @@ impl Default for Config {
             save_progress_s: 30,
             handover_file: None,
             max_update_wait_s: 600,
+            header_timeout_s: 10,
             database_url: Secret("postgres://gallop:gallop@127.0.0.1:5432/gallop".into()),
             auth_secret: None,
             smtp: None,
@@ -188,6 +194,7 @@ impl Config {
             save_progress_s: var("SAVE_PROGRESS_S", d.save_progress_s)?.max(1),
             handover_file: text("HANDOVER_FILE").map(PathBuf::from),
             max_update_wait_s: var("MAX_UPDATE_WAIT_S", d.max_update_wait_s)?,
+            header_timeout_s: var("HEADER_TIMEOUT_S", d.header_timeout_s)?.max(1),
             database_url: text("DATABASE_URL").map_or(d.database_url, Secret),
             auth_secret: text("AUTH_SECRET").map(Secret),
             smtp: smtp_from_env()?,

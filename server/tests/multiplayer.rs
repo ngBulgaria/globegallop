@@ -56,14 +56,13 @@ async fn start_on(db: &TestDb, config: Config) -> Server {
     let app = gallop_server::app(game.clone(), auth.clone(), &config);
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let addr = listener.local_addr().unwrap();
-    tokio::spawn(async move {
-        axum::serve(
-            listener,
-            app.into_make_service_with_connect_info::<SocketAddr>(),
-        )
-        .await
-        .unwrap()
-    });
+    let header_timeout = Duration::from_secs(config.header_timeout_s.into());
+    tokio::spawn(gallop_server::serve::serve(
+        listener,
+        app,
+        header_timeout,
+        std::future::pending(),
+    ));
     Server {
         url: format!("ws://{addr}/ws"),
         addr,
@@ -1681,4 +1680,95 @@ async fn a_race_on_holds_the_update_and_the_room_carries_on() {
     assert_eq!(room.creator, wa.member_id);
     assert!(!room.updating);
     assert!(room.can_start(), "racing again");
+}
+
+/// Reads until the server closes the connection; `None` if it is still open
+/// after `wait`.
+async fn read_until_closed(tcp: &mut TcpStream, wait: Duration) -> Option<Vec<u8>> {
+    let mut got = Vec::new();
+    tokio::time::timeout(wait, tcp.read_to_end(&mut got))
+        .await
+        .ok()
+        .map(|_| got)
+}
+
+#[tokio::test]
+async fn a_request_head_that_trickles_in_is_cut_off() {
+    let server = start(Config {
+        header_timeout_s: 1,
+        ..config(0)
+    })
+    .await;
+    // Half a request head, then nothing.
+    let mut half = TcpStream::connect(server.addr).await.unwrap();
+    half.write_all(b"GET /healthz HTTP/1.1\r\nHost: test\r\n")
+        .await
+        .unwrap();
+    // Nothing at all.
+    let mut silent = TcpStream::connect(server.addr).await.unwrap();
+    let wait = Duration::from_secs(3);
+    let answer = read_until_closed(&mut half, wait).await;
+    assert!(
+        answer.is_some_and(|a| !a.starts_with(b"HTTP/1.1 200")),
+        "the half request was not closed"
+    );
+    assert!(read_until_closed(&mut silent, wait).await.is_some());
+}
+
+#[tokio::test]
+async fn a_slow_request_head_inside_the_limit_is_answered() {
+    let server = start(Config {
+        header_timeout_s: 2,
+        ..config(0)
+    })
+    .await;
+    let mut tcp = TcpStream::connect(server.addr).await.unwrap();
+    tcp.write_all(b"GET /healthz HTTP/1.1\r\n").await.unwrap();
+    tokio::time::sleep(Duration::from_millis(500)).await;
+    tcp.write_all(b"Host: test\r\nConnection: close\r\n\r\n")
+        .await
+        .unwrap();
+    let answer = read_until_closed(&mut tcp, Duration::from_secs(3))
+        .await
+        .unwrap();
+    assert!(answer.starts_with(b"HTTP/1.1 200"));
+}
+
+#[tokio::test]
+async fn serving_ends_on_shutdown_and_leaves_game_connections_open() {
+    let db = TestDb::new().await;
+    let cfg = config(0);
+    let (mailer, _) = Mailer::memory();
+    let auth = Arc::new(Auth::new(db.accounts().await, mailer));
+    let game = gallop_server::spawn_game(GameServer::new(&cfg), &cfg, Some(auth.clone()));
+    let app = gallop_server::app(game, auth, &cfg);
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let (stop, stopped) = tokio::sync::oneshot::channel::<()>();
+    let serving = tokio::spawn(gallop_server::serve::serve(
+        listener,
+        app,
+        Duration::from_secs(10),
+        async move {
+            stopped.await.ok();
+        },
+    ));
+    // A rider, and a page connection kept alive with nothing more to ask.
+    let (mut ws, _) = join(&format!("ws://{addr}/ws")).await;
+    let mut idle = TcpStream::connect(addr).await.unwrap();
+    idle.write_all(b"GET /healthz HTTP/1.1\r\nHost: test\r\n\r\n")
+        .await
+        .unwrap();
+    let mut first = [0u8; 12];
+    idle.read_exact(&mut first).await.unwrap();
+    assert_eq!(&first, b"HTTP/1.1 200");
+
+    stop.send(()).unwrap();
+    tokio::time::timeout(Duration::from_secs(3), serving)
+        .await
+        .expect("serving did not end")
+        .unwrap();
+    assert!(TcpStream::connect(addr).await.is_err());
+    // The rider still gets snapshots: the game says when it hands over.
+    next_snapshot(&mut ws).await;
 }

@@ -595,6 +595,8 @@ dependencies = [
  "gallop-shared",
  "getrandom 0.4.4",
  "hmac",
+ "hyper",
+ "hyper-util",
  "lettre",
  "metrics",
  "metrics-exporter-prometheus",
@@ -605,6 +607,7 @@ dependencies = [
  "tokio",
  "tokio-tungstenite",
  "tower-http",
+ "tower-service",
  "tracing",
  "tracing-subscriber",
 ]
