@@ -1571,3 +1571,114 @@ fn http_date(upper: &str) -> String {
     };
     upper.split(' ').map(word).collect::<Vec<_>>().join(" ")
 }
+
+// ---- Updates: one server hands over to the next ---------------------------------------
+
+/// A server that hands over through `file`: two of them in turn, on one
+/// database, are an update. Races on hold it up a second at most.
+fn handing_over(file: &std::path::Path) -> Config {
+    Config {
+        handover_file: Some(file.to_path_buf()),
+        max_update_wait_s: 1,
+        ..config(0)
+    }
+}
+
+fn handover_file(name: &str) -> std::path::PathBuf {
+    let name = format!("gallop-test-{}-{name}.json", std::process::id());
+    std::env::temp_dir().join(name)
+}
+
+/// The last snapshot before the server says `Updating`.
+async fn until_updating(ws: &mut Ws) -> Snapshot {
+    let mut last = None;
+    loop {
+        match recv(ws).await {
+            ServerMsg::Snapshot(s) => last = Some(*s),
+            ServerMsg::Updating => return last.expect("a snapshot before"),
+            other => panic!("expected Updating, got {other:?}"),
+        }
+    }
+}
+
+#[tokio::test]
+async fn riders_keep_their_place_km_and_streak_through_an_update() {
+    let file = handover_file("riders");
+    let db = TestDb::new().await;
+    let before = start_on(&db, handing_over(&file)).await;
+    let (mut ada, wa) = join(&before.url).await;
+    let (mut bo, wb) = join(&before.url).await;
+    for _ in 0..30 {
+        next_snapshot(&mut ada).await;
+    }
+    before.game.hand_over(true).await;
+    let last_a = until_updating(&mut ada).await;
+    let last_b = until_updating(&mut bo).await;
+    assert!(last_a.you.odometer > 10.0, "rode {}", last_a.you.odometer);
+    assert!(last_a.you.streak > 0.0);
+    // Somebody coming in now is told too.
+    let (_, late) = handshake(&before.url, None).await;
+    assert_eq!(late, ServerMsg::Updating);
+
+    let after = start_on(&db, handing_over(&file)).await;
+    for (was, last) in [(wa, last_a), (wb, last_b)] {
+        let (mut ws, back) = rejoin(&after.url, was.session_token).await;
+        assert_eq!(back.rider_id, was.rider_id, "the same rider");
+        let now = next_snapshot(&mut ws).await.you;
+        let then = last.you;
+        assert!(
+            now.odometer >= then.odometer,
+            "{} < {}",
+            now.odometer,
+            then.odometer
+        );
+        assert!(
+            now.streak >= then.streak,
+            "{} < {}",
+            now.streak,
+            then.streak
+        );
+        assert!(
+            (now.s - then.s).abs() < 30.0,
+            "at {} rather than {}",
+            now.s,
+            then.s
+        );
+    }
+}
+
+#[tokio::test]
+async fn a_race_on_holds_the_update_and_the_room_carries_on() {
+    let file = handover_file("race");
+    let db = TestDb::new().await;
+    let before = start_on(&db, handing_over(&file)).await;
+    let (mut a, wa) = enter_room(&before.url, Mode::CreateRace, None).await;
+    let code = room_until(&mut a, |_| true).await.code;
+    send(&mut a, &ClientMsg::Room(RoomAction::Start)).await;
+    room_until(&mut a, |r| r.racing.is_some()).await;
+
+    let began = std::time::Instant::now();
+    before.game.hand_over(true).await;
+    assert!(
+        began.elapsed() >= Duration::from_millis(900),
+        "waited for the race"
+    );
+    let mut warned = false;
+    loop {
+        match recv(&mut a).await {
+            ServerMsg::Room(room) => warned |= room.updating && !room.can_start(),
+            ServerMsg::Updating => break,
+            ServerMsg::RaceStart(_) | ServerMsg::Snapshot(_) => {}
+            other => panic!("expected Updating, got {other:?}"),
+        }
+    }
+    assert!(warned, "the room was told no race starts");
+
+    let after = start_on(&db, handing_over(&file)).await;
+    let (mut a, back) = enter_room(&after.url, Mode::JoinRace(code), Some(wa.session_token)).await;
+    assert_eq!(back.member_id, wa.member_id);
+    let room = room_until(&mut a, |r| !r.members[0].away).await;
+    assert_eq!(room.creator, wa.member_id);
+    assert!(!room.updating);
+    assert!(room.can_start(), "racing again");
+}

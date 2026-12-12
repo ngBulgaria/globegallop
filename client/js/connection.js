@@ -1,9 +1,11 @@
 // The connection to the server: the WebSocket and its handshake, reconnecting
 // after a drop, falling back to an offline game with bots, and checking in
-// the background whether online play is possible again.
+// the background whether online play is possible again. When the server
+// updates it says so (`Updating`) and hands our rider to the next one: we
+// reconnect with the same token and ride on.
 
 import { Game, decode_server_msg, encode_hello } from "../pkg/gallop_shared.js";
-import { app, $, options, KEYS } from "./app.js";
+import { app, $, options, KEYS, UPDATING_MESSAGE } from "./app.js";
 import { useGame, useOfflineGame } from "./world.js";
 import { showFlash } from "./hud.js";
 import { updateRequired } from "./updates.js";
@@ -13,6 +15,10 @@ const RECONNECT_EVERY_MS = 2000;
 // After losing the connection this long the server has dropped our rider
 // (its grace period), so ride offline instead of waiting.
 const GIVE_UP_AFTER_MS = 30000;
+// While the server updates: it is back within seconds, and the new one keeps
+// our rider as long as the grace from when it started.
+const UPDATE_RETRY_MS = 1000;
+const UPDATE_GIVE_UP_MS = 60000;
 // Background checks whether online play is possible.
 const PROBE_UNREACHABLE_MS = 10000;
 const PROBE_FULL_MS = 30000;
@@ -20,8 +26,9 @@ const PROBE_FULL_MS = 30000;
 export const CLOSE_REPLACED = 4001;
 // Close code: nobody did anything for a long time (MAX_IDLE_S).
 const CLOSE_IDLE = 4002;
-// Game.receive: the server wants a newer client.
+// Game.receive: the server wants a newer client; the server is updating.
 const RECEIVE_UPDATE_REQUIRED = 2;
+const RECEIVE_UPDATING = 3;
 const WS_URL = `${location.protocol === "https:" ? "wss" : "ws"}://${location.host}/ws`;
 const OUTDATED_MESSAGE = "This page is out of date: reload it to play online. Riding offline";
 
@@ -59,7 +66,13 @@ export function closeSocket() {
 /// From the lobby: joins online (unless ?offline), else rides offline and
 /// says why.
 export async function joinOrRideOffline() {
-  const joined = options.forceOffline ? null : await connect();
+  let joined = options.forceOffline ? null : await connect();
+  // Caught in the middle of an update: the next server is there in a moment.
+  for (let tries = 0; joined?.updating && tries < 30; tries++) {
+    $("start-msg").textContent = UPDATING_MESSAGE;
+    await new Promise((resolve) => setTimeout(resolve, UPDATE_RETRY_MS));
+    joined = await connect();
+  }
   if (joined?.game) {
     goOnline(joined, "Joined the world!");
   } else if (joined?.outdated) {
@@ -159,6 +172,7 @@ function handshakeAnswer(msg) {
     return { stay: true, game: g, key: `${msg.world_seed}/${g.lap_length}` };
   }
   if (msg?.type === "ServerFull") return { full: true };
+  if (msg?.type === "Updating") return { updating: true };
   if (msg?.type === "UpdateRequired") return updateRequired() ? null : { outdated: true };
   return undefined;
 }
@@ -166,10 +180,16 @@ function handshakeAnswer(msg) {
 /// A message once online: snapshots for the game. An update the server
 /// asks for, if reloading can't bring it, ends online play.
 function receive(ws, bytes) {
-  if (app.game.receive(bytes, performance.now()) === RECEIVE_UPDATE_REQUIRED && !updateRequired()) {
+  const got = app.game.receive(bytes, performance.now());
+  if (got === RECEIVE_UPDATE_REQUIRED && !updateRequired()) {
     app.socket = null; // so closing it doesn't count as a lost connection
     ws.close();
     rideOffline(OUTDATED_MESSAGE, 0);
+  } else if (got === RECEIVE_UPDATING) {
+    app.socket = null;
+    ws.close();
+    app.updating = true; // the banner says so (hud.js)
+    onConnectionLost();
   }
 }
 
@@ -177,7 +197,7 @@ function onConnectionLost() {
   app.socket = null;
   app.connection = "lost";
   lostSince = performance.now();
-  setTimeout(reconnect, RECONNECT_EVERY_MS);
+  setTimeout(reconnect, app.updating ? UPDATE_RETRY_MS : RECONNECT_EVERY_MS);
 }
 
 /// Another tab (a duplicate shares our session) took over the rider.
@@ -201,20 +221,22 @@ async function reconnect() {
     if (result?.game) closeSocket();
     return;
   }
+  const giveUp = app.updating ? UPDATE_GIVE_UP_MS : GIVE_UP_AFTER_MS;
   if (result?.game) {
-    goOnline(result, "Reconnected!");
+    goOnline(result, app.updating ? "Updated: ride on!" : "Reconnected!");
   } else if (result?.outdated) {
     rideOffline(OUTDATED_MESSAGE, 0);
   } else if (result?.full) {
     rideOffline("Server full: riding offline with bots", PROBE_FULL_MS);
-  } else if (performance.now() - lostSince > GIVE_UP_AFTER_MS) {
+  } else if (performance.now() - lostSince > giveUp) {
     rideOffline("Server unreachable: riding offline with bots", PROBE_UNREACHABLE_MS);
   } else {
-    setTimeout(reconnect, RECONNECT_EVERY_MS);
+    setTimeout(reconnect, app.updating ? UPDATE_RETRY_MS : RECONNECT_EVERY_MS);
   }
 }
 
 function goOnline(joined, message) {
+  app.updating = false;
   stopProbing();
   useGame(joined.game, joined.key);
   app.connection = "online";
@@ -224,6 +246,7 @@ function goOnline(joined, message) {
 /// Plays (or watches) offline with bots and keeps checking whether online
 /// play is possible again (every `probeMs`).
 function rideOffline(message, probeMs) {
+  app.updating = false;
   if (app.game.is_online || app.game.watching !== app.watchMode) useOfflineGame();
   app.connection = "offline";
   if (app.watchMode) message = message.replace(/riding offline with bots/, "spectating bots offline");

@@ -1,8 +1,9 @@
 //! Race rooms (M19): who is in which race, its settings, who is ready, and
 //! the race itself once it runs ([`crate::race_run`]).
 //! Pure logic, beside [`crate::game::GameServer`] in the game task
-//! ([`crate::game_task`]). Rooms live in memory only, so a restart closes
-//! them.
+//! ([`crate::game_task`]). Rooms live in memory; an update hands those
+//! between races over to the next server ([`crate::handover`]): while it
+//! waits for the races on to end, none starts.
 //!
 //! A room has a code. The member who made it is its creator: they pick the
 //! settings, may remove members and start once everyone else is ready. When
@@ -27,6 +28,7 @@ use serde_json::json;
 
 use crate::config::Config;
 use crate::game::{Save, SavedAccount, UnseatLog};
+use crate::handover::{HandedMember, HandedRoom};
 use crate::limits::Block;
 use crate::race_run::{Entry, RaceRun};
 
@@ -65,6 +67,8 @@ struct Member {
     told: bool,
     /// Has it been told that the race they are in started?
     told_start: bool,
+    /// Handed over by the server before: coming back keeps their Ready.
+    handed: bool,
 }
 
 impl Member {
@@ -85,6 +89,8 @@ struct Room {
     run: Option<RaceRun>,
     /// Tick at which somebody last did something here.
     touched: u64,
+    /// The server is about to update: no race starts.
+    updating: bool,
 }
 
 impl Room {
@@ -102,6 +108,7 @@ impl Room {
             settings: self.settings,
             members: members.collect(),
             racing: self.run.as_ref().and_then(RaceRun::racing),
+            updating: self.updating,
         }
     }
 
@@ -240,6 +247,8 @@ pub struct Rooms {
     saves: Vec<Save>,
     /// Connections whose member is out, and why, still to be told.
     out: Vec<(u64, NoRoom)>,
+    /// The server is about to update: no race starts.
+    updating: bool,
 }
 
 impl Rooms {
@@ -255,6 +264,83 @@ impl Rooms {
             save_every: (config.save_progress_s.max(1) * config.tick_rate.max(1)) as u64,
             saves: Vec::new(),
             out: Vec::new(),
+            updating: false,
+        }
+    }
+
+    /// The server is about to update: no race starts from now on, and
+    /// everyone in a room is told so.
+    pub fn set_updating(&mut self) {
+        self.updating = true;
+        for room in self.rooms.values_mut() {
+            room.updating = true;
+            room.changed();
+        }
+    }
+
+    /// Is a race on in any room (its countdown too)?
+    pub fn racing(&self) -> bool {
+        let runs = self.rooms.values().filter_map(|r| r.run.as_ref());
+        runs.into_iter().any(|run| run.racing().is_some())
+    }
+
+    /// The rooms for the next server: their members, settings and creator,
+    /// without the race (none should be on).
+    pub fn hand_over(&self) -> Vec<HandedRoom> {
+        let rooms = self.rooms.iter().map(|(code, room)| HandedRoom {
+            code: code.clone(),
+            settings: room.settings,
+            creator: room.creator,
+            members: (room.members.iter())
+                .map(|m| HandedMember {
+                    id: m.id,
+                    token: m.token,
+                    name: m.name.clone(),
+                    account: m.account,
+                    ready: m.ready,
+                })
+                .collect(),
+            removed: room
+                .removed
+                .iter()
+                .filter_map(|&(account, _)| account)
+                .collect(),
+        });
+        rooms.collect()
+    }
+
+    /// Carries on with the rooms the server before handed over: their
+    /// members wait for their connection as after a drop.
+    pub fn take_over(&mut self, rooms: &[HandedRoom]) {
+        for h in rooms {
+            if h.members.is_empty() || self.rooms.contains_key(&h.code) {
+                continue;
+            }
+            let members = h.members.iter().map(|m| Member {
+                id: m.id,
+                token: m.token,
+                name: m.name.clone(),
+                account: m.account,
+                address: None,
+                ready: m.ready,
+                conn: None,
+                away_since: self.tick,
+                told: false,
+                told_start: false,
+                handed: true,
+            });
+            let room = Room {
+                settings: h.settings.cleaned(),
+                members: members.collect(),
+                creator: h.creator,
+                removed: h.removed.iter().map(|&a| (Some(a), None)).collect(),
+                run: None,
+                touched: self.tick,
+                updating: self.updating,
+            };
+            self.next_member =
+                (room.members.iter().map(|m| m.id + 1)).fold(self.next_member, u32::max);
+            self.rooms.insert(h.code.clone(), room);
         }
     }
 
@@ -344,6 +430,7 @@ impl Rooms {
             away_since: 0,
             told: false,
             told_start: false,
+            handed: false,
         });
         if room.members.len() == 1 {
             room.creator = id;
@@ -371,7 +458,8 @@ impl Rooms {
         let replaced = m.conn.replace(who.conn);
         m.name = who.name.clone();
         m.address = who.address;
-        m.ready = false;
+        // Back after a drop: "Wait for me", unless an update moved them.
+        m.ready &= std::mem::take(&mut m.handed);
         m.told_start = false;
         let member_id = m.id;
         if let Some(run) = &mut room.run {
@@ -403,6 +491,7 @@ impl Rooms {
             removed: Vec::new(),
             run: None,
             touched: self.tick,
+            updating: self.updating,
         };
         self.rooms.insert(code.clone(), room);
         code
@@ -661,6 +750,58 @@ mod tests {
 
     fn view(r: &Rooms, code: &str) -> RoomView {
         r.rooms[code].view(code)
+    }
+
+    #[test]
+    fn an_update_lets_no_race_start_and_hands_the_room_over() {
+        let mut r = rooms();
+        let code = create(&mut r);
+        let b = join(&mut r, &code, 2);
+        r.act(2, RoomAction::Ready(true));
+        assert!(view(&r, &code).can_start());
+        r.set_updating();
+        assert!(view(&r, &code).updating);
+        assert!(!view(&r, &code).can_start());
+        r.act(1, RoomAction::Start);
+        assert!(!r.racing(), "no race starts while updating");
+
+        let mut next = rooms();
+        next.take_over(&r.hand_over());
+        let room = view(&next, &code);
+        assert!(!room.updating, "the next server isn't updating");
+        assert_eq!(room.creator, view(&r, &code).creator);
+        assert_eq!(room.members.len(), 2);
+        assert!(room.members.iter().all(|m| m.away), "waiting for everyone");
+        // Back with their token: the same member, still ready.
+        let back = next.enter(&Mode::JoinRace(code.clone()), again(2, 7), true);
+        assert_eq!(back.unwrap().welcome.member_id, b);
+        let room = view(&next, &code);
+        assert!(room.members.iter().find(|m| m.id == b).unwrap().ready);
+        // A newcomer gets a new member id.
+        assert!(join(&mut next, &code, 8) > b);
+        // A drop after that is "Wait for me" again.
+        next.disconnect(7);
+        next.enter(&Mode::JoinRace(code.clone()), again(2, 9), true)
+            .unwrap();
+        assert!(
+            !view(&next, &code)
+                .members
+                .iter()
+                .find(|m| m.id == b)
+                .unwrap()
+                .ready
+        );
+    }
+
+    #[test]
+    fn a_race_on_holds_the_update() {
+        let mut r = rooms();
+        let code = create(&mut r);
+        r.act(1, RoomAction::Start);
+        assert!(r.racing(), "the countdown counts");
+        r.set_updating();
+        assert!(r.racing(), "it goes on");
+        assert!(view(&r, &code).racing.is_some());
     }
 
     #[test]

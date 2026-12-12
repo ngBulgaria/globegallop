@@ -47,6 +47,8 @@ RUN apt-get update \
  && apt-get install -y --no-install-recommends ca-certificates \
  && rm -rf /var/lib/apt/lists/* \
  && useradd --system --uid 10001 gallop
+# /handover: a volume (compose) where a stopping server leaves the game for the next one.
+RUN mkdir /handover && chown gallop /handover
 WORKDIR /app
 COPY --from=build /usr/local/bin/gallop-server /app/gallop-server
 COPY --from=build /src/client /app/client

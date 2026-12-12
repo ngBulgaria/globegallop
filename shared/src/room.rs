@@ -118,6 +118,8 @@ pub struct RoomView {
     pub members: Vec<MemberView>,
     /// The race on now, if there is one.
     pub racing: Option<Racing>,
+    /// The server is about to update: no race starts until it is back.
+    pub updating: bool,
 }
 
 /// How far a room's race is, for those waiting for the next one.
@@ -129,9 +131,11 @@ pub struct Racing {
 }
 
 impl RoomView {
-    /// Is everyone but the creator here and ready, and no race on?
+    /// Is everyone but the creator here and ready, no race on, and no
+    /// update coming?
     pub fn can_start(&self) -> bool {
         self.racing.is_none()
+            && !self.updating
             && self
                 .members
                 .iter()
@@ -218,8 +222,12 @@ mod tests {
             settings: RoomSettings::default(),
             members: vec![member(1, false, false)],
             racing: None,
+            updating: false,
         };
         assert!(room.can_start(), "alone against bots");
+        room.updating = true;
+        assert!(!room.can_start(), "the server is about to update");
+        room.updating = false;
         room.racing = Some(Racing {
             laps_done: 1,
             laps: 3,

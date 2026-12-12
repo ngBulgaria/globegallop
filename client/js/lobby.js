@@ -55,6 +55,22 @@ export async function start(watch = false, target = null) {
   if (app.watchMode && target && app.game.is_online) watchRider(target);
 }
 
+/// After reloading for a new version in the middle of a ride (updates.js):
+/// straight back into it, with the same rider. Nobody tapped, so sound starts
+/// with the first tap, and full screen waits for the next ride.
+export function resumeAfterUpdate() {
+  let resume = null;
+  try {
+    resume = JSON.parse(sessionStorage.getItem(KEYS.resume));
+    sessionStorage.removeItem(KEYS.resume);
+  } catch {}
+  if (!resume || Date.now() - resume.at > 60_000) return;
+  for (const kind of ["pointerdown", "keydown"]) {
+    addEventListener(kind, () => app.sound.unlock(), { once: true, capture: true });
+  }
+  start(Boolean(resume.watch));
+}
+
 /// The menu makes way for the game.
 function showGame() {
   app.started = true;

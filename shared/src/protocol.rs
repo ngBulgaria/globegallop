@@ -27,7 +27,7 @@ pub use crate::watch::WatchPick;
 
 /// Bump whenever any message type changes in an incompatible way.
 /// The server answers a mismatching client with [`ServerMsg::UpdateRequired`].
-pub const PROTOCOL_VERSION: u32 = 24;
+pub const PROTOCOL_VERSION: u32 = 25;
 
 /// Players receive riders, orbs and spell objects within this distance
 /// (metres along the road).
@@ -102,6 +102,10 @@ pub enum ServerMsg {
     RaceStart(Box<RaceStart>),
     /// Not in a room, or no longer: the last message on the connection.
     NoRoom(NoRoom),
+    /// The server is stopping for an update and hands everyone over to the
+    /// next one: the last message on the connection. Reconnect with the same
+    /// token in a moment to get the same rider (or room place) back.
+    Updating,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -423,7 +427,9 @@ mod tests {
                     laps_done: 1,
                     laps: 3,
                 }),
+                updating: true,
             }),
+            ServerMsg::Updating,
             ServerMsg::RaceStart(Box::new(RaceStart {
                 seed: 5,
                 tick_rate: 20,

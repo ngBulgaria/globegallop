@@ -2,7 +2,7 @@
 // short flashes, the standings panel (top left), 10 km milestones, and the
 // best distance and streak kept on this device.
 
-import { app, $, KEYS, shortPhone } from "./app.js";
+import { app, $, KEYS, shortPhone, UPDATING_MESSAGE } from "./app.js";
 import { load, save } from "./storage.js";
 import { lookFor } from "./models.js";
 import { nameFor } from "./names.js";
@@ -290,7 +290,8 @@ function updateNet() {
   const players = app.game.players;
   setText(hud.net, (connection === "online"
     ? `online · ${players} player${players === 1 ? "" : "s"}`
-    : connection === "lost" ? "reconnecting…" : "offline") + (app.watchMode ? " · spectating" : ""));
+    : connection === "lost" ? (app.updating ? "updating…" : "reconnecting…") : "offline")
+    + (app.watchMode ? " · spectating" : ""));
   hud.net.className = `net ${connection === "online" ? "online" : "offline"}`;
 }
 
@@ -313,7 +314,7 @@ function updateBanner(now) {
   const game = app.game;
   let banner = "";
   if (app.connection === "lost") {
-    banner = "Connection lost, reconnecting…";
+    banner = app.updating ? UPDATING_MESSAGE : "Connection lost, reconnecting…";
   } else if (app.watchMode) {
     if (!game.player_mounted) banner = `${displayName(game.player_id)} is down!`;
     else if (now < flash.until) banner = flash.text;

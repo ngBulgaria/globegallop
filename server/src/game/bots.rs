@@ -19,8 +19,13 @@ impl GameServer {
             }
             None => self.sim.spawn_rider(),
         };
-        let seed = (self.world_seed as u64) << 32 | id as u64;
-        self.bots.insert(id, Bot::new(seed));
+        self.bots.insert(id, Bot::new(self.bot_seed(id)));
+    }
+
+    /// Bot `id`'s seed: its skill and temper come from it, so a bot handed
+    /// over to the next server rides as before.
+    pub(super) fn bot_seed(&self, id: u32) -> u64 {
+        (self.world_seed as u64) << 32 | id as u64
     }
 
     pub(super) fn remove_bot(&mut self, id: u32) {

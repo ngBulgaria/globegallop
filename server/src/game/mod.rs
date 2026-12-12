@@ -26,6 +26,7 @@ use spectators::Spectator;
 pub use tally::{Tally, UnseatLog};
 
 mod bots;
+mod handover;
 mod placement;
 mod player;
 mod sessions;
@@ -39,7 +40,7 @@ mod test_util;
 pub const MAX_QUEUED_INPUTS: usize = 4;
 
 /// A signed-in player's saved state, from their account.
-#[derive(Debug, Clone, Copy, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, Default, serde::Serialize, serde::Deserialize)]
 pub struct SavedAccount {
     pub id: i64,
     /// Metres ridden online, ever.
