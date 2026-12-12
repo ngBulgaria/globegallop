@@ -143,6 +143,7 @@ services:
     logging: *logging
     environment:
       DOMAIN: ${DOMAIN:-localhost}
+      MAIL_HOSTNAME: ${MAIL_HOSTNAME:-}
       MAIL_FROM: ${MAIL_FROM:-Globe Gallop <no-reply@localhost>}
       MAIL_CLIENTS: ${DOCKER_SUBNET:-172.30.0.0/24}
     volumes:
