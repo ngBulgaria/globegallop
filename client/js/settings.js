@@ -1,11 +1,12 @@
-// Settings (M14 D keys, M13 C the rest): key bindings, volume, vibration,
-// left-handed layout and riding tips. Kept on this device (storage.js:
+// Settings (M14 D keys, M13 C the rest, M26 A graphics): key bindings,
+// volume, vibration, left-handed layout, riding tips and graphics quality. Kept on this device (storage.js:
 // only if the player accepted) and, when signed in, all of it on the
 // account (PUT /account/settings), so it follows you to another device. On
 // sign-in the account's copy wins; an account without settings gets this
 // device's.
 
 import { load, save, canSave, consent } from "./storage.js";
+import { GRAPHICS } from "./graphics.js";
 
 const STORAGE_KEY = "gallop.settings";
 const SLOTS = 2; // keys per action
@@ -81,7 +82,8 @@ const $ = (id) => document.getElementById(id);
 
 /// Everything but the keys, with their defaults. `learned`: tips the player
 /// has learned (or seen often enough), as tip ids (see tips.js).
-export const DEFAULTS = { volume: 1, vibrate: true, leftHanded: false, tips: true, learned: [] };
+/// `graphics`: one of GRAPHICS (graphics.js).
+export const DEFAULTS = { volume: 1, vibrate: true, leftHanded: false, tips: true, learned: [], graphics: "auto" };
 
 /// Settings from saved data (this device or the account): unknown fields
 /// dropped, bad values replaced by the defaults.
@@ -99,6 +101,7 @@ export function cleanSettings(raw) {
     leftHanded: bool(r.leftHanded, DEFAULTS.leftHanded),
     tips: bool(r.tips, DEFAULTS.tips),
     learned,
+    graphics: GRAPHICS.includes(r.graphics) ? r.graphics : DEFAULTS.graphics,
   };
 }
 
@@ -106,10 +109,12 @@ export function cleanSettings(raw) {
 export const CAN_VIBRATE = typeof navigator.vibrate === "function";
 
 export class Settings {
-  /// account: the lobby's Account; onChange(values) runs whenever anything changes.
-  constructor({ account, onChange }) {
+  /// account: the lobby's Account; onChange(values) runs whenever anything
+  /// changes; graphicsNow() names the level drawn now (shown beside Auto).
+  constructor({ account, onChange, graphicsNow = () => "" }) {
     this.account = account;
     this.onChange = onChange;
+    this.graphicsNow = graphicsNow;
     this.listening = null; // { action, slot } waiting for a key
     let saved = null;
     try {
@@ -126,6 +131,7 @@ export class Settings {
     $("set-left").addEventListener("change", (e) => this.update({ leftHanded: e.target.checked }));
     $("set-vibrate").addEventListener("change", (e) => this.update({ vibrate: e.target.checked }));
     $("set-tips").addEventListener("change", (e) => this.update({ tips: e.target.checked }));
+    $("set-graphics").addEventListener("change", (e) => this.update({ graphics: e.target.value }));
     $("set-tips-again").addEventListener("click", () => {
       this.update({ tips: true, learned: [] });
       this.render("Tips will show again.");
@@ -242,6 +248,8 @@ export class Settings {
     $("set-left").checked = v.leftHanded;
     $("set-vibrate").checked = v.vibrate;
     $("set-tips").checked = v.tips;
+    $("set-graphics").value = v.graphics;
+    $("set-graphics-now").textContent = v.graphics === "auto" ? `now ${this.graphicsNow()}` : "";
     const rows = $("settings-keys");
     rows.replaceChildren();
     for (const { id, label } of ACTIONS) {

@@ -1,5 +1,6 @@
 // Settings put to use: key bindings (the controls and every hint that
-// names a key), volume, left-handed layout, vibration; and the mute button.
+// names a key), volume, left-handed layout, vibration, graphics; and the
+// mute button.
 
 import { app, $ } from "./app.js";
 import { keyLabel } from "./settings.js";
@@ -40,6 +41,7 @@ export function applySettings(values) {
   applyKeys(values.keys);
   app.sound.setVolume(values.volume);
   document.body.classList.toggle("left-handed", values.leftHanded);
+  app.renderer.setGraphics(values.graphics);
 }
 
 /// A short vibration, if the player allows it (Android; iPhones can't).

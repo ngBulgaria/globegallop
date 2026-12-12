@@ -20,10 +20,10 @@ import {
   setDetail,
 } from "./models.js";
 import { AutoQuality, ratiosFor } from "./quality.js";
+import { LOOKS, ladder, startLevel } from "./graphics.js";
 import { LEAN_RATE, SIDE_RATE, SPEED_FOV, SPEED_FOV_RATE, bendLean, ease, speedWiden } from "./camera.js";
 import { WIND_CALM, WIND_RAIN, swaying, tuftGeometry, tuftMaterial, tuftMesh, waterMaterial, wind } from "./nature.js";
 
-const DRAW_AHEAD = 1000; // m of road drawn ahead
 const DRAW_BEHIND = 40; // m behind the camera
 const SHOW_FROM = 500; // m of road ahead built before a new world is shown to somebody riding
 const CAMERA_HEIGHT = 5.0; // m above the road
@@ -40,8 +40,7 @@ const SLINGSHOT_FOV = 7;
 const SLINGSHOT_FOV_TIME = 0.7;
 /// Hint at the wake of a rider up to this far ahead (metres), even out of it.
 const WAKE_HINT = 15;
-const FOG_NEAR = 140;
-const FOG_FAR = 1000;
+const FOG_NEAR = 140; // the fog ends where the road drawn ends (graphics.js drawAhead)
 // Tone mapping (M24 A): "Neutral" keeps the palettes' colours and rolls off
 // the brightest ones instead of clipping them to white; a little more
 // exposure makes up for the touch of contrast it adds in the dark.
@@ -114,7 +113,9 @@ export class Renderer {
     this.gl.toneMapping = THREE.NeutralToneMapping;
     this.gl.toneMappingExposure = EXPOSURE;
     this.scene = new THREE.Scene();
-    this.scene.fog = new THREE.Fog(0xffffff, FOG_NEAR, FOG_FAR);
+    this.graphics = "auto"; // the Graphics setting (graphics.js); settings set it
+    this.look = LOOKS[startLevel(this.graphics, COARSE_POINTER.matches)];
+    this.scene.fog = new THREE.Fog(0xffffff, FOG_NEAR, this.look.drawAhead);
     this.camera = new THREE.PerspectiveCamera(FOV, 1, 0.3, 2600);
     this.camera.rotation.order = "YXZ";
     this.sky = new Sky(this.scene);
@@ -204,6 +205,7 @@ export class Renderer {
     [this.fallTime, this.downTime, this.rearmTime, this.treeLength] = world.hazardNumbers ?? [1.4, 12, 25, 10];
     [this.herdSpeed, , this.herdRun, this.herdLeave, this.herdRearm] = world.stampedeNumbers ?? [10, 18, 25, 2, 30];
     this.chunks = new Chunks(this.track, world, this.materials, this.statics);
+    this.chunks.showTufts = this.look.tufts;
     this.ramps = [];
     this.sites = [];
     this.herdSpots = [];
@@ -217,7 +219,7 @@ export class Renderer {
   /// Fades the new world in once everything is there as far as `built` m
   /// ahead: the whole view behind the menu, the closer part on a ride.
   uncover(built, playing) {
-    if (!this.covered || built < (playing ? SHOW_FROM : DRAW_AHEAD)) return;
+    if (!this.covered || built < (playing ? SHOW_FROM : this.look.drawAhead)) return;
     this.covered = false;
     this.canvas.classList.add("ready");
   }
@@ -227,10 +229,15 @@ export class Renderer {
     const h = innerHeight;
     this.w = w;
     this.h = h;
-    const full = Math.min(devicePixelRatio || 1, COARSE_POINTER.matches ? MAX_PIXEL_RATIO_TOUCH : MAX_PIXEL_RATIO);
+    const touch = COARSE_POINTER.matches;
+    const full = Math.min(devicePixelRatio || 1, touch ? MAX_PIXEL_RATIO_TOUCH : MAX_PIXEL_RATIO);
     const ratios = ratiosFor(full);
-    this.quality.setLevels(ratios.length);
-    const ratio = ratios[this.quality.level];
+    // Automatic quality's step: a graphics level and a sharpness (graphics.js).
+    const steps = ladder(this.graphics, touch, ratios.length);
+    this.quality.setLevels(steps.length);
+    const step = steps[this.quality.level];
+    this.setLook(LOOKS[step.level]);
+    const ratio = ratios[step.ratio];
     this.ratio = ratio;
     this.gl.setPixelRatio(ratio);
     this.gl.setSize(w, h, false);
@@ -240,6 +247,23 @@ export class Renderer {
     // Names and points stay readable, however blurry the world behind them.
     this.overlay.resize(w, h, Math.min(full, Math.max(1, ratio)));
     this.stale = true;
+  }
+
+  /// The Graphics setting (graphics.js GRAPHICS) changed or was loaded:
+  /// automatic quality starts over from that setting's best step.
+  setGraphics(setting) {
+    if (setting === this.graphics) return;
+    this.graphics = setting;
+    this.quality.restart();
+    this.resize();
+  }
+
+  /// Draws what graphics level `look` (graphics.js LOOKS) draws.
+  setLook(look) {
+    if (look === this.look) return;
+    this.look = look;
+    this.scene.fog.far = look.drawAhead;
+    this.chunks.showTufts = look.tufts;
   }
 
   /// A frame of a ride took `ms`: draws with fewer or more pixels from now
@@ -392,7 +416,7 @@ export class Renderer {
     this.origin = origin;
     this.camU = camU;
 
-    const built = this.chunks.update(camU, DRAW_BEHIND, DRAW_AHEAD, origin, this.covered);
+    const built = this.chunks.update(camU, DRAW_BEHIND, this.look.drawAhead, origin, this.covered);
     this.uncover(built, view.playing);
     this.sky.update(0, this.camY, 0, 0, track.lowest, track.paletteAt(meU), this.scene.fog);
     this.sky.drift(frameDt);
@@ -501,9 +525,9 @@ export class Renderer {
       const muddy = this.mud.some((o) => r.s >= o.s && r.s <= o.s + o.len && r.x >= o.xMin && r.x <= o.xMax);
       const amount = muddy ? 1.2 : wet ? 0.8 : DUST[kind];
       const anim = this.anim.get(r.id);
-      anim.dust = Math.min(2, (anim.dust ?? 0) + dt * DUST_RATE * amount * (r.gait === 3 ? 1 : 0.5));
+      anim.dust = Math.min(2, (anim.dust ?? 0) + dt * DUST_RATE * this.look.dust * amount * (r.gait === 3 ? 1 : 0.5));
       for (; anim.dust >= 1; anim.dust--) {
-        if (live >= DUST_MAX) continue;
+        if (live >= DUST_MAX * this.look.dust) continue;
         live++;
         this.overlay.add({
           type: "dust", s: r.s - 0.7 - Math.random() * 0.5, x: r.x + (Math.random() - 0.5) * 0.6,

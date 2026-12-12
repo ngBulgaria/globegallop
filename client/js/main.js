@@ -68,7 +68,9 @@ setupQuit();
 setupRace();
 
 app.account = new Account({ onChange: accountChanged, needConsent: () => showConsent(true) });
-app.settings = new Settings({ account: app.account, onChange: applySettings });
+app.settings = new Settings({
+  account: app.account, onChange: applySettings, graphicsNow: () => app.renderer.look.name,
+});
 app.tips = new Tips({ el: $("tip"), settings: app.settings, keyLabel, touch: () => coarsePointer.matches });
 applySettings(app.settings.values);
 setupAccount();

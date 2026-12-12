@@ -220,7 +220,7 @@ function countFrame(now) {
   if (!fpsEl) return;
   fpsFrames++;
   if (now - fpsSince > 500) {
-    fpsEl.textContent = `${Math.round((fpsFrames * 1000) / (now - fpsSince))} fps · ${app.game.nearby} near · sharpness ${app.renderer.ratio.toFixed(2)}`;
+    fpsEl.textContent = `${Math.round((fpsFrames * 1000) / (now - fpsSince))} fps · ${app.game.nearby} near · sharpness ${app.renderer.ratio.toFixed(2)} · ${app.renderer.look.name}`;
     fpsFrames = 0;
     fpsSince = now;
   }

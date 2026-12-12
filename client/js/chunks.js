@@ -68,6 +68,7 @@ export class Chunks {
     // bumps): what is picked at random goes by the place on the lap.
     this.lapSegs = world.lap ? Math.round(world.lap.length / track.segLen) : 0;
     this.tuftShape = tuftGeometry();
+    this.showTufts = true; // the graphics level draws them (graphics.js)
   }
 
   /// The segment where the lap holding segment i starts (0: no laps).
@@ -223,7 +224,7 @@ export class Chunks {
       }
       this.show(chunk, origin);
       // Tufts only near the camera (they grow in before TUFT_GONE m).
-      if (chunk.tufts) chunk.tufts.visible = c * span < camU + TUFT_GONE;
+      if (chunk.tufts) chunk.tufts.visible = this.showTufts && c * span < camU + TUFT_GONE;
     }
     if (pending === null) this.filled = true;
     else if (covered) this.work(pending, BUILD_COVERED_MS);
