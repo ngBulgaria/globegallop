@@ -11,8 +11,15 @@ use tracing::info;
 
 /// The numbered files in `server/migrations/`, built into the server. Each
 /// runs once per database, in order; changing one that has run already is an
-/// error at start.
-static MIGRATIONS: Migrator = sqlx::migrate!();
+/// error at start. Ones this server doesn't know (a newer version ran them) are
+/// left alone, so an update can be rolled back without the database: a
+/// migration therefore only adds what the version before can ignore, and
+/// removes things one update later.
+fn migrations() -> Migrator {
+    let mut migrator = sqlx::migrate!();
+    migrator.set_ignore_missing(true);
+    migrator
+}
 
 /// Connections kept open at most: queries are short and few.
 const CONNECTIONS: u32 = 5;
@@ -30,7 +37,7 @@ pub async fn open(url: &str) -> Result<PgPool, String> {
         .map_err(|e| format!("DATABASE_URL: {e}"))?
         .application_name("gallop");
     let mut first = first_connection(&options).await?;
-    MIGRATIONS
+    migrations()
         .run(&mut first)
         .await
         .map_err(|e| format!("migration: {e}"))?;

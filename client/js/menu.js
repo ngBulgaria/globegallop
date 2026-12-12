@@ -95,15 +95,24 @@ function menuKey(e) {
   }
 }
 
-/// The world so far, over everyone signed up (the server's database).
+/// The world so far, over everyone signed up (the server's database), and the
+/// version the server runs (the commit it was built from).
 async function refreshAbout() {
   let totals = null;
+  let version = null;
   if (!options.forceOffline) {
-    try {
-      const res = await fetch("totals", { cache: "no-store" });
-      if (res.ok) totals = await res.json();
-    } catch {}
+    const get = async (path) => {
+      try {
+        const res = await fetch(path, { cache: "no-store" });
+        return res.ok ? await res.json() : null;
+      } catch {
+        return null;
+      }
+    };
+    [totals, version] = await Promise.all([get("totals"), get("healthz").then((h) => h?.version)]);
   }
+  $("about-version").hidden = !version;
+  if (version) $("about-version").textContent = `Version ${version.slice(0, 12)}`;
   $("about-totals").hidden = !totals;
   if (!totals) return;
   $("total-riders").textContent = totals.riders.toLocaleString("en");

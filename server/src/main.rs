@@ -29,7 +29,10 @@ async fn main() {
             std::process::exit(1);
         }
     };
-    info!("protocol v{PROTOCOL_VERSION}, {config:?}");
+    info!(
+        "version {}, protocol v{PROTOCOL_VERSION}, {config:?}",
+        gallop_server::version()
+    );
 
     if let Some(addr) = config.metrics_addr {
         start_metrics(addr).await;

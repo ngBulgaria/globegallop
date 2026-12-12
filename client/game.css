@@ -578,6 +578,7 @@ body:has(#consent:not([hidden])) .menu { padding-bottom: 180px; }
 .page h3 { margin: 10px 0 4px; font-size: 15px; color: var(--accent); }
 .page-text p { margin: 4px 0; font-size: 14px; line-height: 1.45; }
 .page-text a { color: var(--accent); }
+.page-text p.about-version { font-size: 12px; opacity: 0.55; font-variant-numeric: tabular-nums; }
 .page-note { margin: 0; font-size: 14px; opacity: 0.85; }
 
 /* Leaderboard. */

@@ -1301,8 +1301,9 @@ mod tests {
         assert!(!again.created, "same email hash");
     }
 
-    /// Going back to a server that doesn't know the newest tables could
-    /// break them, so it doesn't start.
+    /// An update that doesn't come up is rolled back without the database,
+    /// so the server before it starts on the newer tables, and leaves them
+    /// alone (migrations only add what an older server can ignore).
     #[tokio::test]
     async fn an_older_server_leaves_newer_tables_alone() {
         let db = TestDb::new().await;
@@ -1315,8 +1316,13 @@ mod tests {
         .execute(&newer.db)
         .await
         .unwrap();
-        let error = Accounts::connect(&db.url, None).await.err().unwrap();
-        assert!(error.contains("9999"), "{error}");
+        let older = Accounts::connect(&db.url, None).await.expect("starts");
+        let (count,): (i64,) =
+            sqlx::query_as("SELECT count(*) FROM _sqlx_migrations WHERE version = 9999")
+                .fetch_one(&older.db)
+                .await
+                .unwrap();
+        assert_eq!(count, 1, "the newer migration is still noted");
     }
 
     #[tokio::test]

@@ -1,0 +1,42 @@
+# The game's images for each commit on `main`, which takes only pull requests that passed Check.
+# They go to GitHub's registry (public), tagged with the commit. The VPS looks for them itself
+# (deploy.sh): GitHub holds no key to it.
+name: Images
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  packages: write
+
+jobs:
+  images:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      # The mail image first: the VPS takes a commit once the game's image is there too.
+      - name: Build and push
+        env:
+          TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          images="ghcr.io/${GITHUB_REPOSITORY,,}"
+          source="$GITHUB_SERVER_URL/$GITHUB_REPOSITORY"
+          echo "$TOKEN" | docker login ghcr.io -u "$GITHUB_ACTOR" --password-stdin
+          for name in mail game; do
+            context=.
+            [ "$name" = mail ] && context=mail
+            docker build --pull \
+              --build-arg GIT_COMMIT="$GITHUB_SHA" \
+              --label org.opencontainers.image.source="$source" \
+              --label org.opencontainers.image.revision="$GITHUB_SHA" \
+              -t "$images-$name:$GITHUB_SHA" "$context"
+            docker push "$images-$name:$GITHUB_SHA"
+          done
+          docker logout ghcr.io
