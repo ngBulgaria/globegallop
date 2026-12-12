@@ -12,6 +12,7 @@ import * as THREE from "../vendor/three/three.module.js";
 import { FOREST, SNOW, Track, WATER_DOWN, hash, mix } from "./track.js";
 import { Chunks, shadeFoot } from "./chunks.js";
 import { Dust } from "./dust.js";
+import { Glow } from "./glow.js";
 import { BillboardArt } from "./billboards.js";
 import { MeshBuilder, OBJECTS, RAMP } from "./scenery.js";
 import { SHADOW_DIR, SHADOW_REACH, SUN, Sky, clouded, installAir, setClouds } from "./sky.js";
@@ -159,6 +160,7 @@ export class Renderer {
     this.scene.add(this.statics);
     this.overlay = new Overlay(canvas);
     this.dust = new Dust(this.scene); // hoof dust, 3D (M26 E)
+    this.glow = new Glow(); // bloom and vignette on High (M26 F)
 
     // Soft round shadows under riders and orbs, one draw call for all.
     const blob = new THREE.MeshBasicMaterial({
@@ -514,6 +516,7 @@ export class Renderer {
     this.blobs.instanceMatrix.needsUpdate = true;
 
     this.gl.render(this.scene, camera);
+    if (this.look.glow) this.glow.apply(this.gl);
     this.drawOverlay(view, frameDt, now);
   }
 

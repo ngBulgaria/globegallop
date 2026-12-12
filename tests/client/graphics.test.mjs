@@ -62,3 +62,18 @@ test("the shadow map moves in whole texels across the sun's rays, never along th
     assert.ok(Math.hypot(p.x - before.x, p.y - before.y, p.z - before.z) <= 0.05);
   }
 });
+
+const { GLOW_FROM, glowOf } = await import(new URL("../../client/js/glow.js", import.meta.url));
+
+test("only High glows", () => {
+  assert.deepEqual(LOOKS.map((l) => l.glow), [false, false, true]);
+});
+
+test("the brightest things glow, colourful ones a little more; the rest of the picture doesn't", () => {
+  assert.equal(glowOf([0.5, 0.5, 0.5]), 0);
+  assert.equal(glowOf([GLOW_FROM, GLOW_FROM, GLOW_FROM]), 0);
+  assert.equal(glowOf([1, 1, 1]), 1); // the sun
+  const orb = glowOf([0.71, 0.55, 1]);
+  assert.ok(orb > 1, `${orb}`);
+  assert.ok(glowOf([0.92, 0.92, 0.94]) < 0.4); // snow in the sun: only a little
+});

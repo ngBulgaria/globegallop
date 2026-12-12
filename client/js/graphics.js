@@ -26,14 +26,15 @@ export const SHADOWS_ALL = 2;
 /// (share of the most); drawAhead: m of road drawn ahead (the fog ends there);
 /// shadows: who casts real ones, into a shadow map of shadowMap² texels
 /// covering shadowRange m either way round a point ahead of the player;
-/// clouds: the clouds' shadows drift over the land.
+/// clouds: the clouds' shadows drift over the land; glow: bloom and a
+/// vignette over the finished picture (glow.js).
 export const LOOKS = [
   { name: "Low", tufts: false, dust: 0.5, drawAhead: 700, shadows: SHADOWS_NONE, shadowMap: 0, shadowRange: 0,
-    clouds: false },
+    clouds: false, glow: false },
   { name: "Medium", tufts: true, dust: 1, drawAhead: 1000, shadows: SHADOWS_RIDERS, shadowMap: 1024, shadowRange: 35,
-    clouds: true },
+    clouds: true, glow: false },
   { name: "High", tufts: true, dust: 1, drawAhead: 1000, shadows: SHADOWS_ALL, shadowMap: 2048, shadowRange: 50,
-    clouds: true },
+    clouds: true, glow: true },
 ];
 
 /// Moves `at` (a point: x, y, z) across the sun's rays to the nearest
