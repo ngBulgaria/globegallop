@@ -483,7 +483,8 @@ impl Game {
     }
 
     /// Feeds a message from the server. Returns 1 for a snapshot, 2 if the
-    /// client must update (protocol mismatch), 0 otherwise.
+    /// client must update (protocol mismatch), 3 if the server is updating
+    /// (reconnect in a moment), 0 otherwise.
     pub fn receive(&mut self, bytes: &[u8], now_ms: f64) -> u8 {
         let Backend::Online(net) = &mut self.backend else {
             return 0;
@@ -495,6 +496,7 @@ impl Game {
                 1
             }
             Ok(ServerMsg::UpdateRequired { .. }) => 2,
+            Ok(ServerMsg::Updating) => 3,
             _ => 0,
         }
     }
@@ -1263,6 +1265,7 @@ pub fn decode_server_msg(bytes: &[u8]) -> JsValue {
             set("client_time_ms", client_time_ms.into());
         }
         ServerMsg::ServerFull => set("type", "ServerFull".into()),
+        ServerMsg::Updating => set("type", "Updating".into()),
         ServerMsg::RoomWelcome(w) => {
             set("type", "RoomWelcome".into());
             set("session_token", token_to_hex(&w.session_token).into());
@@ -1279,6 +1282,7 @@ pub fn decode_server_msg(bytes: &[u8]) -> JsValue {
             set("bots", room.settings.bots.into());
             set("bot_level", room.settings.bot_level.name().into());
             set("private", room.settings.private.into());
+            set("updating", room.updating.into());
             if let Some(racing) = room.racing {
                 // The lap the leader is on.
                 let lap = (racing.laps_done + 1).min(racing.laps);

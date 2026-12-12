@@ -30,8 +30,12 @@ export const KEYS = {
   room: "gallop.room", // sessionStorage: the place in a race room to get back
   name: "gallop.name", // display name typed in the lobby
   updateReload: "gallop.update_reload", // sessionStorage: when we last reloaded for a new version
+  resume: "gallop.resume", // sessionStorage: reloaded for a new version mid-ride: { at, watch }
   iosHint: "gallop.ios_hint", // "hidden": the iPhone install hint was closed
 };
+
+/// While the server updates (it hands our rider to the next one).
+export const UPDATING_MESSAGE = "Updating, back in a moment…";
 
 export const coarsePointer = matchMedia("(pointer: coarse)");
 export const portraitPhone = matchMedia("(orientation: portrait) and (pointer: coarse)");
@@ -64,6 +68,8 @@ export const app = {
   connection: "offline", // "offline" | "online" | "lost"
   /// The server wants a newer client and reloading didn't bring one.
   outdated: false,
+  /// The server said it is updating: reconnecting to the next one.
+  updating: false,
 
   /// Riding or watching (else in the lobby), and getting there.
   started: false,

@@ -82,9 +82,10 @@ async fn main() {
         app.into_make_service_with_connect_info::<SocketAddr>(),
     )
     .with_graceful_shutdown(async move {
-        shutdown_signal().await;
-        // Riders' progress since the last periodic save would be lost.
-        game.save_progress_now().await;
+        // Docker stops it with SIGTERM (an update): races on may finish
+        // first. Ctrl+C (development) hands over at once.
+        let wait_for_races = shutdown_signal().await;
+        game.hand_over(wait_for_races).await;
     });
     tokio::select! {
         ended = server.into_future() => ended.expect("server error"),
@@ -119,7 +120,8 @@ async fn start_metrics(addr: SocketAddr) {
     tokio::spawn(async move { axum::serve(listener, router).await });
 }
 
-async fn shutdown_signal() {
+/// Waits for Ctrl+C or SIGTERM; true for SIGTERM.
+async fn shutdown_signal() -> bool {
     let ctrl_c = async { tokio::signal::ctrl_c().await.ok() };
     #[cfg(unix)]
     let term = async {
@@ -129,10 +131,11 @@ async fn shutdown_signal() {
             .await
     };
     #[cfg(not(unix))]
-    let term = std::future::pending::<()>();
-    tokio::select! {
-        _ = ctrl_c => {},
-        _ = term => {},
-    }
+    let term = std::future::pending::<Option<()>>();
+    let terminated = tokio::select! {
+        _ = ctrl_c => false,
+        _ = term => true,
+    };
     info!("shutting down");
+    terminated
 }

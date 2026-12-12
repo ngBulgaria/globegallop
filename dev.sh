@@ -36,6 +36,9 @@ if [ -z "${SMTP_HOST:-}" ]; then
   fi
 fi
 
+# Ctrl+C and start again: your ride carries on (in target/, not in git).
+export HANDOVER_FILE="${HANDOVER_FILE:-target/handover.json}"
+
 if $release; then
   wasm-pack build shared --release --target web --out-dir ../client/pkg --no-pack -- --features wasm
   exec cargo run --release -p gallop-server

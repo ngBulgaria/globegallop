@@ -49,7 +49,8 @@ YML
 start() {
   local from="$1" want="${2:-}"
   [ -f docker-compose.override.yml ] && { quiet "${compose[@]}" pull game mail || return 1; }
-  quiet "${compose[@]}" up -d --no-build --wait --wait-timeout 180 || return 1
+  # The game's stop waits for races on (up to 10 minutes, stop_grace_period), then hands over.
+  quiet "${compose[@]}" up -d --no-build --wait --wait-timeout 900 || return 1
   # Files mounted one by one: a container keeps seeing the old one after a checkout.
   local file service
   for pair in Caddyfile:caddy backup.sh:backup; do
@@ -86,6 +87,7 @@ deploy() {
   quiet git fetch -q origin main || { log "git fetch failed"; exit 1; }
   quiet git checkout -q --detach "$target" || { log "git checkout failed (files changed by hand?)"; exit 1; }
   use "$target"
+  log "$(short "$target"): starting it (the game hands over once no race is on)"
   if start "$before" "$target"; then
     echo "$target" >"$state/live"
     rm -f "$state/failed"

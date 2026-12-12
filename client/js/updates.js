@@ -27,6 +27,11 @@ export function updateRequired() {
   }
   try {
     sessionStorage.setItem(KEYS.updateReload, String(Date.now()));
+    // Riding (or watching): straight back in after the reload, with the same
+    // rider (its token is kept too). A race room comes back by its address.
+    if (app.started && !inRoom()) {
+      sessionStorage.setItem(KEYS.resume, JSON.stringify({ at: Date.now(), watch: app.watchMode }));
+    }
   } catch {}
   document.body.classList.remove("playing");
   $("start").hidden = false;

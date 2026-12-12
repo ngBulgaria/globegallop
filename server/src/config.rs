@@ -53,6 +53,11 @@ pub struct Config {
     /// Seconds between saves of signed-in players' progress (also saved
     /// when a rider leaves and on shutdown).
     pub save_progress_s: u32,
+    /// Where the server leaves riders, bots and race rooms when it stops,
+    /// for the next one to carry on with ([`crate::handover`]); `None`: off.
+    pub handover_file: Option<PathBuf>,
+    /// On stop, the longest it waits for running races to finish (seconds).
+    pub max_update_wait_s: u32,
     /// The Postgres database for accounts (sign-in), with its password:
     /// `postgres://user:password@host:port/database`.
     pub database_url: Secret,
@@ -122,6 +127,8 @@ impl Default for Config {
             metrics_addr: Some(SocketAddr::from(([127, 0, 0, 1], 9090))),
             summary_interval_s: 10,
             save_progress_s: 30,
+            handover_file: None,
+            max_update_wait_s: 600,
             database_url: Secret("postgres://gallop:gallop@127.0.0.1:5432/gallop".into()),
             auth_secret: None,
             smtp: None,
@@ -179,6 +186,8 @@ impl Config {
             },
             summary_interval_s: var("SUMMARY_INTERVAL_S", d.summary_interval_s)?.max(1),
             save_progress_s: var("SAVE_PROGRESS_S", d.save_progress_s)?.max(1),
+            handover_file: text("HANDOVER_FILE").map(PathBuf::from),
+            max_update_wait_s: var("MAX_UPDATE_WAIT_S", d.max_update_wait_s)?,
             database_url: text("DATABASE_URL").map_or(d.database_url, Secret),
             auth_secret: text("AUTH_SECRET").map(Secret),
             smtp: smtp_from_env()?,

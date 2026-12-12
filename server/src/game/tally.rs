@@ -10,7 +10,7 @@ use gallop_shared::tuning::UNSEAT_REPEAT_S;
 
 use super::Player;
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, serde::Serialize, serde::Deserialize)]
 pub struct Tally {
     /// Players knocked off (kick, Fire Rocket, landing on them). Bots don't
     /// count, nor the same player again within [`UNSEAT_REPEAT_S`].

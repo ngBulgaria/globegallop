@@ -3,9 +3,16 @@
 //! channel ([`GameHandle`]): commands in (join, input, leave, ...), messages
 //! (snapshots, race rooms) out through each connection's outbox. The race
 //! rooms ([`Rooms`]) live here too.
+//!
+//! On an update the task hands over ([`GameHandle::hand_over`]): no race
+//! starts, those on may finish (`MAX_UPDATE_WAIT_S` at most), then everyone
+//! is told `Updating`, progress is saved and the riders, bots and rooms go
+//! into the handover file ([`crate::handover`]), which the next server's
+//! task carries on from when it starts.
 
 use std::collections::HashMap;
 use std::net::IpAddr;
+use std::path::PathBuf;
 use std::sync::Arc;
 use std::sync::atomic::AtomicU64;
 use std::time::{Duration, Instant};
@@ -22,6 +29,7 @@ use tracing::{info, warn};
 use crate::auth::Auth;
 use crate::config::Config;
 use crate::game::{GameServer, Joined, Save, SavedAccount, TickOutput};
+use crate::handover::Handover;
 use crate::limits::{Block, blocks};
 use crate::locks::lock;
 use crate::rooms::{Newcomer, Rooms};
@@ -91,8 +99,14 @@ pub(crate) enum Command {
         conn: u64,
     },
     /// Saves every signed-in player's progress now and answers when the
-    /// writes are done (on shutdown).
+    /// writes are done.
     SaveProgress(oneshot::Sender<()>),
+    /// The server stops: hand over (see the module docs), waiting for the
+    /// races on if `wait`, and answer when done. Nothing happens after.
+    HandOver {
+        wait: bool,
+        done: oneshot::Sender<()>,
+    },
     /// Blocks the game task, to test health checks.
     Stall(Duration),
     /// Panics in the game task, to test that the server notices.
@@ -142,6 +156,17 @@ impl GameHandle {
         }
     }
 
+    /// Hands the game over to the next server and waits until that is done
+    /// (see the module docs); with `wait`, races on may finish first. Call
+    /// when the server stops: nothing happens in the game afterwards.
+    pub async fn hand_over(&self, wait: bool) {
+        let (done, finished) = oneshot::channel();
+        let command = Command::HandOver { wait, done };
+        if self.commands.send(command).await.is_ok() {
+            let _ = finished.await;
+        }
+    }
+
     /// Freezes the game task (a blocking sleep), as a hung tick would.
     /// Only on a multi-threaded runtime.
     #[doc(hidden)]
@@ -165,10 +190,17 @@ impl GameHandle {
 
 /// Starts the game task. Signed-in players' progress is saved through
 /// `saver` (none: not saved).
-pub fn spawn_game(game: GameServer, config: &Config, saver: Option<Arc<Auth>>) -> GameHandle {
+/// With a handover file (`HANDOVER_FILE`) the server before left, it
+/// carries on from there.
+pub fn spawn_game(mut game: GameServer, config: &Config, saver: Option<Arc<Auth>>) -> GameHandle {
     let (tx, rx) = mpsc::channel(4096);
     let stats = Arc::new(Stats::new(game.max_players() as u32));
-    let rooms = Rooms::new(config);
+    let mut rooms = Rooms::new(config);
+    let handover = config.handover_file.as_deref();
+    if let Some(before) = handover.and_then(|path| Handover::take(path, config.world_seed)) {
+        game.take_over(&before.road);
+        rooms.take_over(&before.rooms);
+    }
     let roster = Arc::new(Listing::default());
     roster.set(game.roster_json());
     let races = Arc::new(Listing::default());
@@ -184,6 +216,10 @@ pub fn spawn_game(game: GameServer, config: &Config, saver: Option<Arc<Auth>>) -
         period: Duration::from_secs_f64(1.0 / config.tick_rate.max(1) as f64),
         summary_every: Duration::from_secs(config.summary_interval_s.max(1) as u64),
         saver,
+        handover_file: config.handover_file.clone(),
+        world_seed: config.world_seed,
+        update_wait: Duration::from_secs(config.max_update_wait_s.into()),
+        stopping: None,
         max_places: config.max_connections_per_ip as usize,
         ticks: 0,
         outboxes: HashMap::new(),
@@ -224,6 +260,13 @@ struct GameTask {
     period: Duration,
     summary_every: Duration,
     saver: Option<Arc<Auth>>,
+    /// Where to hand over to the next server (none: nowhere).
+    handover_file: Option<PathBuf>,
+    world_seed: u32,
+    /// The longest a hand-over waits for races to finish.
+    update_wait: Duration,
+    /// Handing over: since when, how long it may wait, and whom to tell.
+    stopping: Option<(Instant, Duration, oneshot::Sender<()>)>,
     /// Most places one address may hold (0: no limit), see
     /// [`GameTask::limit_places`].
     max_places: usize,
@@ -281,6 +324,56 @@ impl GameTask {
             if self.window_start.elapsed() >= self.summary_every {
                 self.report();
             }
+            if let Some((since, wait, _)) = &self.stopping
+                && (!self.rooms.racing() || since.elapsed() >= *wait)
+            {
+                let (_, _, done) = self.stopping.take().expect("stopping");
+                self.hand_over().await;
+                let _ = done.send(());
+                break;
+            }
+        }
+        // Handed over: the game is the next server's now. Late commands are
+        // dropped (a join's connection says `Updating`) until the process ends.
+        while self.commands.recv().await.is_some() {}
+    }
+
+    /// Everyone is told `Updating`, progress is saved, and the game goes into
+    /// the handover file for the next server.
+    async fn hand_over(&mut self) {
+        let outboxes = self.outboxes.values().map(|o| &o.tx);
+        let connections = outboxes
+            .chain(self.spectators.values())
+            .chain(self.in_rooms.values());
+        let mut told = 0;
+        for tx in connections {
+            told += usize::from(tx.try_send(ServerMsg::Updating).is_ok());
+        }
+        let mut progress = self.game.progress_to_save();
+        progress.extend(self.rooms.progress_to_save(true));
+        if let Some(auth) = &self.saver {
+            auth.queue_saves(progress);
+            auth.store_saves().await;
+        }
+        let Some(path) = &self.handover_file else {
+            info!(told, "stopped (no HANDOVER_FILE: nothing handed over)");
+            return;
+        };
+        let mut handover = Handover {
+            world_seed: self.world_seed,
+            road: self.game.hand_over(),
+            rooms: self.rooms.hand_over(),
+            ..Handover::default()
+        };
+        match handover.save(path) {
+            Ok(()) => info!(
+                told,
+                riders = handover.road.riders.len(),
+                players = handover.players(),
+                rooms = handover.rooms.len(),
+                "handed over to the next server"
+            ),
+            Err(e) => warn!("could not write the handover ({e}): the next server starts fresh"),
         }
     }
 
@@ -386,6 +479,21 @@ impl GameTask {
                     self.window.disconnect();
                     info!(spectators = self.game.spectator_count(), "spectator left");
                 }
+            }
+            Command::HandOver { wait, done } => {
+                let wait = if wait {
+                    self.update_wait
+                } else {
+                    Duration::ZERO
+                };
+                self.rooms.set_updating();
+                if self.rooms.racing() && !wait.is_zero() {
+                    info!(
+                        wait_s = wait.as_secs(),
+                        "stopping once the races on are over"
+                    );
+                }
+                self.stopping = Some((Instant::now(), wait, done));
             }
             Command::SaveProgress(done) => {
                 let mut progress = self.game.progress_to_save();

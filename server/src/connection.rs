@@ -199,7 +199,7 @@ async fn handshake(
         reply,
     };
     game.commands.send(join).await.ok()?;
-    let Some(welcome) = welcome.await.ok()? else {
+    let Some(welcome) = answered(socket, welcome, stats).await? else {
         let _ = send(socket, &ServerMsg::ServerFull, stats).await;
         return None;
     };
@@ -210,6 +210,20 @@ async fn handshake(
     };
     let session = Session { role, conn, outbox };
     welcomed(socket, app, session, ServerMsg::Welcome(welcome)).await
+}
+
+/// The game task's answer to a handshake. None: it has handed over to the
+/// next server (an update), which the client is told.
+async fn answered<T>(
+    socket: &mut WebSocket,
+    answer: oneshot::Receiver<T>,
+    stats: &crate::stats::Stats,
+) -> Option<T> {
+    let answer = answer.await.ok();
+    if answer.is_none() {
+        let _ = send(socket, &ServerMsg::Updating, stats).await;
+    }
+    answer
 }
 
 /// Sends the handshake's last answer; if the client is gone already, the
@@ -280,7 +294,7 @@ async fn enter_room(
         conn,
         outbox,
     };
-    match answer.await.ok()? {
+    match answered(socket, answer, &game.stats).await? {
         Ok(welcome) => welcomed(socket, app, session, ServerMsg::RoomWelcome(welcome)).await,
         Err(refusal) => {
             if refusal == ServerMsg::NoRoom(NoRoom::NoSuchRace) {
@@ -344,7 +358,7 @@ async fn serve(mut socket: WebSocket, app: &AppState, mut session: Session) {
                     }
                 }
                 Some(msg) => {
-                    let last = matches!(msg, ServerMsg::NoRoom(_));
+                    let last = matches!(msg, ServerMsg::NoRoom(_) | ServerMsg::Updating);
                     if send(&mut socket, &msg, stats).await.is_err() || last {
                         break;
                     }

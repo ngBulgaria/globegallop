@@ -12,7 +12,7 @@ import {
   encode_room_ready, encode_room_remove, encode_room_settings,
   encode_room_start, decode_server_msg,
 } from "../pkg/gallop_shared.js";
-import { app, $, options, KEYS, coarsePointer } from "./app.js";
+import { app, $, options, KEYS, coarsePointer, UPDATING_MESSAGE } from "./app.js";
 import { CLOSE_REPLACED, openSocket } from "./connection.js";
 import { raceLength, waitingFor } from "./format.js";
 import { showFlash } from "./hud.js";
@@ -26,6 +26,7 @@ import { useGame } from "./world.js";
 
 const RETRY_EVERY_MS = 2000;
 const GIVE_UP_AFTER_MS = 30_000; // the server has given our place away by then
+const UPDATE_GIVE_UP_MS = 60_000; // an update: the next server keeps our place from when it starts
 const LIST_EVERY_MS = 5000;
 const RECEIVED_SNAPSHOT = 1; // see Game.receive
 /// Why we aren't in a room (protocol NoRoom, and our own).
@@ -47,7 +48,8 @@ const WHY = {
 /// (member id), view (as last sent), socket (null: not connected), lostAt
 /// (ms, 0: never lost), riding (in its race, on the game's screen), left (the
 /// seed of the race we left last, undefined: none), back (just reconnected,
-/// the room not seen since) }, or null.
+/// the room not seen since), updating (the server said it is updating: the
+/// next one has our place) }, or null.
 let room = null;
 let message = ""; // why we are back on the Race page
 
@@ -75,7 +77,9 @@ function saveToken(token) {
 async function enterRoom(code) {
   leaveRoom();
   message = "";
-  const mine = { code, me: 0, view: null, socket: null, lostAt: 0, riding: false, left: undefined, back: false };
+  const mine = {
+    code, me: 0, view: null, socket: null, lostAt: 0, riding: false, left: undefined, back: false, updating: false,
+  };
   room = mine;
   render();
   if (options.forceOffline) return endRoom("unreachable");
@@ -95,6 +99,7 @@ async function connect(mine) {
       if (msg?.type === "RoomWelcome") return { stay: true, me: msg.member_id, token: msg.session_token };
       if (msg?.type === "NoRoom") return { why: msg.why };
       if (msg?.type === "ServerFull") return { why: "full" };
+      if (msg?.type === "Updating") return { updating: true };
       if (msg?.type === "UpdateRequired") return updateRequired() ? null : { why: "outdated" };
       return undefined;
     },
@@ -104,6 +109,7 @@ async function connect(mine) {
       mine.me = me;
       mine.back = mine.lostAt > 0;
       mine.lostAt = 0;
+      mine.updating = false;
       saveToken(token);
     },
     onMessage: (ws, bytes) => {
@@ -125,14 +131,25 @@ async function connect(mine) {
     },
   });
   if (room !== mine || answer?.stay) return;
-  if (answer) endRoom(answer.why);
-  else if (!mine.lostAt) endRoom("unreachable");
-  else if (performance.now() - mine.lostAt > GIVE_UP_AFTER_MS) endRoom("lost");
+  if (answer?.updating) {
+    // Caught in the middle of an update: the next server has our place.
+    mine.updating = true;
+    mine.lostAt ||= performance.now();
+    render();
+  } else if (answer) return endRoom(answer.why);
+  const giveUp = mine.updating ? UPDATE_GIVE_UP_MS : GIVE_UP_AFTER_MS;
+  if (!mine.lostAt) endRoom("unreachable");
+  else if (performance.now() - mine.lostAt > giveUp) endRoom("lost");
   else setTimeout(() => room === mine && connect(mine), RETRY_EVERY_MS);
 }
 
 function receive(msg, bytes) {
   if (msg?.type === "NoRoom") return endRoom(msg.why);
+  // The connection ends now; the room carries on in the next server.
+  if (msg?.type === "Updating") {
+    room.updating = true;
+    return render();
+  }
   if (msg?.type === "RaceStart") return ride(msg.seed, bytes);
   if (msg?.type !== "Room") return;
   room.code = msg.code;
@@ -317,7 +334,11 @@ function render() {
 
 /// What everyone is waiting for.
 function roomNote(view, creator, connected) {
-  if (!connected) return "Connection lost: reconnecting…";
+  if (!connected) return room.updating ? UPDATING_MESSAGE : "Connection lost: reconnecting…";
+  if (view.updating && view.racing_lap) {
+    return `The server updates once this race is over (lap ${view.racing_lap} of ${view.racing_laps}).`;
+  }
+  if (view.updating) return "The server is about to update: races start again in a moment.";
   if (view.racing_lap) {
     return `A race is on (lap ${view.racing_lap} of ${view.racing_laps}): you can ride in the next one.`;
   }

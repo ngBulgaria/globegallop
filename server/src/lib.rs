@@ -9,6 +9,7 @@ pub mod connection;
 pub mod database;
 pub mod game;
 pub mod game_task;
+pub mod handover;
 pub mod limits;
 pub mod locks;
 pub mod mail;
