@@ -51,12 +51,15 @@ WORKDIR /app
 COPY --from=build /usr/local/bin/gallop-server /app/gallop-server
 COPY --from=build /src/client /app/client
 
+# The commit it was built from: GitHub's build sets it; /healthz shows it.
+ARG GIT_COMMIT=dev
 ENV PORT=8080 \
-    CLIENT_DIR=/app/client
+    CLIENT_DIR=/app/client \
+    GIT_COMMIT=$GIT_COMMIT
 EXPOSE 8080
 USER gallop
 # "unhealthy" in `docker ps` when the game loop hangs (503). Docker doesn't
 # restart it for that; a crashed loop ends the server, and that it does.
-HEALTHCHECK --interval=30s --timeout=5s --start-period=10s CMD ["bash", "-c", \
+HEALTHCHECK --interval=30s --timeout=5s --start-period=10s --start-interval=1s CMD ["bash", "-c", \
   "exec 3<>/dev/tcp/127.0.0.1/$PORT && printf 'GET /healthz HTTP/1.0\\r\\n\\r\\n' >&3 && head -n 1 <&3 | grep -q ' 200 '"]
 CMD ["/app/gallop-server"]

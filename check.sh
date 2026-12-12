@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Every check a change must pass, in one go:
-#   formatting, both clippy runs, the Rust tests, the WASM build, a syntax check of
-#   every client script, the client's Node tests, and `cargo audit` when installed.
+#   formatting, both clippy runs, the Rust tests, backups and deploy.sh, the WASM build, a syntax
+#   check of every client script, the client's Node tests, and `cargo audit` when installed.
 #   ./check.sh          stops at the first failing step and names it
 # Needs: rustup stable + wasm32-unknown-unknown, wasm-pack, Node 22+, and Docker
 # for a throwaway Postgres (or TEST_DATABASE_URL, a Postgres the tests may make databases in; skips the backup tests).
@@ -69,6 +69,7 @@ if [ -n "$postgres_id" ]; then
 else
   printf '\n== backups: skipped (TEST_DATABASE_URL is set; they need the throwaway Postgres)\n'
 fi
+step "deploying (tests/deploy_test.sh)" tests/deploy_test.sh
 step "WASM build (client/pkg)" wasm-pack build shared --target web --out-dir ../client/pkg --no-pack -- --features wasm
 step "client syntax (node --check)" node_check
 step "client tests (node --test)" node --test 'tests/client/*.test.mjs'

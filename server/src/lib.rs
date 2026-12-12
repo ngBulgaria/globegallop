@@ -233,8 +233,27 @@ fn fresh_json(json: String) -> impl IntoResponse {
     )
 }
 
+/// The commit this server was built from (`GIT_COMMIT`, set in the image by
+/// GitHub's build), or `dev`. `/healthz` and the start line show it.
+pub fn version() -> &'static str {
+    static VERSION: std::sync::LazyLock<String> = std::sync::LazyLock::new(|| {
+        let commit: String = std::env::var("GIT_COMMIT")
+            .unwrap_or_default()
+            .chars()
+            .filter(char::is_ascii_alphanumeric)
+            .take(64)
+            .collect();
+        if commit.is_empty() {
+            "dev".into()
+        } else {
+            commit
+        }
+    });
+    &VERSION
+}
+
 /// 200 while the game loop ticks, 503 when it has stalled. The body also
-/// tells clients whether there is room to join.
+/// tells clients whether there is room to join, and which version runs.
 async fn healthz(State(app): State<AppState>) -> impl IntoResponse {
     let stats = &app.game.stats;
     let ok = stats.since_last_tick() <= HEALTHY_TICK_AGE;
@@ -244,9 +263,10 @@ async fn healthz(State(app): State<AppState>) -> impl IntoResponse {
         StatusCode::SERVICE_UNAVAILABLE
     };
     let body = format!(
-        r#"{{"ok":{ok},"players":{},"max_players":{}}}"#,
+        r#"{{"ok":{ok},"players":{},"max_players":{},"version":"{}"}}"#,
         stats.players(),
-        stats.max_players()
+        stats.max_players(),
+        version()
     );
     (
         status,

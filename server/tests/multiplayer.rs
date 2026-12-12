@@ -614,7 +614,10 @@ async fn healthz_fails_when_the_game_loop_stalls() {
     tokio::time::sleep(Duration::from_millis(200)).await;
     let (status, body) = http_get(server.addr, "/healthz").await;
     assert_eq!(status, 200);
-    assert_eq!(body, r#"{"ok":true,"players":0,"max_players":100}"#);
+    assert_eq!(
+        body,
+        r#"{"ok":true,"players":0,"max_players":100,"version":"dev"}"#
+    );
 
     server
         .game

@@ -16,3 +16,6 @@ node_modules
 *.md
 /docs
 .claude
+# Written by deploy.sh on the VPS
+/.deploy
+/docker-compose.override.yml
