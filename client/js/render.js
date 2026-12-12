@@ -10,7 +10,7 @@
 
 import * as THREE from "../vendor/three/three.module.js";
 import { FOREST, SNOW, Track, WATER_DOWN, hash, mix } from "./track.js";
-import { Chunks, shadeFoot } from "./chunks.js";
+import { BUILD_NOW, Chunks, shadeFoot, startChunkWorker } from "./chunks.js";
 import { Dust } from "./dust.js";
 import { Glow } from "./glow.js";
 import { BillboardArt } from "./billboards.js";
@@ -19,7 +19,7 @@ import { SHADOW_DIR, SHADOW_REACH, SUN, Sky, clouded, installAir, setClouds } fr
 import { FX_SHIELD, FX_SLINGSHOT, FX_STUMBLE, FX_THUNDER, FX_THUNDER_KICK, FX_WIND, Overlay, WAKE } from "./overlay.js";
 import {
   Parts, buildModels, createCow, createHorse, createPerson, lookFor, paint, poseCow, poseHorse, posePerson, rim,
-  setDetail,
+  posedOnFrame, setDetail,
   material as bodies,
 } from "./models.js";
 import { AutoQuality, ratiosFor } from "./quality.js";
@@ -116,6 +116,7 @@ const DUST_MAX = 200; // puffs alive at most (dust.js has DUST_SLOTS)
 const SPLASH = [0.55, 0.63, 0.73]; // linear
 const NAME_FULL = 40; // m: name tags are fully visible up to here
 const NAME_GONE = 70; // m: and faded out here
+const GATHER_EVERY = 5; // m the camera moves before the ramps, sites, herds and mud near it are looked up again
 const COARSE_POINTER = matchMedia("(pointer: coarse)");
 
 export class Renderer {
@@ -123,11 +124,14 @@ export class Renderer {
   ///          kickZone, topSpeed, hazardNumbers ([fall, down, re-arm, tree
   ///          length, deck]), stampedeNumbers ([speed, depth, run, leave,
   ///          re-arm]), road (RoadData: the static world near you) }
-  constructor(canvas, world) {
+  /// options: { antialias (edge smoothing, MSAA; can't change later),
+  /// worker (build the world in the chunk worker, M25 D2) }
+  constructor(canvas, world, { antialias = true, worker = true } = {}) {
     this.canvas = canvas;
+    this.chunkWorker = worker ? startChunkWorker() : null;
     this.stale = true; // the canvas was cleared (a new size): draw now, whatever else
     installAir(); // our fog, before any material is compiled
-    this.gl = new THREE.WebGLRenderer({ canvas, antialias: true, powerPreference: "high-performance" });
+    this.gl = new THREE.WebGLRenderer({ canvas, antialias, powerPreference: "high-performance" });
     this.gl.toneMapping = THREE.NeutralToneMapping;
     this.gl.toneMappingExposure = EXPOSURE;
     this.scene = new THREE.Scene();
@@ -191,6 +195,11 @@ export class Renderer {
     this.v = new THREE.Vector3();
     this.sc = new THREE.Vector3();
     this.p = {};
+    this.lookAt = {}; // where the camera looks (reused)
+    this.projected = {}; // project's road point (reused)
+    this.items = []; // what the overlay draws this frame, far to near
+    this.itemPool = []; // their objects, reused frame after frame
+    this.frameNo = 0; // counts frames: meshes and animations not seen this frame go
     this.quality = new AutoQuality(); // how sharp, by how fast frames are
     this.setWorld(world);
     this.resize();
@@ -233,13 +242,12 @@ export class Renderer {
     for (const herd of this.herds?.values() ?? []) for (const cow of herd.cows) this.scene.remove(cow.mesh);
     this.herds?.clear();
     // Covered until it is built (see `uncover`), not popping up bit by bit.
-    this.covered = true;
-    this.canvas.classList.remove("ready");
+    this.cover(false);
     this.world = world;
     this.track = new Track(world);
     [this.fallTime, this.downTime, this.rearmTime, this.treeLength] = world.hazardNumbers ?? [1.4, 12, 25, 10];
     [this.herdSpeed, , this.herdRun, this.herdLeave, this.herdRearm] = world.stampedeNumbers ?? [10, 18, 25, 2, 30];
-    this.chunks = new Chunks(this.track, world, this.materials, this.statics);
+    this.chunks = new Chunks(this.track, world, this.materials, this.statics, this.chunkWorker);
     this.chunks.showTufts = this.look.tufts;
     this.chunks.castShadows = this.look.shadows >= SHADOWS_ALL;
     this.ramps = [];
@@ -249,13 +257,24 @@ export class Renderer {
     this.overlay.particles = [];
     this.shake = 0;
     this.lastCamU = null;
+    this.gatheredAt = null;
     this.camY = null;
   }
 
-  /// Fades the new world in once everything is there as far as `built` m
-  /// ahead: the whole view behind the menu, the closer part on a ride.
+  /// Hides the picture at once while what is near is built (`jump`: we
+  /// jumped to a spot with nothing built, M25 D1; else a new world).
+  cover(jump) {
+    this.covered = true;
+    this.jumped = jump;
+    this.canvas.classList.remove("ready");
+  }
+
+  /// Fades the picture in once everything is there as far as `built` m
+  /// ahead: for a new world the whole view behind the menu, the closer part
+  /// on a ride; after a jump what would otherwise be built at once.
   uncover(built, playing) {
-    if (!this.covered || built < (playing ? SHOW_FROM : this.look.drawAhead)) return;
+    const needed = this.jumped ? BUILD_NOW : playing ? SHOW_FROM : this.look.drawAhead;
+    if (!this.covered || built < needed) return;
     this.covered = false;
     this.canvas.classList.add("ready");
   }
@@ -437,6 +456,7 @@ export class Renderer {
     this.myId = me.id;
     this.playerId = view.watching ? null : me.id;
     this.bounty = view.bounty;
+    this.frameNo++;
     this.animate(view.riders, frameDt);
     const now = performance.now() / 1000;
     this.fovKick = Math.max(0, (this.fovKick ?? 0) - frameDt);
@@ -470,7 +490,7 @@ export class Renderer {
     const origin = { x: P.x, z: P.z };
     const camTarget = P.y + CAMERA_HEIGHT + me.height * CAMERA_JUMP_FOLLOW;
     const meU = camU + CAMERA_BACK;
-    const T = track.place(meU + LOOK_AHEAD, me.x * 0.9, 0, {});
+    const T = track.place(meU + LOOK_AHEAD, me.x * 0.9, 0, this.lookAt);
     const lookTarget = T.y + LOOK_HEIGHT + me.height * 0.5;
     const k = 1 - Math.exp(-CAMERA_SMOOTH * frameDt);
     if (this.camY === null) {
@@ -487,6 +507,10 @@ export class Renderer {
     this.origin = origin;
     this.camU = camU;
 
+    // A jump to where nothing is built (a respawn far away, someone else
+    // to watch): covered for a moment while the near chunks are built over a
+    // few frames, not all in one.
+    if (!this.covered && this.chunks.missing(camU)) this.cover(true);
     const built = this.chunks.update(camU, DRAW_BEHIND, this.look.drawAhead, origin, this.covered);
     this.uncover(built, view.playing);
     this.sky.update(0, this.camY, 0, 0, track.lowest, track.paletteAt(meU), this.scene.fog, track.treesAt(meU));
@@ -520,8 +544,11 @@ export class Renderer {
     this.drawOverlay(view, frameDt, now);
   }
 
-  /// The ramps and hazard sites on the road around the camera.
+  /// The ramps and hazard sites on the road around the camera (looked up
+  /// again once it has moved GATHER_EVERY m: the ranges are wider than that).
   gatherNear(camU) {
+    if (this.gatheredAt !== null && Math.abs(camU - this.gatheredAt) < GATHER_EVERY) return;
+    this.gatheredAt = camU;
     const road = this.track.road;
     this.ramps = road.between("obstacles", camU - 40, camU + 120).filter((o) => o.kind === 3);
     this.sites = road.between("sites", camU - 100, camU + TREE_DRAW + 100);
@@ -540,14 +567,19 @@ export class Renderer {
   }
 
   /// Screen position of a point on the road, with pixels per metre there,
-  /// or null when it is behind the camera.
-  project = (s, x, up) => {
-    const p = this.at(s, x, up, {});
+  /// into `out` ({ sx, sy, scale, depth }; a new object if none), or null
+  /// when it is behind the camera.
+  project = (s, x, up, out = {}) => {
+    const p = this.at(s, x, up, this.projected);
     const v = this.v.set(p.x, p.y, p.z).applyMatrix4(this.camera.matrixWorldInverse);
     const depth = -v.z;
     if (depth < 0.5) return null;
     v.applyMatrix4(this.camera.projectionMatrix);
-    return { sx: ((v.x + 1) / 2) * this.w, sy: ((1 - v.y) / 2) * this.h, scale: this.h / (2 * this.tanHalf * depth), depth };
+    out.sx = ((v.x + 1) / 2) * this.w;
+    out.sy = ((1 - v.y) / 2) * this.h;
+    out.scale = this.h / (2 * this.tanHalf * depth);
+    out.depth = depth;
+    return out;
   };
 
   /// Places `obj` at road position s, x sideways, `up` above the road,
@@ -639,9 +671,7 @@ export class Renderer {
 
   drawRiders(view, now) {
     const { world } = this;
-    const seen = new Set();
     for (const r of view.riders) {
-      seen.add(r.id);
       const look = lookFor(r.id, r.id === this.playerId, view.isBot(r.id));
       let entry = this.meshes.get(r.id);
       if (!entry || entry.key !== look.key) {
@@ -651,6 +681,7 @@ export class Renderer {
         this.meshes.set(r.id, entry);
         this.scene.add(entry.horse, entry.person);
       }
+      entry.frame = this.frameNo;
       const a = this.anim.get(r.id);
       entry.horse.castShadow = entry.person.castShadow = this.look.shadows >= SHADOWS_RIDERS;
       setDetail(entry.horse, (r.mounted ? r.s : r.horseS) - this.camU);
@@ -691,7 +722,7 @@ export class Renderer {
       }
     }
     for (const [id, entry] of this.meshes) {
-      if (seen.has(id)) continue;
+      if (entry.frame === this.frameNo) continue;
       this.removeMeshes(entry);
       this.meshes.delete(id);
     }
@@ -896,7 +927,6 @@ export class Renderer {
         if (h % 5 === 0) continue;
         const u = (shift) => ((h >>> shift) % 100) / 100;
         const mesh = createCow(h >>> 3);
-        mesh.castShadow = this.look.shadows >= SHADOWS_ALL;
         this.scene.add(mesh);
         cows.push({ mesh, r, c, dx: (u(5) - 0.5) * 0.8, ds: (u(12) - 0.5) * 1.4, phase: (h % 628) / 100,
           rate: 0.9 + u(9) * 0.2 });
@@ -927,7 +957,10 @@ export class Renderer {
     const smooth = (u) => { const v = Math.max(0, Math.min(1, u)); return v * v * (3 - 2 * v); };
     // 0 beside the road, 1 across its part of it.
     const onRoad = smooth(elapsed / HERD_ENTER) * (1 - smooth((elapsed - this.herdRun) / this.herdLeave));
-    for (const cow of herd.cows) {
+    const shadows = this.look.shadows >= SHADOWS_ALL;
+    const pose = (this.cowPose ??= { gait: 3 }); // one object for every head (less garbage)
+    for (let k = 0; k < herd.cows.length; k++) {
+      const cow = herd.cows[k];
       const s = front + 1 + cow.r * HERD_ROW_GAP + cow.ds;
       const onX = herd.lo + ((cow.c + 0.5) * (herd.hi - herd.lo)) / herd.cols + cow.dx;
       const offX = side * (edge + HERD_FROM + cow.c * 1.6) + cow.dx;
@@ -936,10 +969,17 @@ export class Renderer {
       // Turned toward the road while rushing onto it (or off it).
       const turn = (onRoad > 0 && onRoad < 1 ? 0.6 : 0) * -side * (elapsed < this.herdRun ? 1 : -1);
       this.placeObject(cow.mesh, s, x, 0, Math.PI + turn);
-      poseCow(cow.mesh, {
-        phase: cow.phase + elapsed * Math.PI * 2 * 1.9 * cow.rate, gait: 3, speed: this.herdSpeed, time: now,
-        wind: wind.strength.value,
-      });
+      // Far away, every other frame will do (M25 C); posed at once when new.
+      if (!cow.posed || posedOnFrame(k, s - this.camU, this.frameNo)) {
+        cow.posed = true;
+        pose.phase = cow.phase + elapsed * Math.PI * 2 * 1.9 * cow.rate;
+        pose.speed = this.herdSpeed;
+        pose.time = now;
+        pose.wind = wind.strength.value;
+        poseCow(cow.mesh, pose);
+      }
+      // Real shadows only where the shadow map reaches (the blob stays).
+      cow.mesh.castShadow = shadows && this.inShadowMap(s);
       this.blob(s, x, 0.6, 1.0);
     }
     // Dust kicked up behind a running herd.
@@ -967,9 +1007,18 @@ export class Renderer {
 
   /// Everything flat on top of the 3D picture.
   drawOverlay(view, frameDt, now) {
-    const { overlay } = this;
+    const { overlay, items } = this;
     overlay.clear();
-    const items = overlay.liveParticles(frameDt, this.project);
+    overlay.age(frameDt);
+    // Particles and marks over riders, drawn far to near. Their objects are
+    // reused frame after frame (less garbage).
+    items.length = 0;
+    for (const p of overlay.particles) {
+      const item = this.project(p.s, p.x, 0, this.nextItem());
+      if (!item) continue;
+      item.particle = p;
+      items.push(item);
+    }
     // The air wake of the rider ahead (drawn under everything else).
     const leader = this.wakeLeader(view);
     if (leader) overlay.wakeStreamers(this.project, leader, view.wake ?? 0, now);
@@ -979,29 +1028,23 @@ export class Renderer {
       const stunned = !r.mounted && !r.running && !this.anim.get(r.id)?.spin;
       const named = r.id !== this.myId && view.nameOf;
       if (!fx && !bounty && !stunned && !named) continue;
-      const at = this.project(r.s, r.x, r.mounted ? r.height : 0);
-      if (!at) continue;
-      const { sx, sy, scale } = at;
-      const tag = named ? Math.min(1, (NAME_GONE - at.depth) / (NAME_GONE - NAME_FULL)) : 0;
+      const item = this.project(r.s, r.x, r.mounted ? r.height : 0, this.nextItem());
+      if (!item) continue;
+      const tag = named ? Math.min(1, (NAME_GONE - item.depth) / (NAME_GONE - NAME_FULL)) : 0;
       if (!fx && !bounty && !stunned && tag <= 0) continue;
-      items.push({
-        depth: at.depth,
-        draw: () => {
-          if (tag > 0) {
-            const up = r.mounted ? 0 : r.running ? -0.9 : -2.2; // lower over riders on foot
-            overlay.nameTag(sx, sy + up * scale, scale, view.nameOf(r.id), lookFor(r.id, false, view.isBot(r.id)).shirt, tag);
-          }
-          if (fx & FX_WIND) overlay.windTrail(sx, sy, scale, now);
-          if (fx & FX_SLINGSHOT) overlay.slingshotGust(sx, sy, scale, now);
-          if (fx & FX_THUNDER) overlay.sparks(sx, sy, scale, now);
-          if (fx & FX_SHIELD) overlay.shield(sx, sy, scale, now);
-          if (bounty) overlay.bountyMark(sx, sy, scale, this.bounty.value);
-          if (stunned) overlay.stars(sx, sy, scale, this.anim.get(r.id).phase);
-        },
-      });
+      item.particle = null;
+      item.rider = r;
+      item.fx = fx;
+      item.bounty = bounty;
+      item.stunned = stunned;
+      item.tag = tag;
+      items.push(item);
     }
-    items.sort((p, q) => q.depth - p.depth);
-    for (const item of items) item.draw();
+    items.sort(fartherFirst);
+    for (const item of items) {
+      if (item.particle) overlay.particle(item.particle, item);
+      else this.riderMarks(item, view, now);
+    }
 
     const here = this.track.regionMix(this.camU + CAMERA_BACK);
     const weight = (kind) => (here.a === kind ? 1 - here.u : 0) + (here.b === kind ? here.u : 0);
@@ -1015,18 +1058,40 @@ export class Renderer {
     }
   }
 
+  /// An object for the overlay's next item this frame (from the pool).
+  nextItem() {
+    const pool = this.itemPool;
+    const n = this.items.length;
+    if (n === pool.length) pool.push({});
+    return pool[n];
+  }
+
+  /// A rider's name tag and marks on the overlay (an item of drawOverlay).
+  riderMarks({ rider: r, sx, sy, scale, fx, bounty, stunned, tag }, view, now) {
+    const { overlay } = this;
+    if (tag > 0) {
+      const up = r.mounted ? 0 : r.running ? -0.9 : -2.2; // lower over riders on foot
+      overlay.nameTag(sx, sy + up * scale, scale, view.nameOf(r.id), lookFor(r.id, false, view.isBot(r.id)).shirt, tag);
+    }
+    if (fx & FX_WIND) overlay.windTrail(sx, sy, scale, now);
+    if (fx & FX_SLINGSHOT) overlay.slingshotGust(sx, sy, scale, now);
+    if (fx & FX_THUNDER) overlay.sparks(sx, sy, scale, now);
+    if (fx & FX_SHIELD) overlay.shield(sx, sy, scale, now);
+    if (bounty) overlay.bountyMark(sx, sy, scale, this.bounty.value);
+    if (stunned) overlay.stars(sx, sy, scale, this.anim.get(r.id).phase);
+  }
+
   /// Per-rider gait phase, lean, heading and loose-horse phase, driven by
   /// movement.
   animate(riders, frameDt) {
-    const seen = new Set();
     for (const r of riders) {
-      seen.add(r.id);
       let a = this.anim.get(r.id);
       if (!a) {
         a = { phase: Math.random() * 6, horsePhase: 0, lean: 0, yaw: 0, s: r.s, x: r.x, horseS: r.horseS,
           mounted: r.mounted, downFor: r.mounted ? 0 : HORSE_REAR_TIME, spin: 0 };
         this.anim.set(r.id, a);
       }
+      a.frame = this.frameNo;
       if (frameDt > 0) {
         const ds = r.s - a.s;
         const dHorse = r.horseS - a.horseS;
@@ -1052,8 +1117,13 @@ export class Renderer {
       a.x = r.x;
       a.horseS = r.horseS;
     }
-    for (const id of this.anim.keys()) if (!seen.has(id)) this.anim.delete(id);
+    for (const [id, a] of this.anim) if (a.frame !== this.frameNo) this.anim.delete(id);
   }
+}
+
+/// Overlay items, far to near.
+function fartherFirst(p, q) {
+  return q.depth - p.depth;
 }
 
 function gaitForSpeed(speed) {

@@ -2,7 +2,7 @@ import "./setup.mjs";
 import { test } from "node:test";
 import assert from "node:assert/strict";
 
-const { Parts, createHorse, createPerson, detailAt, lookFor, paint, setDetail } = await import(new URL("../../client/js/models.js", import.meta.url));
+const { Parts, createHorse, createPerson, detailAt, lookFor, paint, posedOnFrame, setDetail } = await import(new URL("../../client/js/models.js", import.meta.url));
 
 test("horses share one shape and differ in colours only", () => {
   const a = createHorse(lookFor(1)).geometry;
@@ -54,4 +54,19 @@ test("detail doesn't flicker at the border", () => {
   assert.equal(detailAt(40, 2), 1);
   assert.equal(detailAt(-10, 0), 2); // behind the camera
   assert.equal(detailAt(-2, 2), 0);
+});
+
+test("cattle near the camera are posed every frame, far ones every other, half the herd at a time", () => {
+  for (let frame = 0; frame < 4; frame++) {
+    for (let k = 0; k < 6; k++) {
+      assert.equal(posedOnFrame(k, 40, frame), true);
+      assert.equal(posedOnFrame(k, -30, frame), true);
+    }
+  }
+  const posed = (frame) => [0, 1, 2, 3, 4, 5].filter((k) => posedOnFrame(k, 120, frame));
+  assert.deepEqual(posed(0), [0, 2, 4]);
+  assert.deepEqual(posed(1), [1, 3, 5]);
+  assert.deepEqual(posed(2), [0, 2, 4]);
+  // Every far head still moves on every second frame.
+  for (let k = 0; k < 6; k++) assert.equal(posedOnFrame(k, 41, 7) !== posedOnFrame(k, 41, 8), true);
 });

@@ -9,7 +9,7 @@
 // app.js (URL options there too); each part's job is in its own header.
 
 import init from "../pkg/gallop_shared.js";
-import { app, $, coarsePointer } from "./app.js";
+import { app, $, coarsePointer, options } from "./app.js";
 import { Renderer } from "./render.js";
 import { Sound } from "./audio.js";
 import { Input } from "./input.js";
@@ -42,7 +42,7 @@ app.game = first.game;
 app.world = worldOf(app.game);
 app.worldKey = first.key;
 try {
-  app.renderer = new Renderer($("view"), app.world);
+  app.renderer = new Renderer($("view"), app.world, { antialias: options.antialias, worker: options.worker });
 } catch (err) {
   $("start-msg").textContent = "Sorry, this browser cannot show the game (it needs WebGL 2).";
   throw err;

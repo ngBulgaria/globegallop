@@ -6,8 +6,9 @@
 //!   local rider plus the last input it applied; the client takes that state
 //!   and replays the inputs the server has not seen yet.
 //! - **Interpolation:** other riders are drawn a little in the past
-//!   ([`INTERPOLATION_DELAY_TICKS`]), blended between the two snapshots
-//!   around that time, so they move smoothly despite network jitter.
+//!   ([`INTERPOLATION_DELAY_TICKS`], more on a shaky line: [`delay_for`]),
+//!   blended between the two snapshots around that time, so they move
+//!   smoothly despite network jitter.
 //! - **Watching:** a spectator has no rider: `me` is whoever the server
 //!   says we follow, interpolated like everyone else and drawn first.
 //! - **Racing (M19):** the same, on a lap track: nobody moves before GO, in
@@ -25,8 +26,22 @@ use crate::sim::{Event, in_kick_reach, kick_aim};
 use crate::tuning::HORSE_STOP_DECELERATION;
 use crate::world::{World, signed_delta};
 
-/// How far in the past other riders are drawn, in server ticks (100 ms at 20 Hz).
+/// How far in the past other riders are drawn on a steady line, in server
+/// ticks (100 ms at 20 Hz)...
 pub const INTERPOLATION_DELAY_TICKS: f64 = 2.0;
+/// ...and at most, on a shaky one (250 ms at 20 Hz): the further back, the
+/// longer a rider who brakes hard is drawn a little wrong (see `moved_on`).
+const MAX_DELAY_TICKS: f64 = 5.0;
+/// Each ms that snapshots arrive away from when expected (on average) draws
+/// others this many ms further back.
+const JITTER_DELAY: f64 = 2.0;
+/// How much of each snapshot's lateness goes into the average.
+const JITTER_RATE: f64 = 0.05;
+/// How far behind our clock others are drawn (the server clock's offset
+/// plus the delay) changes by at most this much of the time that passes: the
+/// drawn time runs at most 10 % faster or slower, so others never jump or go
+/// backwards.
+const LAG_RATE: f64 = 0.1;
 /// Unacknowledged inputs kept for replay (10 s at 20 Hz).
 const MAX_PENDING: usize = 200;
 /// Snapshots kept for interpolation.
@@ -60,6 +75,13 @@ pub struct NetClient {
     snapshots: VecDeque<Snapshot>,
     /// Client time (ms) minus server time (ms) as seen in arriving snapshots.
     clock_offset_ms: Option<f64>,
+    /// How far (ms) snapshots arrive from when expected, on average.
+    jitter_ms: f64,
+    /// Client time minus the server time others are drawn at (ms): `lag_from`
+    /// at client time `lag_at`, on its way to `lag_to` (see [`LAG_RATE`]).
+    lag_from: f64,
+    lag_to: f64,
+    lag_at: f64,
     pub players: u16,
     /// Display names of riders seen so far (the server sends each once).
     pub names: BTreeMap<u32, String>,
@@ -99,6 +121,10 @@ impl NetClient {
             pending: VecDeque::new(),
             snapshots: VecDeque::new(),
             clock_offset_ms: None,
+            jitter_ms: 0.0,
+            lag_from: 0.0,
+            lag_to: 0.0,
+            lag_at: 0.0,
             players: 0,
             names: BTreeMap::new(),
             bots: BTreeSet::new(),
@@ -263,8 +289,22 @@ impl NetClient {
 
     /// The (fractional) server tick other riders are drawn at, at `now_ms`.
     fn render_tick(&self, now_ms: f64) -> Option<f64> {
-        let offset = self.clock_offset_ms?;
-        Some((now_ms - offset) / self.tick_ms() - INTERPOLATION_DELAY_TICKS)
+        self.clock_offset_ms?;
+        Some((now_ms - self.lag_ms(now_ms)) / self.tick_ms())
+    }
+
+    /// Client time minus the server time others are drawn at, at `now_ms`.
+    fn lag_ms(&self, now_ms: f64) -> f64 {
+        let most = LAG_RATE * (now_ms - self.lag_at).max(0.0);
+        self.lag_from + (self.lag_to - self.lag_from).clamp(-most, most)
+    }
+
+    /// How many ticks behind the server's clock (as we reckon it) other
+    /// riders are drawn at `now_ms`.
+    pub fn delay_ticks(&self, now_ms: f64) -> f64 {
+        self.clock_offset_ms.map_or(0.0, |offset| {
+            (self.lag_ms(now_ms) - offset) / self.tick_ms()
+        })
     }
 
     /// Applies a snapshot received at client time `now_ms`; returns its events.
@@ -302,12 +342,22 @@ impl NetClient {
             }
         }
 
-        // Track the server clock, smoothed against jitter.
+        // Track the server clock, smoothed against jitter, and how big the
+        // jitter is: others are drawn further back the bigger it is.
         let sample = now_ms - snap.tick as f64 * self.tick_ms();
-        self.clock_offset_ms = Some(match self.clock_offset_ms {
-            Some(offset) if (sample - offset).abs() < 250.0 => offset + (sample - offset) * 0.05,
-            _ => sample,
-        });
+        let (offset, smooth) = match self.clock_offset_ms {
+            Some(offset) if (sample - offset).abs() < 250.0 => {
+                let off = (sample - offset).abs();
+                self.jitter_ms += (off - self.jitter_ms) * JITTER_RATE;
+                (offset + (sample - offset) * 0.05, true)
+            }
+            _ => (sample, false), // the first, or the clock jumped: start over
+        };
+        self.clock_offset_ms = Some(offset);
+        let lag = offset + delay_for(self.jitter_ms, self.tick_ms()) * self.tick_ms();
+        self.lag_from = if smooth { self.lag_ms(now_ms) } else { lag };
+        self.lag_to = lag;
+        self.lag_at = now_ms;
 
         // Reconcile: server state, then replay inputs it has not applied yet.
         self.around = snap.around;
@@ -408,8 +458,8 @@ impl NetClient {
         self.others_at_tick(now_ms).0
     }
 
-    /// Other riders interpolated a little in the past
-    /// ([`INTERPOLATION_DELAY_TICKS`]), and the server tick they are at.
+    /// Other riders interpolated a little in the past (`delay_ticks`), and
+    /// the server tick they are at.
     fn others_at_tick(&self, now_ms: f64) -> (Vec<RiderView>, f64) {
         let (Some(render_tick), Some(newest), Some(oldest)) = (
             self.render_tick(now_ms),
@@ -432,6 +482,14 @@ impl NetClient {
         }
         (newest.riders.clone(), newest.tick as f64)
     }
+}
+
+/// How many ticks back others are drawn when snapshots arrive `jitter_ms`
+/// from when expected, on average: [`INTERPOLATION_DELAY_TICKS`] on a steady
+/// line, more on a shaky one, up to [`MAX_DELAY_TICKS`].
+pub fn delay_for(jitter_ms: f64, tick_ms: f64) -> f64 {
+    (INTERPOLATION_DELAY_TICKS + JITTER_DELAY * jitter_ms / tick_ms)
+        .clamp(INTERPOLATION_DELAY_TICKS, MAX_DELAY_TICKS)
 }
 
 /// A rider view `t` seconds on: a mounted rider at their speed; a loose
@@ -1067,6 +1125,184 @@ mod tests {
         assert!(behind < -3.0, "{behind}");
         // So a kick goes at B, and names B for the server.
         assert_eq!(client.predict_kick(0.0, now), (1.0, Some(b)));
+    }
+
+    /// A line to the server: snapshot k is sent at k × 50 ms and arrives
+    /// `late(k)` ms later (in order, as over TCP). Feeds `client` a rider
+    /// galloping and weaving beside us for `ticks` ticks from `sim`, drawing
+    /// a frame every 1/60 s; calls `frame(client, now)` on each. `clock`:
+    /// the client's time (ms), carried from one call to the next.
+    fn ride_line(
+        client: &mut NetClient,
+        sim: &mut Sim,
+        clock: &mut f64,
+        me: u32,
+        ticks: u32,
+        late: impl Fn(u32) -> f64,
+        mut frame: impl FnMut(&NetClient, f64),
+    ) {
+        let start = sim.tick as u32;
+        let tick_ms = client.tick_ms();
+        let mut arrived = 0.0_f64;
+        let mut queue = VecDeque::new();
+        for k in start..start + ticks {
+            arrived = arrived.max(k as f64 * tick_ms + late(k));
+            sim.riders[1].x = 2.0 * (k as f32 * 0.2).sin();
+            queue.push_back((arrived, snapshot_of(sim, me, 0)));
+            sim.step(&[Input::default(), Input::default()]);
+        }
+        let first = clock.max(start as f64 * tick_ms);
+        let mut now = first;
+        while let Some(&(at, _)) = queue.back() {
+            while queue.front().is_some_and(|(at, _)| *at <= now) {
+                let (at, snap) = queue.pop_front().unwrap();
+                client.on_snapshot(snap, at.max(first)); // time doesn't go back
+            }
+            frame(client, now);
+            now += 1000.0 / 60.0;
+            if queue.is_empty() && now > at {
+                break;
+            }
+        }
+        *clock = now;
+    }
+
+    fn line_rider() -> (Sim, u32, NetClient, f64) {
+        let mut sim = Sim::new(world(), 1, 20);
+        let me = sim.add_rider_at(0.0, 0.0);
+        sim.add_rider_at(20.0, 0.0);
+        sim.riders[1].speed = GALLOP_SPEED;
+        let client = NetClient::new(&welcome(me));
+        (sim, me, client, 0.0)
+    }
+
+    /// Lateness on a shaky line: 0-`most` ms, the same every run.
+    fn shaky(most: f32) -> impl Fn(u32) -> f64 {
+        move |k| crate::rng::Rng::new(k as u64 * 7 + 1).range(0.0, most) as f64
+    }
+
+    #[test]
+    fn delay_grows_with_jitter_within_its_limits() {
+        assert_eq!(delay_for(0.0, 50.0), INTERPOLATION_DELAY_TICKS);
+        assert_eq!(delay_for(25.0, 50.0), 3.0);
+        assert_eq!(delay_for(500.0, 50.0), MAX_DELAY_TICKS);
+    }
+
+    #[test]
+    fn a_steady_line_keeps_two_ticks() {
+        let (mut sim, me, mut client, mut clock) = line_rider();
+        ride_line(
+            &mut client,
+            &mut sim,
+            &mut clock,
+            me,
+            200,
+            |_| 30.0,
+            |_, _| {},
+        );
+        assert!((client.delay_ticks(clock) - INTERPOLATION_DELAY_TICKS).abs() < 1e-9);
+    }
+
+    #[test]
+    fn a_shaky_line_draws_others_further_back_and_a_steady_one_brings_them_closer() {
+        let (mut sim, me, mut client, mut clock) = line_rider();
+        let mut shown = Vec::new();
+        ride_line(
+            &mut client,
+            &mut sim,
+            &mut clock,
+            me,
+            400,
+            shaky(120.0),
+            |c, now| shown.push(c.delay_ticks(now)),
+        );
+        let shaken = *shown.last().unwrap();
+        assert!(shaken > 3.0 && shaken < MAX_DELAY_TICKS, "{shaken}");
+        // Very shaky: never more than the cap.
+        ride_line(
+            &mut client,
+            &mut sim,
+            &mut clock,
+            me,
+            400,
+            shaky(240.0),
+            |c, now| shown.push(c.delay_ticks(now)),
+        );
+        assert!(shown.iter().all(|&d| d <= MAX_DELAY_TICKS), "{shown:?}");
+        ride_line(
+            &mut client,
+            &mut sim,
+            &mut clock,
+            me,
+            600,
+            |_| 30.0,
+            |c, now| shown.push(c.delay_ticks(now)),
+        );
+        let calm = *shown.last().unwrap();
+        assert!(calm < 2.1, "{calm}");
+    }
+
+    #[test]
+    fn the_drawn_time_never_jumps_nor_goes_backwards() {
+        // Whatever the line does, the drawn time runs at 0.9-1.1 × ours.
+        let (mut sim, me, mut client, mut clock) = line_rider();
+        let mut drawn = Vec::new();
+        for late in [
+            shaky(0.0),
+            shaky(150.0),
+            shaky(10.0),
+            shaky(200.0),
+            shaky(0.0),
+        ] {
+            ride_line(
+                &mut client,
+                &mut sim,
+                &mut clock,
+                me,
+                300,
+                late,
+                |c, now| drawn.extend(c.render_tick(now).map(|t| (now, t * c.tick_ms()))),
+            );
+        }
+        for pair in drawn.windows(2) {
+            let [(a, ta), (b, tb)] = [pair[0], pair[1]];
+            let rate = (tb - ta) / (b - a);
+            assert!(
+                (0.9 - 1e-9..=1.1 + 1e-9).contains(&rate),
+                "{rate} at {a} ms"
+            );
+        }
+    }
+
+    #[test]
+    fn a_late_snapshot_no_longer_leaves_others_without_one() {
+        // Every snapshot 0-150 ms late. Drawn 2 ticks back, the drawn time
+        // would often pass the newest snapshot (others pushed on from it and
+        // snapped back when the late one comes); drawn further back, after
+        // the first seconds, it never does.
+        let (mut sim, me, mut client, mut clock) = line_rider();
+        let (mut ran_out, mut ran_out_at_two) = (0, 0);
+        ride_line(
+            &mut client,
+            &mut sim,
+            &mut clock,
+            me,
+            600,
+            shaky(150.0),
+            |c, now| {
+                let (Some(newest), Some(render)) = (c.snapshots.back(), c.render_tick(now)) else {
+                    return;
+                };
+                let newest = newest.tick as f64;
+                let at_two = render + c.delay_ticks(now) - INTERPOLATION_DELAY_TICKS;
+                if now > 5000.0 {
+                    ran_out += usize::from(render > newest);
+                    ran_out_at_two += usize::from(at_two > newest);
+                }
+            },
+        );
+        assert_eq!(ran_out, 0);
+        assert!(ran_out_at_two > 20, "{ran_out_at_two}");
     }
 
     #[test]

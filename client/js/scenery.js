@@ -3,8 +3,8 @@
 // chunk is first needed. Everything here is decoration: none of it touches
 // the game rules.
 
-import * as THREE from "../vendor/three/three.module.js";
 import { hash } from "./track.js";
+import { geoData, toGeometry } from "./geodata.js";
 
 // ---- Unit shapes (triangle lists: x, y, z per vertex) -------------------------
 
@@ -240,15 +240,17 @@ export class MeshBuilder {
     return this.size === 0;
   }
 
+  /// What was built, as plain arrays (geodata.js).
+  arrays() {
+    const n = this.size;
+    return geoData({
+      position: [this.pos.slice(0, n), 3], normal: [this.nor.slice(0, n), 3], color: [this.col.slice(0, n), 3],
+      sway: [this.sway.slice(0, n / 3), 1],
+    });
+  }
+
   geometry() {
-    const g = new THREE.BufferGeometry();
-    const attribute = (numbers) => new THREE.BufferAttribute(numbers.slice(0, this.size), 3);
-    g.setAttribute("position", attribute(this.pos));
-    g.setAttribute("normal", attribute(this.nor));
-    g.setAttribute("color", attribute(this.col));
-    g.setAttribute("sway", new THREE.BufferAttribute(this.sway.slice(0, this.size / 3), 1));
-    g.computeBoundingSphere();
-    return g;
+    return toGeometry(this.arrays());
   }
 }
 
@@ -281,12 +283,13 @@ export class ShadowBuilder {
     return this.pos.length === 0;
   }
 
+  /// What was built, as plain arrays (geodata.js).
+  arrays() {
+    return geoData({ position: [this.pos, 3], uv: [this.uv, 2] });
+  }
+
   geometry() {
-    const g = new THREE.BufferGeometry();
-    g.setAttribute("position", new THREE.Float32BufferAttribute(this.pos, 3));
-    g.setAttribute("uv", new THREE.Float32BufferAttribute(this.uv, 2));
-    g.computeBoundingSphere();
-    return g;
+    return toGeometry(this.arrays());
   }
 }
 

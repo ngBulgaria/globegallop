@@ -3,7 +3,9 @@
 // mud, cliff lips, bridge planks, rivers), roadside objects (and the broken
 // bridges' railings and beams) and their soft shadows, the river under a
 // broken bridge, and grass tufts beside the road (nature.js). A chunk is
-// built once, a little every frame while it is still far away (a whole one
+// built once, in the chunk worker (chunkworker.js, M25 D2: `ChunkBuilder`
+// makes plain arrays, the page only wraps them), or where there is none in
+// the page a little every frame while it is still far away (a whole one
 // would hold up a frame), and kept (up to MAX_CHUNKS);
 // each frame only its transform changes. Chunk geometry is stored relative
 // to the chunk's first point, so float precision never suffers far from the
@@ -15,6 +17,7 @@ import * as THREE from "../vendor/three/three.module.js";
 import { FLAT, TERRAIN_EDGE, WATER_DOWN, hash, mix, toLinear, wrap } from "./track.js";
 import { SHADOW_DIR } from "./sky.js";
 import { BOX, FLEX, MeshBuilder, OBJECTS, REGION_SCENERY, ShadowBuilder } from "./scenery.js";
+import { buffersOf, geoData, toGeometry } from "./geodata.js";
 import {
   MAX_TUFTS, REGION_TUFTS, TUFT_FAR, TUFT_GONE, TUFT_NEAR, WATER_PERIOD, tuftCount, tuftGeometry, tuftMesh,
 } from "./nature.js";
@@ -25,11 +28,12 @@ export const CHUNK_SEGS = 20;
 /// coming (so it reads on the way up to it), radians.
 const BOARD = { w: 9, h: 4.5, lift: 3, turn: 0.45 };
 const MAX_CHUNKS = 48;
-const BUILD_NOW = 160; // m: chunks closer than this are built at once
+export const BUILD_NOW = 160; // m: chunks closer than this are built at once (unless the picture is covered)
 const BUILD_SOON = 500; // m: chunks closer than this get more time a frame
 const BUILD_MS = 3; // time a frame for building far chunks, ms...
 const BUILD_SOON_MS = 10; // ...for closer ones, and until the first view is complete...
 const BUILD_COVERED_MS = 30; // ...and while nobody sees the picture yet
+const MAX_ASKED = 2; // chunks the chunk worker is asked for at a time
 const LANE_HALF = 0.12; // m, half a lane dash's width
 const DECAL_LIFT = 0.03; // m above the road
 const TEX_PERIOD = 600; // m: texture coordinates repeat exactly every 600 m
@@ -78,26 +82,28 @@ const OUTCROP_STEEP = 0.45;
 const SHADED = ["terrain", "road", "decal", "water", "scenery"];
 const CASTERS = ["scenery", "billboard"];
 
-export class Chunks {
-  /// materials: { terrain, road, decal, water, scenery, shadow, billboard, tufts }
-  constructor(track, world, materials, parent) {
+/// What is in each chunk, as plain arrays (geodata.js): built in the page
+/// or in the chunk worker (chunkworker.js, M25 D2), from a `Track` laid out
+/// the same in both. No three.js objects here.
+export class ChunkBuilder {
+  /// world: { segLen, halfWidth, lap (or null) }
+  constructor(track, world) {
     this.track = track;
     this.world = world;
-    this.materials = materials;
-    this.parent = parent;
     this.span = CHUNK_SEGS * track.segLen;
     this.perStretch = Math.round(track.segs / CHUNK_SEGS); // chunks per stretch of road data
-    this.chunks = new Map(); // index -> chunk (insertion order = least recently used first)
     this.idx = new Map(); // stretch index -> what's on it, by chunk / segment
-    this.epoch = track.epoch;
-    this.job = null; // the chunk being built: { c, steps }
-    this.filled = false; // everything in view was built once
     // On a race track every lap looks the same (but for the valley walls'
     // bumps): what is picked at random goes by the place on the lap.
     this.lapSegs = world.lap ? Math.round(world.lap.length / track.segLen) : 0;
-    this.tuftShape = tuftGeometry();
-    this.showTufts = true; // the graphics level draws them (graphics.js)
-    this.castShadows = false; // scenery and boards cast real sun shadows (High)
+  }
+
+  /// Forgets what is on stretches far from stretch `here` (indexed again if
+  /// needed).
+  forget(here) {
+    for (const k of this.idx.keys()) {
+      if (Math.abs(k - here) > 3) this.idx.delete(k);
+    }
   }
 
   /// The segment where the lap holding segment i starts (0: no laps).
@@ -220,112 +226,14 @@ export class Chunks {
     return out;
   }
 
-  /// Shows the chunks between `back` m behind and `ahead` m in front of
-  /// road position `camU`, placed relative to `origin` (x, z). `covered`:
-  /// the picture isn't shown yet, so building may take longer. Returns how far
-  /// ahead everything is there (m; Infinity: all of it).
-  update(camU, back, ahead, origin, covered = false) {
-    const { track, span } = this;
-    if (track.epoch !== this.epoch) {
-      // The road was laid out afresh (a jump far away): rebuild.
-      this.dispose();
-      this.epoch = track.epoch;
-    }
-    for (const chunk of this.chunks.values()) chunk.group.visible = false;
-    let pending = null;
-    let pendingDist = Infinity;
-    for (let c = Math.floor((camU - back) / span); c <= Math.floor((camU + ahead) / span); c++) {
-      const dist = Math.max(0, c * span - camU);
-      let chunk = this.chunks.get(c);
-      if (!chunk) {
-        // Build what is close right away; farther chunks bit by bit.
-        if (dist > BUILD_NOW) {
-          if (dist < pendingDist) {
-            pending = c;
-            pendingDist = dist;
-          }
-          continue;
-        }
-        chunk = this.build(c);
-      } else {
-        this.chunks.delete(c);
-        this.chunks.set(c, chunk);
-      }
-      this.show(chunk, origin);
-      // Tufts only near the camera (they grow in before TUFT_GONE m).
-      if (chunk.tufts) chunk.tufts.visible = this.showTufts && c * span < camU + TUFT_GONE;
-      for (const mesh of chunk.casters ?? []) mesh.castShadow = this.castShadows;
-    }
-    if (pending === null) this.filled = true;
-    else if (covered) this.work(pending, BUILD_COVERED_MS);
-    else this.work(pending, !this.filled || pendingDist < BUILD_SOON ? BUILD_SOON_MS : BUILD_MS);
-    this.evict();
-    const here = track.road.indexOf(camU);
-    for (const k of this.idx.keys()) {
-      if (Math.abs(k - here) > 3) this.idx.delete(k);
-    }
-    return pendingDist;
-  }
-
-  show(chunk, origin) {
-    const g = chunk.group;
-    g.matrix.makeTranslation(chunk.ox - origin.x, 0, chunk.oz - origin.z);
-    g.matrixWorldNeedsUpdate = true;
-    g.visible = true;
-  }
-
-  evict() {
-    for (const [c, chunk] of this.chunks) {
-      if (this.chunks.size <= MAX_CHUNKS) break;
-      if (chunk.group.visible) continue;
-      this.remove(chunk);
-      this.chunks.delete(c);
-    }
-  }
-
-  remove(chunk) {
-    this.parent.remove(chunk.group);
-    for (const geo of Object.values(chunk.geos)) geo.dispose();
-    if (chunk.tufts) {
-      chunk.tufts.geometry.dispose();
-      chunk.tufts.dispose();
-    }
-  }
-
-  dispose() {
-    for (const chunk of this.chunks.values()) this.remove(chunk);
-    this.chunks.clear();
-    this.job = null;
-    this.filled = false;
-  }
-
-  // ---- Building -----------------------------------------------------------------
-
-  /// Chunk c, built at once (or finished, if it was being built).
-  build(c) {
-    this.work(c, Infinity);
-    return this.chunks.get(c);
-  }
-
-  /// Builds on chunk c for about `ms` milliseconds.
-  work(c, ms) {
-    if (this.job?.c !== c) this.job = { c, steps: this.buildSteps(c) };
-    const until = performance.now() + ms;
-    do {
-      if (this.job.steps.next().done) {
-        this.job = null;
-        return;
-      }
-    } while (performance.now() < until);
-  }
-
-  /// Builds chunk c, pausing (`yield`) between small pieces of work.
-  *buildSteps(c) {
+  /// Builds chunk c, pausing (`yield`) between small pieces of work;
+  /// returns { c, ox, oz, geos ({ name: GeoData }), tufts ([tuft] or null) }.
+  *steps(c) {
     const { track } = this;
     const i0 = c * CHUNK_SEGS;
     const i1 = i0 + CHUNK_SEGS;
     const o = track.point(i0);
-    const chunk = { ox: o.x, oz: o.z, geos: {} };
+    const chunk = { c, ox: o.x, oz: o.z, geos: {}, tufts: null };
     const geos = chunk.geos;
     geos.terrain = yield* this.buildTerrain(i0, i1, chunk);
     yield;
@@ -340,26 +248,11 @@ export class Chunks {
     yield* this.buildScenery(c, i0, i1, chunk, objects, shadows);
     const boards = this.buildBillboards(c, chunk, objects);
     if (boards) geos.billboard = boards;
-    if (!objects.empty) geos.scenery = objects.geometry();
-    if (!shadows.empty) geos.shadow = shadows.geometry();
-    const g = new THREE.Group();
-    g.matrixAutoUpdate = false;
-    for (const [name, geo] of Object.entries(geos)) {
-      const mesh = new THREE.Mesh(geo, this.materials[name]);
-      mesh.matrixAutoUpdate = false;
-      mesh.receiveShadow = SHADED.includes(name);
-      if (CASTERS.includes(name)) (chunk.casters ??= []).push(mesh);
-      g.add(mesh);
-    }
+    if (!objects.empty) geos.scenery = objects.arrays();
+    if (!shadows.empty) geos.shadow = shadows.arrays();
     yield;
     chunk.tufts = this.buildTufts(i0, i1, chunk);
-    if (chunk.tufts) {
-      chunk.tufts.receiveShadow = true;
-      g.add(chunk.tufts);
-    }
-    chunk.group = g;
-    this.parent.add(g);
-    this.chunks.set(c, chunk);
+    return chunk;
   }
 
   /// A point on the ground plane (y not included), relative to the chunk.
@@ -516,11 +409,7 @@ export class Chunks {
     const onDeck = this.bridgeDecals(d, w, i0 * this.track.segLen, i1 * this.track.segLen);
     const deckAt = (s) => onDeck.some(([a, b]) => s >= a - 1 && s <= b + 1);
     for (let i = i0; i < i1; i++) this.segmentDecals(d, i, deckAt);
-    let water = null;
-    if (w.pos.length) {
-      water = geometry(w);
-      water.setAttribute("waterAt", new THREE.Float32BufferAttribute(w.at, 2));
-    }
+    const water = w.pos.length ? geometry({ ...w, waterAt: w.at }) : null;
     return { decal: d.pos.length ? geometry(d) : null, water };
   }
 
@@ -808,7 +697,8 @@ export class Chunks {
   }
 
   /// Grass tufts and flowers right beside the road, per region (nature.js
-  /// REGION_TUFTS), as one instanced mesh; null for none.
+  /// REGION_TUFTS): [{ x, y, z, yaw, size, color, bloom }] (tuftMesh), null
+  /// for none.
   buildTufts(i0, i1, chunk) {
     const { track } = this;
     const segLen = track.segLen;
@@ -840,7 +730,7 @@ export class Chunks {
         }
       }
     }
-    return tuftMesh(this.tuftShape, this.materials.tufts, list);
+    return list.length ? list : null;
   }
 
   /// Towns: buildings in rows along the street, square to it (one per lot
@@ -889,6 +779,275 @@ export class Chunks {
       put(kind, s, offset, size * (0.75 + ((h >>> 16) % 50) / 100), ((h2 >>> 10) % 628) / 100, h2);
     }
   }
+}
+
+/// The chunks around the camera, in the scene: built by the chunk worker
+/// when there is one (nearest first, MAX_ASKED at a time), else in the page
+/// (see BUILD_NOW); kept up to MAX_CHUNKS.
+export class Chunks {
+  /// materials: { terrain, road, decal, water, scenery, shadow, billboard,
+  /// tufts }; worker: a ChunkWorker (null: everything is built in the page).
+  constructor(track, world, materials, parent, worker = null) {
+    this.track = track;
+    this.world = world;
+    this.materials = materials;
+    this.parent = parent;
+    this.builder = new ChunkBuilder(track, world);
+    this.span = this.builder.span;
+    this.chunks = new Map(); // index -> chunk (insertion order = least recently used first)
+    this.epoch = track.epoch;
+    this.job = null; // the chunk being built in the page: { c, steps }
+    this.filled = false; // everything in view was built once
+    this.tuftShape = tuftGeometry();
+    this.showTufts = true; // the graphics level draws them (graphics.js)
+    this.castShadows = false; // scenery and boards cast real sun shadows (High)
+    this.worker = worker && !worker.broken ? worker : null;
+    this.asked = new Set(); // chunks the worker is building for us
+    this.arrived = []; // what it built, put in the scene at the next update
+    this.worker?.start(this, world);
+  }
+
+  /// Is the chunk under road position `camU` missing (a jump far away:
+  /// a respawn, someone else to watch)?
+  missing(camU) {
+    return this.track.epoch !== this.epoch || !this.chunks.has(Math.floor(camU / this.span));
+  }
+
+  /// Shows the chunks between `back` m behind and `ahead` m in front of
+  /// road position `camU`, placed relative to `origin` (x, z), and has the
+  /// missing ones built. `covered`: the picture isn't shown yet, so building
+  /// in the page may take longer, and the chunks near the camera are built
+  /// bit by bit too, nearest first (M25 D1), not all in one frame. Returns
+  /// how far ahead everything is there (m; Infinity: all of it).
+  update(camU, back, ahead, origin, covered = false) {
+    const { track, span } = this;
+    if (track.epoch !== this.epoch) {
+      // The road was laid out afresh (a jump far away): rebuild.
+      this.dispose();
+      this.epoch = track.epoch;
+    }
+    for (const data of this.arrived) {
+      this.asked.delete(data.c);
+      if (!this.chunks.has(data.c)) this.assemble(data);
+    }
+    this.arrived.length = 0;
+    for (const chunk of this.chunks.values()) chunk.group.visible = false;
+    const pending = []; // missing chunks: { c, rank }
+    let built = Infinity;
+    for (let c = Math.floor((camU - back) / span); c <= Math.floor((camU + ahead) / span); c++) {
+      const dist = Math.max(0, c * span - camU);
+      let chunk = this.chunks.get(c);
+      if (!chunk) {
+        // In the page: build what is close right away; farther chunks bit by bit.
+        if (this.worker || dist > BUILD_NOW || covered) {
+          built = Math.min(built, dist);
+          // Nearest first: the one under the camera, then by how far ahead
+          // or behind.
+          pending.push({ c, rank: c * span > camU ? dist : camU - (c + 1) * span });
+          continue;
+        }
+        chunk = this.build(c);
+      } else {
+        this.chunks.delete(c);
+        this.chunks.set(c, chunk);
+      }
+      this.show(chunk, origin);
+      // Tufts only near the camera (they grow in before TUFT_GONE m).
+      if (chunk.tufts) chunk.tufts.visible = this.showTufts && c * span < camU + TUFT_GONE;
+      for (const mesh of chunk.casters ?? []) mesh.castShadow = this.castShadows;
+    }
+    pending.sort((a, b) => a.rank - b.rank);
+    if (!pending.length) this.filled = true;
+    else if (this.worker) this.ask(pending);
+    else this.workOn(pending, covered ? BUILD_COVERED_MS : !this.filled || built < BUILD_SOON ? BUILD_SOON_MS : BUILD_MS);
+    this.evict();
+    this.builder.forget(track.road.indexOf(camU));
+    return built;
+  }
+
+  /// Asks the worker for the nearest missing chunks (`pending`, nearest
+  /// first), MAX_ASKED at a time.
+  ask(pending) {
+    for (const { c } of pending) {
+      if (this.asked.size >= MAX_ASKED) return;
+      if (this.asked.has(c)) continue;
+      this.asked.add(c);
+      this.worker.ask(c, this.track);
+    }
+  }
+
+  /// An answer from the worker: a chunk built (or why it couldn't be).
+  /// Answers for an earlier world or road layout are dropped.
+  arrive(msg) {
+    if (!this.worker || msg.gen !== this.worker.gen) return;
+    if (msg.error) this.worker.fail(msg.error);
+    else if (msg.epoch === this.epoch) this.arrived.push(msg.chunk);
+  }
+
+  /// The worker can't build: from now on the page does.
+  workerFailed() {
+    this.worker = null;
+    this.asked.clear();
+  }
+
+  /// Builds the missing chunks in the page (`pending`: { c, rank }, nearest
+  /// first) for about `ms` milliseconds in all. The one begun earlier goes
+  /// first while it is still wanted, so its work isn't lost.
+  workOn(pending, ms) {
+    const begun = pending.findIndex((p) => p.c === this.job?.c);
+    if (begun > 0) pending.unshift(...pending.splice(begun, 1));
+    const until = performance.now() + ms;
+    for (const { c } of pending) {
+      if (!this.work(c, until - performance.now()) || performance.now() >= until) return;
+    }
+  }
+
+  show(chunk, origin) {
+    const g = chunk.group;
+    g.matrix.makeTranslation(chunk.ox - origin.x, 0, chunk.oz - origin.z);
+    g.matrixWorldNeedsUpdate = true;
+    g.visible = true;
+  }
+
+  evict() {
+    for (const [c, chunk] of this.chunks) {
+      if (this.chunks.size <= MAX_CHUNKS) break;
+      if (chunk.group.visible) continue;
+      this.remove(chunk);
+      this.chunks.delete(c);
+    }
+  }
+
+  remove(chunk) {
+    this.parent.remove(chunk.group);
+    for (const geo of Object.values(chunk.geos)) geo.dispose();
+    if (chunk.tufts) {
+      chunk.tufts.geometry.dispose();
+      chunk.tufts.dispose();
+    }
+  }
+
+  dispose() {
+    for (const chunk of this.chunks.values()) this.remove(chunk);
+    this.chunks.clear();
+    this.job = null;
+    this.filled = false;
+    this.asked.clear();
+    this.arrived.length = 0;
+  }
+
+  /// Chunk c, built in the page at once (or finished, if it was being built).
+  build(c) {
+    this.work(c, Infinity);
+    return this.chunks.get(c);
+  }
+
+  /// Builds on chunk c in the page for about `ms` milliseconds; returns
+  /// whether it is done.
+  work(c, ms) {
+    if (this.job?.c !== c) this.job = { c, steps: this.builder.steps(c) };
+    const until = performance.now() + ms;
+    do {
+      const step = this.job.steps.next();
+      if (step.done) {
+        this.job = null;
+        this.assemble(step.value);
+        return true;
+      }
+    } while (performance.now() < until);
+    return false;
+  }
+
+  /// Puts a built chunk (ChunkBuilder.steps) in the scene.
+  assemble(data) {
+    const chunk = { ox: data.ox, oz: data.oz, geos: {} };
+    const g = new THREE.Group();
+    g.matrixAutoUpdate = false;
+    for (const [name, arrays] of Object.entries(data.geos)) {
+      const geo = toGeometry(arrays);
+      chunk.geos[name] = geo;
+      const mesh = new THREE.Mesh(geo, this.materials[name]);
+      mesh.matrixAutoUpdate = false;
+      mesh.receiveShadow = SHADED.includes(name);
+      if (CASTERS.includes(name)) (chunk.casters ??= []).push(mesh);
+      g.add(mesh);
+    }
+    chunk.tufts = data.tufts && tuftMesh(this.tuftShape, this.materials.tufts, data.tufts);
+    if (chunk.tufts) {
+      chunk.tufts.receiveShadow = true;
+      g.add(chunk.tufts);
+    }
+    chunk.group = g;
+    this.parent.add(g);
+    this.chunks.set(data.c, chunk);
+    return chunk;
+  }
+}
+
+/// The page's end of the chunk worker (chunkworker.js; M25 D2), used by one
+/// world after another: the `Chunks` started last gets the answers. Each
+/// request carries how the road is laid out (`Track.state`) and the road
+/// data the worker doesn't have yet (it keeps the stretches held, one either
+/// side).
+export class ChunkWorker {
+  /// port: a Worker running chunkworker.js, or a stand-in (tests) with
+  /// postMessage, onmessage and onerror.
+  constructor(port) {
+    this.port = port;
+    this.gen = 0; // counts worlds: answers name the one they were built for
+    this.owner = null;
+    this.sent = new Set(); // stretches of road data the worker has
+    this.broken = false;
+    port.onmessage = (e) => this.owner?.arrive(e.data);
+    port.onerror = (e) => this.fail(e?.message || "the chunk worker didn't start");
+  }
+
+  /// Builds for `owner` (a Chunks) in `world` from now on.
+  start(owner, world) {
+    this.owner = owner;
+    this.gen++;
+    this.sent.clear();
+    const { segLen, halfWidth, rumbleWidth, hazardNumbers, lap, road } = world;
+    this.port.postMessage({
+      type: "world", gen: this.gen,
+      world: { segLen, halfWidth, rumbleWidth, hazardNumbers, lap, chunkLen: road.chunkLen, segs: road.segs },
+    });
+  }
+
+  /// Asks for chunk c on the road as `track` has it laid out.
+  ask(c, track) {
+    const state = track.state();
+    const want = [];
+    for (let k = state.lo - 1; k <= state.hi + 1; k++) want.push(k);
+    const roads = want.filter((k) => !this.sent.has(k)).map((k) => track.road.chunk(k));
+    const drop = [...this.sent].filter((k) => !want.includes(k));
+    this.sent = new Set(want);
+    this.port.postMessage({ type: "build", gen: this.gen, c, track: state, roads, drop });
+  }
+
+  /// The worker can't build (it didn't start, or a chunk failed): the page
+  /// builds from now on, for this world and the next.
+  fail(why) {
+    if (this.broken) return;
+    this.broken = true;
+    console.warn(`The world is built in the page: ${why}`);
+    this.owner?.workerFailed();
+  }
+}
+
+/// The chunk worker, or null where workers can't run modules.
+export function startChunkWorker() {
+  try {
+    return new ChunkWorker(new Worker(new URL("./chunkworker.js", import.meta.url), { type: "module" }));
+  } catch (err) {
+    console.warn("No chunk worker:", err);
+    return null;
+  }
+}
+
+/// The array buffers of a built chunk (to hand over without copying).
+export function chunkBuffers(data) {
+  return Object.values(data.geos).flatMap(buffersOf);
 }
 
 /// A speed pad: a dark blue strip with bright arrows pointing ahead.
@@ -959,17 +1118,12 @@ export function shadeFoot(b, from, base) {
   }
 }
 
-/// A BufferGeometry from flat arrays: position and normal (3 numbers per
-/// vertex), color (3), uv (2) and the ground's pattern (surface, 3) when
-/// given, and an index when given.
-function geometry({ pos, nor, col, uv, surface, index }) {
-  const g = new THREE.BufferGeometry();
-  g.setAttribute("position", new THREE.Float32BufferAttribute(pos, 3));
-  g.setAttribute("normal", new THREE.Float32BufferAttribute(nor, 3));
-  if (col) g.setAttribute("color", new THREE.Float32BufferAttribute(col, 3));
-  if (uv) g.setAttribute("uv", new THREE.Float32BufferAttribute(uv, 2));
-  if (surface) g.setAttribute("surface", new THREE.Float32BufferAttribute(surface, 3));
-  if (index) g.setIndex(index);
-  g.computeBoundingSphere();
-  return g;
+/// GeoData (geodata.js) from flat arrays: position and normal (3 numbers
+/// per vertex), color (3), uv (2), the ground's pattern (surface, 3) and
+/// where on the water (waterAt, 2) when given, and an index when given.
+function geometry({ pos, nor, col, uv, surface, waterAt, index }) {
+  return geoData({
+    position: [pos, 3], normal: [nor, 3], color: col && [col, 3], uv: uv && [uv, 2], surface: surface && [surface, 3],
+    waterAt: waterAt && [waterAt, 2],
+  }, index);
 }

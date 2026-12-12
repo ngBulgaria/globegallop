@@ -5,7 +5,8 @@
 //
 // URL options: ?offline (skip the server), ?seed=N, ?bots=N
 // (offline only), ?race=LAPSxKM (an offline race, e.g. 3x3; ?seed= picks the
-// track, else a new one every time), ?debug (FPS counter).
+// track, else a new one every time), ?debug (FPS counter), ?aa=0 (no edge
+// smoothing), ?worker=0 (the world built in the page).
 
 export const $ = (id) => document.getElementById(id);
 
@@ -19,6 +20,8 @@ export const options = {
   race: race && { laps: Number(race[1]), km: Number(race[2]) },
   forceOffline: params.has("offline") || race !== null,
   debug: params.has("debug"),
+  antialias: params.get("aa") !== "0", // ?aa=0: no edge smoothing (M25 A, to compare on phones)
+  worker: params.get("worker") !== "0", // ?worker=0: the world built in the page, not the chunk worker (M25 D2)
 };
 
 /// What is kept on the device (storage.js) or in this tab (sessionStorage).
