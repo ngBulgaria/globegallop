@@ -102,7 +102,8 @@ impl Sim {
     }
 
     /// Herds a mounted rider came within trigger distance of (and not
-    /// running or re-arming) start charging down the road.
+    /// running or re-arming) start charging down the road, unless someone
+    /// is too close to react or where the herd would appear: then it waits.
     fn set_off_stampedes(&mut self) {
         let mut herds: Vec<_> = self
             .riders
@@ -118,6 +119,12 @@ impl Sim {
                     })
             })
             .filter(|h| !self.hazard_timers.contains_key(&h.id))
+            .filter(|h| {
+                !self.riders.iter().any(|r| {
+                    let d = signed_delta(r.s, h.s);
+                    d > -(STAMPEDE_DEPTH + 1.0) && d < STAMPEDE_CLEAR_START
+                })
+            })
             .collect();
         herds.sort_by_key(|h| h.id);
         herds.dedup_by_key(|h| h.id);

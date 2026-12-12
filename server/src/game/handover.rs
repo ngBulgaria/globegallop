@@ -40,7 +40,8 @@ impl GameServer {
     }
 
     /// Carries on from the road the server before handed over: its riders come back where they
-    /// were, on their horse, under the same ids; players wait for their connection as after a
+    /// were, on their horse, under the same ids (moved to the nearest clear spot, as any fresh
+    /// horse is, if that is over a bridge's hole or right before rocks or mud); players wait for their connection as after a
     /// drop (the reconnect grace starts now). Call before anyone joins: bots this server made
     /// already make way.
     pub fn take_over(&mut self, road: &Road) {
@@ -52,10 +53,11 @@ impl GameServer {
             if self.sim.index_of(h.id).is_some() {
                 continue; // never twice
             }
-            self.sim.add_rider_as(h.id, h.s, h.x);
+            let (s, x) = self.sim.clear_spot(h.s, h.x);
+            self.sim.add_rider_as(h.id, s, x);
             let i = self.sim.riders.len() - 1;
             let r = &mut self.sim.riders[i];
-            r.respawn(h.s, h.x);
+            r.respawn(s, x);
             r.set_pace(h.speed.max(0.0));
             r.set_progress(h.odometer);
             r.streak = h.streak;
@@ -90,6 +92,7 @@ impl GameServer {
 mod tests {
     use super::super::test_util::*;
     use crate::game::Tally;
+    use crate::handover::{HandedRider, Road};
 
     #[test]
     fn riders_and_bots_carry_on_in_the_next_server() {
@@ -141,6 +144,43 @@ mod tests {
         // A newcomer gets an id nobody had.
         let new = after.join(None, [2; 16], None, None).unwrap().rider_id;
         assert!(new > bots.iter().map(|b| b.0).max().unwrap().max(ada));
+    }
+
+    #[test]
+    fn nobody_comes_back_over_a_bridges_hole() {
+        let mut after = game(0);
+        let (bridge, d) = after
+            .sim
+            .world
+            .bridge_ahead(0.0, 30_000.0)
+            .expect("a broken bridge");
+        assert!(d > 0.0);
+        let s = bridge.s + bridge.length as f64 / 2.0;
+        let x = if bridge.beam_min > -2.0 {
+            bridge.beam_min - 2.0
+        } else {
+            bridge.beam_max + 2.0
+        };
+        assert!(after.sim.world.gap_at(s, x), "over the hole");
+        let road = Road {
+            tick: 0,
+            riders: vec![HandedRider {
+                id: 7,
+                s,
+                x,
+                speed: 10.0,
+                ..Default::default()
+            }],
+        };
+        after.take_over(&road);
+        let r = after.sim.rider(7).expect("the bot");
+        assert!(r.is_mounted());
+        assert!(
+            after.sim.world.bridge_ahead(r.s, 10.0).is_none(),
+            "moved back: {}",
+            r.s
+        );
+        assert!(!after.sim.world.gap_at(r.s, r.x), "not over the hole");
     }
 
     #[test]

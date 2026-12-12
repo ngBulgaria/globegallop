@@ -476,6 +476,11 @@ pub const STAMPEDE_WIDE_CHANCE: f32 = 0.5;
 /// `STAMPEDE_REARM_TIME` later.
 pub const STAMPEDE_TRIGGER_MIN: f32 = 60.0;
 pub const STAMPEDE_TRIGGER_MAX: f32 = 110.0;
+/// A herd never sets off on top of anyone: it waits while a rider is within
+/// this before its spot (about 1.5 s at full speed against it) or inside
+/// where it appears (fixed after a code review, Dec 2026: a herd re-arming as
+/// riders passed it threw them off on the spot).
+pub const STAMPEDE_CLEAR_START: f32 = 40.0;
 pub const STAMPEDE_SPEED: f32 = 10.0;
 pub const STAMPEDE_RUN_TIME: f32 = 25.0;
 pub const STAMPEDE_LEAVE_TIME: f32 = 2.0;
