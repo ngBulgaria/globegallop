@@ -15,5 +15,7 @@ $key
 _dmarc
 v=DMARC1; p=quarantine
 
-And in the VPS provider's panel, the reverse DNS (PTR) of the IP address: $DOMAIN
+An A record for ${MAIL_HOSTNAME:-$DOMAIN}: the VPS's IPv4 address (with Cloudflare: DNS only, not proxied)
+
+And in the VPS provider's panel, the reverse DNS (PTR) of that address: ${MAIL_HOSTNAME:-$DOMAIN}
 TEXT

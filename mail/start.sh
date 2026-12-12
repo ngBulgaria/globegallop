@@ -1,12 +1,15 @@
 #!/usr/bin/env bash
 # Postfix (sending) and OpenDKIM (signing) for the game's sign-in emails.
-#   DOMAIN      the game's domain; also how this server calls itself (its reverse DNS must say the same)
+#   DOMAIN      the game's domain
+#   MAIL_HOSTNAME how this server calls itself (unset: DOMAIN); its IP's reverse DNS must say the same, and this
+#               name must point at the IP (a separate name when DOMAIN is behind a proxy such as Cloudflare)
 #   MAIL_FROM   the only sender allowed, e.g. "Globe Gallop <play@example.com>"
 #   MAIL_CLIENTS  networks that may send through it (the compose network)
 # Mail waits in memory only, and the log shows no addresses. The signing key is made at the first start and
 # kept in /keys.
 set -euo pipefail
 
+hostname="${MAIL_HOSTNAME:-${DOMAIN:-}}"
 sender="$(sed -E 's/.*<([^<>]+)>.*/\1/' <<<"${MAIL_FROM:?}")"
 from_domain="${sender#*@}"
 if [ "$from_domain" = localhost ] || [ "${DOMAIN:?}" = localhost ]; then
@@ -39,7 +42,7 @@ awk '$0 !~ /^[#[:space:]]/ && NF >= 8 { $5 = "n" } { print }' /etc/postfix.dist/
 cat >/etc/postfix/main.cf <<CONF
 compatibility_level = 3.6
 maillog_file = /dev/stdout
-myhostname = $DOMAIN
+myhostname = $hostname
 myorigin = $from_domain
 inet_protocols = ipv4
 
