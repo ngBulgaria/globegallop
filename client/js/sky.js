@@ -43,6 +43,23 @@ const CLOUD_SHADE = 0.5;
 // The shade's sky light (the hemisphere's colour): this much white in the
 // sky's top colour; less is bluer shade.
 const SHADE_WHITE = 0.4;
+// Mountains (M26 D): lit once by the sun (it never moves): MOUNTAIN_SHADE
+// of the light on faces turned from it, up to MOUNTAIN_SHADE + MOUNTAIN_SUN
+// facing it; sunny faces warmer, shaded ones cooler (multipliers).
+const MOUNTAIN_SHADE = 0.62;
+const MOUNTAIN_SUN = 0.6;
+const MOUNTAIN_WARM = [1.06, 1.0, 0.9];
+const MOUNTAIN_COOL = [0.92, 0.97, 1.08];
+// A tree line on the near mountains' lower slopes: TREE_SPOTS places round
+// the ring, each a clump of up to 5 trees TREE_TALL m tall where the hills
+// are wooded (track.js treesAt decides how many show).
+const TREE_SPOTS = 240;
+const TREE_TALL = 16;
+// A mountain ring's rows from the foot (nearest) to the crest and just
+// behind it: how far in front of its radius (share of its depth), how high
+// (share of the peak; below 0: the foot, out of sight), how light the air
+// makes them.
+const ROWS = [[1, -0.5, 0.72], [0.62, 0.28, 0.8], [0.3, 0.62, 0.88], [0, 1, 0.96], [-0.4, 0.55, 0.96]];
 
 /// Replaces three.js's fog with ours, for every material compiled from now
 /// on: by real distance (not depth, so it doesn't shift as the camera turns
@@ -207,9 +224,10 @@ export class Sky {
     this.dome.frustumCulled = false;
     this.group.add(this.dome);
 
-    this.far = this.ridge(1500, 140, 340, 3);
-    this.near = this.ridge(1050, 50, 170, 11);
-    this.group.add(this.far.mesh, this.near.mesh);
+    this.far = this.ridge(1500, 140, 340, 3, 260);
+    this.near = this.ridge(1050, 50, 170, 11, 150);
+    this.treeLine = this.trees(1050, 50, 170, 11, 150);
+    this.group.add(this.far.mesh, this.near.mesh, this.treeLine);
 
     // Clouds drift round slowly, each at its own pace, lighter and warmer
     // toward the sun, greyer away from it (a material each for its colour).
@@ -250,42 +268,56 @@ export class Sky {
     this.palette = null;
   }
 
-  /// A ring of mountains `radius` m away, peaks `low`-`high` m tall.
-  ridge(radius, low, high, salt) {
+  /// A ring of mountains `radius` m away, peaks `low`-`high` m tall, `depth`
+  /// m from foot to crest: faces with spurs and valleys, lit by the sun and
+  /// lighter toward the top (vertex colours; the region's colour is the
+  /// material's), the taller peaks under snow (`cap`: how much, when the
+  /// region has snow caps). Flat-shaded, each triangle its own light.
+  ridge(radius, low, high, salt, depth) {
     const n = 180;
+    const rows = ROWS;
+    const points = [];
+    for (let i = 0; i <= n; i++) {
+      const a = (i / n) * Math.PI * 2;
+      points.push(rows.map(([inward, , air], k) => {
+        const r = radius - inward * depth;
+        const y = this.rowHeight(a, k, low, high, salt);
+        const snowy = Math.max(0, Math.min(1, (y - low - 0.45 * (high - low)) / (0.35 * (high - low))));
+        return { x: Math.cos(a) * r, y, z: Math.sin(a) * r, air, cap: snowy };
+      }));
+    }
     const pos = [];
     const col = [];
     const cap = [];
-    const index = [];
-    for (let i = 0; i <= n; i++) {
-      const a = (i / n) * Math.PI * 2;
-      const u = a + salt;
-      const r = 0.5 + 0.28 * Math.sin(u * 3 + salt) + 0.14 * Math.sin(u * 7 + 1.3 * salt) +
-        0.08 * Math.sin(u * 17 + 0.4 * salt);
-      const h = low + (high - low) * Math.max(0, Math.min(1, r));
-      const x = Math.cos(a) * radius;
-      const z = Math.sin(a) * radius;
-      // Foot, shoulder and peak; lighter towards the top, and the taller
-      // peaks under snow (cap: how much, when the region has snow caps).
-      const snowy = Math.max(0, Math.min(1, (h - low - 0.45 * (high - low)) / (0.35 * (high - low))));
-      for (const [y, c, s] of [[-80, 0.72, 0], [h * 0.7, 0.86, 0], [h, h > high * 0.8 ? 1 : 0.94, snowy]]) {
-        pos.push(x, y, z);
-        col.push(c, c, c);
-        cap.push(s);
+    const e1 = new THREE.Vector3();
+    const e2 = new THREE.Vector3();
+    const normal = new THREE.Vector3();
+    const tri = (p, q, r) => {
+      e1.set(q.x - p.x, q.y - p.y, q.z - p.z);
+      e2.set(r.x - p.x, r.y - p.y, r.z - p.z);
+      normal.crossVectors(e1, e2).normalize();
+      // Faces look toward the middle of the ring (where the camera is).
+      if (normal.x * p.x + normal.z * p.z > 0) normal.negate();
+      const sun = Math.max(0, normal.dot(SUN));
+      const light = MOUNTAIN_SHADE + MOUNTAIN_SUN * sun;
+      const tint = mix(MOUNTAIN_COOL, MOUNTAIN_WARM, Math.min(1, sun * 1.5));
+      for (const v of [p, q, r]) {
+        pos.push(v.x, v.y, v.z);
+        col.push(v.air * light * tint[0], v.air * light * tint[1], v.air * light * tint[2]);
+        cap.push(v.cap);
       }
-    }
+    };
     for (let i = 0; i < n; i++) {
-      for (let j = 0; j < 2; j++) {
-        const a = i * 3 + j;
-        const b = a + 3;
-        index.push(a, b, b + 1, a, b + 1, a + 1);
+      for (let k = 0; k < rows.length - 1; k++) {
+        const [a, b, c, d] = [points[i][k], points[i + 1][k], points[i + 1][k + 1], points[i][k + 1]];
+        tri(a, b, c);
+        tri(a, c, d);
       }
     }
     const g = new THREE.BufferGeometry();
     g.setAttribute("position", new THREE.Float32BufferAttribute(pos, 3));
     g.setAttribute("color", new THREE.Float32BufferAttribute(col, 3));
     g.setAttribute("cap", new THREE.Float32BufferAttribute(cap, 1));
-    g.setIndex(index);
     const material = new THREE.MeshBasicMaterial({ vertexColors: true, fog: false, side: THREE.DoubleSide });
     const snow = { color: { value: new THREE.Color() }, amount: { value: 0 } };
     material.onBeforeCompile = (shader) => {
@@ -294,16 +326,78 @@ export class Sky {
       shader.vertexShader = shader.vertexShader
         .replace("#include <color_pars_vertex>", "#include <color_pars_vertex>\nattribute float cap;\nvarying float vCap;")
         .replace("#include <color_vertex>", "#include <color_vertex>\nvCap = cap;");
+      // Snow keeps the light and shade of the face it lies on.
       shader.fragmentShader = shader.fragmentShader
         .replace("#include <color_pars_fragment>",
           "#include <color_pars_fragment>\nvarying float vCap;\nuniform vec3 capColor;\nuniform float capAmount;")
         .replace("#include <color_fragment>",
-          "#include <color_fragment>\ndiffuseColor.rgb = mix( diffuseColor.rgb, capColor, vCap * capAmount );");
+          "vec3 faceLight = vColor;\n#include <color_fragment>\ndiffuseColor.rgb = mix( diffuseColor.rgb, capColor * faceLight, vCap * capAmount );");
     };
     const mesh = new THREE.Mesh(g, material);
     mesh.renderOrder = -5;
     mesh.frustumCulled = false;
     return { mesh, snow };
+  }
+
+  /// How high row k (ROWS) of a ring of mountains lies at angle `a`: spurs
+  /// and valleys down the face, each middle row wandering a little.
+  rowHeight(a, k, low, high, salt) {
+    const up = ROWS[k][1];
+    if (up < 0) return -80;
+    const wobble = k > 0 && k < 3 ? 0.16 * Math.sin(a * 23 + salt * 2 + k * 1.7) + 0.1 * Math.sin(a * 41 + k) : 0;
+    return this.peakAt(a, low, high, salt) * (up + wobble * (1 - up));
+  }
+
+  /// The peak height of a ring of mountains (`low`-`high` m) at angle `a`.
+  peakAt(a, low, high, salt) {
+    const u = a + salt;
+    const r = 0.5 + 0.28 * Math.sin(u * 3 + salt) + 0.14 * Math.sin(u * 7 + 1.3 * salt) +
+      0.08 * Math.sin(u * 17 + 0.4 * salt);
+    return low + (high - low) * Math.max(0, Math.min(1, r));
+  }
+
+  /// The tree line on a ring of mountains (as `ridge` builds it): clumps of
+  /// dark pointed trees on its lower slopes, each facing the middle. Each
+  /// vertex's `wood` (0-1) says how wooded the hills must be for it to show.
+  trees(radius, low, high, salt, depth) {
+    const pos = [];
+    const wood = [];
+    for (let k = 0; k < TREE_SPOTS; k++) {
+      const a = ((k + hash01(k * 3 + salt)) / TREE_SPOTS) * Math.PI * 2;
+      const need = hash01(k * 3 + salt + 1);
+      for (let t = 0; t < 5; t++) {
+        const at = a + (t - 2) * 0.0035 + (hash01(k * 11 + t) - 0.5) * 0.003;
+        // On the lower slope, between rows 1 and 2, a little sunk into it.
+        const u = hash01(k * 13 + t) * 0.6;
+        const r = radius - (ROWS[1][0] + (ROWS[2][0] - ROWS[1][0]) * u) * depth;
+        const y1 = this.rowHeight(at, 1, low, high, salt);
+        const y = y1 + (this.rowHeight(at, 2, low, high, salt) - y1) * u - 3;
+        const tall = TREE_TALL * (0.7 + hash01(k * 17 + t) * 0.6);
+        const half = tall * 0.28;
+        const [cx, cz] = [Math.cos(at) * r, Math.sin(at) * r];
+        const [sx, sz] = [-Math.sin(at) * half, Math.cos(at) * half]; // across, facing the middle
+        pos.push(cx - sx, y, cz - sz, cx + sx, y, cz + sz, cx, y + tall, cz);
+        const show = Math.min(1, need + t * 0.12);
+        wood.push(show, show, show);
+      }
+    }
+    const g = new THREE.BufferGeometry();
+    g.setAttribute("position", new THREE.Float32BufferAttribute(pos, 3));
+    g.setAttribute("wood", new THREE.Float32BufferAttribute(wood, 1));
+    const material = new THREE.MeshBasicMaterial({ fog: false, side: THREE.DoubleSide });
+    const wooded = { value: 0 };
+    material.onBeforeCompile = (shader) => {
+      shader.uniforms.wooded = wooded;
+      // Trees the hills are not wooded enough for fold away to nothing.
+      shader.vertexShader = shader.vertexShader
+        .replace("#include <common>", "#include <common>\nattribute float wood;\nuniform float wooded;")
+        .replace("#include <begin_vertex>", "#include <begin_vertex>\nif ( wood > wooded ) transformed = vec3( 0.0 );");
+    };
+    const mesh = new THREE.Mesh(g, material);
+    mesh.renderOrder = -4.5;
+    mesh.frustumCulled = false;
+    mesh.userData.wooded = wooded;
+    return mesh;
   }
 
   /// Moves the clouds on by `dt` seconds and lights each by where it is
@@ -334,13 +428,15 @@ export class Sky {
 
   /// Follows the camera at (x, y, z); `yaw` is how far the loop's copies
   /// have turned the world so far; `ground` the plain's height; `pal` the
-  /// region palette here (sRGB); fog gets its colour.
-  update(x, y, z, yaw, ground, pal, fog) {
+  /// region palette here (sRGB); fog gets its colour; `wooded`: how wooded
+  /// the far hills are (track.js treesAt).
+  update(x, y, z, yaw, ground, pal, fog, wooded = 0) {
     this.group.position.set(x, ground - 30, z);
     this.group.rotation.y = yaw;
     this.dome.position.y = y - (ground - 30);
     this.plain.position.set(x, ground - 30, z);
     // The sun light's place (and its shadow's) is the renderer's: placeSun.
+    this.treeLine.userData.wooded.value = wooded;
     if (pal === this.palette) return;
     this.palette = pal;
     const p = pal.srgb;
@@ -351,6 +447,7 @@ export class Sky {
     // The far ring paler and bluer than the near one: more air between.
     set(this.far.mesh.material.color, mix(mix(p.ridgeFar, p.skyTop, 0.3), p.fog, 0.5));
     set(this.near.mesh.material.color, mix(p.ridgeNear, p.fog, 0.4));
+    set(this.treeLine.material.color, mix(mix(p.bush, [40, 50, 40], 0.45), p.fog, 0.45));
     const light = pal.light;
     set(this.far.snow.color.value, mix(p.snow, p.fog, 0.35));
     set(this.near.snow.color.value, mix(p.snow, p.fog, 0.25));

@@ -47,8 +47,31 @@ const TIMBER = [0.16, 0.08, 0.03]; // beams, railings, posts
 const DECK_DEPTH = 0.5; // m, thickness of the deck at the broken ends
 const RAIL_STEP = 2.5; // m between railing posts
 // Terrain columns beyond the road edge (m from the centre), then a skirt
-// dropping out of sight so nothing shows under the far edge.
-const COLUMNS = [10, 13, 16, 19.5, 24, 30, 38, 48, 62, 80, 104, TERRAIN_EDGE];
+// dropping out of sight so nothing shows under the far edge. Closer up the
+// valley walls since M26 D, so their gullies and spurs show.
+const COLUMNS = [10, 13, 16, 19.5, 24, 30, 34, 38, 43, 48, 55, 62, 71, 80, 92, 104, 117, TERRAIN_EDGE];
+// Shading baked into the colours (M26 D, ambient occlusion: free to draw).
+// The ground: darker in hollows (HOLLOW a metre the ground lies below the
+// line between its neighbours, at most HOLLOW_MOST), a little lighter on
+// crests (RIDGE, at most RIDGE_MOST).
+const HOLLOW = 0.1;
+const HOLLOW_MOST = 0.35;
+const RIDGE = 0.04;
+const RIDGE_MOST = 0.1;
+// Scenery: FOOT_DARK of the light at an object's foot, full light from
+// FOOT_UP of its height up (at most FOOT_MOST m); faces looking down (under
+// crowns and eaves) UNDER_DARK.
+const FOOT_DARK = 0.55;
+const FOOT_UP = 0.4;
+const FOOT_MOST = 1.5;
+const UNDER_DARK = 0.7;
+// Rock outcrops on steep valley walls (M26 D): a try per segment and side,
+// OUTCROP_CHANCE of them, between OUTCROP_FROM and OUTCROP_TO m from the
+// centre, where the ground rises at least OUTCROP_STEEP m a metre.
+const OUTCROP_CHANCE = 0.3;
+const OUTCROP_FROM = 34;
+const OUTCROP_TO = 112;
+const OUTCROP_STEEP = 0.45;
 
 // Real sun shadows (M26 B): what they fall on, and what casts them (on High;
 // the graphics level sets Chunks.castShadows).
@@ -364,6 +387,7 @@ export class Chunks {
     const nor = [];
     const col = [];
     const uv = [];
+    const surface = [];
     const p = {};
     const s0 = i0 * track.segLen;
     const w = cols.length;
@@ -379,6 +403,7 @@ export class Chunks {
       const here = grid[r + 1];
       const at = track.locate(s);
       const out = inner.map((x) => track.squeeze(at, x)); // where the columns really lie
+      const ground = track.surfaceAt(s, "ground");
       for (let j = 0; j < w; j++) {
         const x = cols[j];
         const outer = Math.abs(x) > TERRAIN_EDGE;
@@ -391,11 +416,15 @@ export class Chunks {
         const across = (here[jr] - here[jl]) / (out[jr] - out[jl] || 1);
         const along = (grid[r + 2][j] - grid[r][j]) / (2 * track.segLen);
         nor.push(...slopeNormal(across, along, th));
-        col.push(...(outer ? pal.hill : this.groundColor(pal, s, x, y - roadH, Math.hypot(across, along))));
+        const c = outer ? pal.hill : this.groundColor(pal, s, x, y - roadH, Math.hypot(across, along));
+        const light = outer ? 1 : hollowLight(here[jl], here[j], here[jr], out[jl], out[j], out[jr],
+          grid[r][j], grid[r + 2][j]);
+        col.push(c[0] * light, c[1] * light, c[2] * light);
         uv.push(x / 6, v);
+        surface.push(...ground);
       }
     }
-    return geometry({ pos, nor, col, uv, index: terrainIndex(rows, w) });
+    return geometry({ pos, nor, col, uv, surface, index: terrainIndex(rows, w) });
   }
 
   /// Ground heights at every column, with a row before and after the chunk
@@ -436,6 +465,7 @@ export class Chunks {
     const nor = [];
     const col = [];
     const uv = [];
+    const surface = [];
     const p = {};
     // A row across the road at s within segment i (normal from its slope).
     const row = (i, s) => {
@@ -443,7 +473,8 @@ export class Chunks {
       const th = at.th + at.curve * (s - i * track.segLen);
       const slope = track.roadSlope(s);
       const len = Math.hypot(slope, 1);
-      return { s, y: track.roadHeight(s), n: [-slope * Math.sin(th) / len, 1 / len, slope * Math.cos(th) / len] };
+      return { s, y: track.roadHeight(s), n: [-slope * Math.sin(th) / len, 1 / len, slope * Math.cos(th) / len],
+        surface: track.surfaceAt(s, "road") };
     };
     for (let i = i0; i < i1; i++) {
       const s0 = i * track.segLen;
@@ -468,11 +499,12 @@ export class Chunks {
             nor.push(...r.n);
             col.push(...c);
             uv.push((x + hw) / (2 * hw), r === ra ? va : vb);
+            surface.push(...r.surface);
           }
         }
       }
     }
-    return geometry({ pos, nor, col, uv });
+    return geometry({ pos, nor, col, uv, surface });
   }
 
   /// Flat markings on the road: lane dashes, the start line, mud, speed pads,
@@ -711,6 +743,7 @@ export class Chunks {
       this.roadsideObjects(put, region, i, h, boardsNear);
       yield;
     }
+    this.outcrops(i0, i1, put);
     for (const rock of this.inChunk("rocks", c)) {
       put("boulder", rock.s, rock.x, 1, ((rock.h >>> 8) % 628) / 100, rock.h, false);
     }
@@ -732,6 +765,23 @@ export class Chunks {
     }
   }
 
+  /// Rocks breaking out of the valley walls where they are steep (see
+  /// OUTCROP_CHANCE), half sunk into the slope.
+  outcrops(i0, i1, put) {
+    const { track } = this;
+    for (let i = i0; i < i1; i++) {
+      const s = (i + 0.5) * track.segLen;
+      for (const side of [-1, 1]) {
+        const h = hash(i * 2 + (side > 0) + 7_000_003);
+        if ((h % 1000) / 1000 >= OUTCROP_CHANCE) continue;
+        const x = side * (OUTCROP_FROM + ((h >>> 10) % 1000) / 1000 * (OUTCROP_TO - OUTCROP_FROM));
+        const steep = Math.abs(track.groundAt(s, x + 2) - track.groundAt(s, x - 2)) / 4;
+        if (steep < OUTCROP_STEEP) continue;
+        put("rock", s, x, 5 + ((h >>> 20) % 100) / 25, (h % 628) / 100, h);
+      }
+    }
+  }
+
   /// put(kind, s, x, size, yaw, h, onGround = true): one scenery object
   /// (OBJECTS[kind]) at road position s, lateral x, on the ground (else at
   /// road height), with its shadow on the flat field.
@@ -745,8 +795,10 @@ export class Chunks {
       const pal = track.paletteAt(s).lin;
       const [flex, top] = FLEX[kind] ?? [0, 1];
       b.bend(flex * size, y, top * size);
+      const from = b.size;
       const r = OBJECTS[kind](b, p.x, y, p.z, size, yaw, pal, h, Math.abs(x) - edge);
       b.bend(0);
+      shadeFoot(b, from, y);
       // Shadows lie flat, so only on the flat field (not up the valley walls).
       // A little away from the sun (M24 C).
       if (r > 0 && Math.abs(x) < FLAT + 4) {
@@ -881,14 +933,42 @@ function terrainIndex(rows, w) {
   return index;
 }
 
+/// How much light the ground gets at a vertex (height y, x m across) for
+/// lying in a hollow or on a crest: its neighbours across (left yl at xl,
+/// right yr at xr) and along (before and after); see HOLLOW.
+export function hollowLight(yl, y, yr, xl, x, xr, before, after) {
+  const acrossLine = xr === xl ? y : yl + ((yr - yl) * (x - xl)) / (xr - xl);
+  const deep = acrossLine - y + ((before + after) / 2 - y);
+  return deep > 0 ? 1 - Math.min(HOLLOW_MOST, deep * HOLLOW) : 1 + Math.min(RIDGE_MOST, -deep * RIDGE);
+}
+
+/// Darkens what the builder `b` got since `from` (numbers) toward its foot
+/// at height `base`, and where it faces down (see FOOT_DARK).
+export function shadeFoot(b, from, base) {
+  const { pos, nor, col } = b;
+  let top = base;
+  for (let k = from; k < b.size; k += 3) top = Math.max(top, pos[k + 1]);
+  const up = Math.min(FOOT_MOST, (top - base) * FOOT_UP);
+  for (let k = from; k < b.size; k += 3) {
+    const t = up > 0 ? Math.min(1, Math.max(0, (pos[k + 1] - base) / up)) : 1;
+    let light = FOOT_DARK + (1 - FOOT_DARK) * t * t * (3 - 2 * t);
+    if (nor[k + 1] < -0.3) light *= UNDER_DARK;
+    col[k] *= light;
+    col[k + 1] *= light;
+    col[k + 2] *= light;
+  }
+}
+
 /// A BufferGeometry from flat arrays: position and normal (3 numbers per
-/// vertex), color (3) and uv (2) when given, and an index when given.
-function geometry({ pos, nor, col, uv, index }) {
+/// vertex), color (3), uv (2) and the ground's pattern (surface, 3) when
+/// given, and an index when given.
+function geometry({ pos, nor, col, uv, surface, index }) {
   const g = new THREE.BufferGeometry();
   g.setAttribute("position", new THREE.Float32BufferAttribute(pos, 3));
   g.setAttribute("normal", new THREE.Float32BufferAttribute(nor, 3));
   if (col) g.setAttribute("color", new THREE.Float32BufferAttribute(col, 3));
   if (uv) g.setAttribute("uv", new THREE.Float32BufferAttribute(uv, 2));
+  if (surface) g.setAttribute("surface", new THREE.Float32BufferAttribute(surface, 3));
   if (index) g.setIndex(index);
   g.computeBoundingSphere();
   return g;
