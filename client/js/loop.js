@@ -13,6 +13,7 @@ import { handleEvents, actionSounds } from "./events.js";
 import { updateHud, noteStreak, displayName } from "./hud.js";
 import { updateWatchBar } from "./watch.js";
 import { quitOpen } from "./quit.js";
+import { Pacer } from "./pace.js";
 
 // Riders in view worth at least this many points get the bounty star.
 const BOUNTY_MARK_MIN = 100;
@@ -27,6 +28,7 @@ const MENU_FPS = 15;
 let accumulator = 0; // game time not yet ticked (s)
 let lastTime = performance.now();
 let lastFrame = 0; // when a frame was last drawn
+const pacer = new Pacer(); // the frame cap on fast screens (pace.js)
 
 /// A ride starts: no catching up on time spent in the lobby.
 export function resetClock() {
@@ -47,6 +49,7 @@ export function startLoop() {
 
 function frame(now) {
   requestAnimationFrame(frame);
+  if (!pacer.refresh(now)) return;
   if (restingInMenu(now)) return;
   lastFrame = now;
   try {
@@ -149,14 +152,19 @@ function updateButtons() {
 }
 
 /// The rider in view most worth unseating (bounty star), or null (a race
-/// has no points).
+/// has no points). The same object each frame (less garbage).
+const bounty = { id: 0, value: 0 };
 function bountyTarget(riders) {
   if (app.race) return null;
   let best = null;
-  for (const r of riders.slice(1)) {
+  for (let i = 1; i < riders.length; i++) {
+    const r = riders[i];
     if (r.mounted && r.streak >= BOUNTY_MARK_MIN && (!best || r.streak > best.streak)) best = r;
   }
-  return best && { id: best.id, value: app.game.unseat_value(best.streak) };
+  if (!best) return null;
+  bounty.id = best.id;
+  bounty.value = app.game.unseat_value(best.streak);
+  return bounty;
 }
 
 // ---- Riding tips (tips.js) ---------------------------------------------------
@@ -220,7 +228,8 @@ function countFrame(now) {
   if (!fpsEl) return;
   fpsFrames++;
   if (now - fpsSince > 500) {
-    fpsEl.textContent = `${Math.round((fpsFrames * 1000) / (now - fpsSince))} fps · ${app.game.nearby} near · sharpness ${app.renderer.ratio.toFixed(2)} · ${app.renderer.look.name}`;
+    const cap = pacer.every > 1 ? ` (${Math.round(pacer.hz)} Hz ÷${pacer.every})` : "";
+    fpsEl.textContent = `${Math.round((fpsFrames * 1000) / (now - fpsSince))} fps${cap} · ${app.game.nearby} near · sharpness ${app.renderer.ratio.toFixed(2)} · ${app.renderer.look.name}`;
     fpsFrames = 0;
     fpsSince = now;
   }

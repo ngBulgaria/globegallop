@@ -44,16 +44,13 @@ export class Overlay {
     this.particles.push({ age: 0, ...p });
   }
 
-  /// Ages the particles and returns them with their screen positions.
-  /// project(s, x, up) -> { sx, sy, scale, depth } or null.
-  liveParticles(dt, project) {
-    this.particles = this.particles.filter((p) => (p.age += dt) < p.life);
-    const out = [];
-    for (const p of this.particles) {
-      const at = project(p.s, p.x, 0);
-      if (at) out.push({ ...at, draw: () => this.particle(p, at) });
-    }
-    return out;
+  /// Ages the particles by `dt` s; those past their life go (in place:
+  /// no new list each frame).
+  age(dt) {
+    const list = this.particles;
+    let n = 0;
+    for (const p of list) if ((p.age += dt) < p.life) list[n++] = p;
+    list.length = n;
   }
 
   particle(p, { sx, sy, scale }) {
@@ -202,8 +199,9 @@ export class Overlay {
 
   /// The air wake trailing a rider ahead: faint white streamers from them
   /// back toward us, `strength` 0-1 (how strongly it tows us; a hint when 0).
-  /// `project(s, x, up)` gives screen positions.
+  /// `project(s, x, up, out)` gives screen positions.
   wakeStreamers(project, rider, strength, now) {
+    const points = (this.wakePoints ??= [{}, {}]); // this one and the last (reused)
     const { ctx } = this;
     const alpha = 0.12 + 0.45 * strength;
     ctx.save();
@@ -212,9 +210,9 @@ export class Overlay {
     lanes.forEach((off, k) => {
       const up = 0.9 + 0.35 * (k % 2) + 0.25 * Math.abs(off);
       let last = null;
-      for (let d = 0.6; d <= WAKE.max; d += 0.8) {
+      for (let d = 0.6, i = 0; d <= WAKE.max; d += 0.8, i++) {
         const wobble = 0.12 * Math.sin(now * 5 + d * 0.9 + k * 1.7);
-        const p = project(rider.s - d, rider.x + off * (1 + d / WAKE.max) + wobble, up + rider.height);
+        const p = project(rider.s - d, rider.x + off * (1 + d / WAKE.max) + wobble, up + rider.height, points[i % 2]);
         if (p && last) {
           const fade = 1 - d / WAKE.max;
           ctx.strokeStyle = `rgba(235, 245, 255, ${(alpha * fade).toFixed(3)})`;
