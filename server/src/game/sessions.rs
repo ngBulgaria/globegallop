@@ -353,21 +353,26 @@ mod tests {
 
     #[test]
     fn a_kick_names_the_rider_it_went_at_on_screen() {
-        let mut g = game(0);
-        let a = join(&mut g);
-        let b = join(&mut g);
-        // B is 2.2 m ahead on the server: out of reach, but beside A on A's
-        // screen (within the leeway), so A's kick at B lands.
-        move_rider(&mut g, a, 5_000.0);
-        let i = g.sim.index_of(b).unwrap();
-        g.sim.riders[i].teleport(5_002.2, 1.5);
-        let kick = Input {
-            buttons: Input::KICK,
-            ..Default::default()
+        let kick_at = |ahead: f64| {
+            let mut g = game(0);
+            let a = join(&mut g);
+            let b = join(&mut g);
+            move_rider(&mut g, a, 5_000.0);
+            let i = g.sim.index_of(b).unwrap();
+            g.sim.riders[i].teleport(5_000.0 + ahead, 1.5);
+            let kick = Input {
+                buttons: Input::KICK,
+                ..Default::default()
+            };
+            g.queue_input(a, 1, kick, b);
+            g.tick();
+            !g.sim.rider(b).unwrap().is_mounted()
         };
-        g.queue_input(a, 1, kick, b);
-        g.tick();
-        assert!(!g.sim.rider(b).unwrap().is_mounted());
+        // B is 2.2 m behind on the server: out of reach, but beside A on A's
+        // screen (within the leeway), so A's kick at B lands.
+        assert!(kick_at(-2.2));
+        // Ahead there is no leeway: nobody is kicked from behind.
+        assert!(!kick_at(2.2));
     }
 
     #[test]

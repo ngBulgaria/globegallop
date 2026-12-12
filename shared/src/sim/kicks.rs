@@ -7,12 +7,14 @@ use crate::tuning::*;
 use crate::world::signed_delta;
 
 /// Is a rider `ds` metres ahead and `dx` to the right inside the side-kick
-/// reach on `side` (-1 left, +1 right)? Only riders beside you: within
-/// [`SIDE_KICK_REACH`] along and out of your line. A Thunder Kick reaches
-/// twice as far sideways (not along).
+/// reach on `side` (-1 left, +1 right)? Only riders beside you or a little
+/// behind: at most [`SIDE_KICK_BEHIND`] behind and [`SIDE_KICK_AHEAD`] ahead,
+/// and out of your line. A Thunder Kick reaches twice as far sideways (not
+/// along).
 pub fn in_kick_reach(ds: f32, dx: f32, side: f32, thunder: bool) -> bool {
     let scale = if thunder { THUNDER_REACH } else { 1.0 };
-    ds.abs() <= SIDE_KICK_REACH && (SIDE_KICK_MIN..=SIDE_KICK_MAX * scale).contains(&(dx * side))
+    (-SIDE_KICK_BEHIND..=SIDE_KICK_AHEAD).contains(&ds)
+        && (SIDE_KICK_MIN..=SIDE_KICK_MAX * scale).contains(&(dx * side))
 }
 
 /// Which side a kick by a rider at (`s`, `x`) goes, given the positions of
@@ -118,8 +120,9 @@ impl Sim {
 
     /// The rider a player kicked at on their screen (`claim`, a rider id),
     /// if the server takes it: a mounted rider on the ground, other than
-    /// the kicker, within the kick's reach plus [`KICK_LEEWAY`] (and still
-    /// out of the kicker's line). Returns their index and side.
+    /// the kicker, within the kick's reach plus [`KICK_LEEWAY`] behind and
+    /// sideways (ahead no more than [`SIDE_KICK_AHEAD`], and still out of the
+    /// kicker's line). Returns their index and side.
     pub(super) fn claimed_target(
         &self,
         i: usize,
@@ -134,7 +137,7 @@ impl Sim {
         let scale = if thunder { THUNDER_REACH } else { 1.0 };
         let ds = signed_delta(me.s, other.s);
         let dx = other.x - me.x;
-        let near = ds.abs() <= SIDE_KICK_REACH + KICK_LEEWAY
+        let near = (-(SIDE_KICK_BEHIND + KICK_LEEWAY)..=SIDE_KICK_AHEAD).contains(&ds)
             && (SIDE_KICK_MIN / 2.0..=SIDE_KICK_MAX * scale + KICK_LEEWAY).contains(&dx.abs());
         near.then_some((j, dx.signum()))
     }

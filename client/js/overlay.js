@@ -392,15 +392,15 @@ export class Overlay {
 
 /// Whether a rider I could kick is on `side` (-1 left, +1 right) of me:
 /// mounted, on the ground (riders in the air can't be kicked) and inside
-/// the kick zone `[reach along the road, nearest, farthest sideways]`.
+/// the kick zone `[farthest behind me, farthest ahead, nearest, farthest sideways]`.
 /// Used by the riding tips.
-export function kickTargetOn(side, me, riders, [sideReach, sideMin, sideMax]) {
+export function kickTargetOn(side, me, riders, [behind, ahead, sideMin, sideMax]) {
   if (!me.mounted) return false;
   return riders.some((r) => {
     if (r.id === me.id || !r.mounted || r.height !== 0) return false;
     const ds = r.s - me.s;
     const dx = (r.x - me.x) * side;
-    return Math.abs(ds) <= sideReach && dx >= sideMin && dx <= sideMax;
+    return ds >= -behind && ds <= ahead && dx >= sideMin && dx <= sideMax;
   });
 }
 

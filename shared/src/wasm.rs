@@ -812,7 +812,7 @@ impl Game {
     pub fn respawn_after(&self) -> f32 {
         tuning::RESPAWN_AFTER
     }
-    /// Kick reach, for the riding tips: `[reach_along, min_sideways, max_sideways]`
+    /// Kick reach, for the riding tips: `[behind, ahead, min_sideways, max_sideways]`
     /// (twice as far sideways with a Thunder Kick ready).
     pub fn kick_zone(&self) -> Vec<f32> {
         let scale = if self.player().thunder {
@@ -821,7 +821,8 @@ impl Game {
             1.0
         };
         vec![
-            tuning::SIDE_KICK_REACH,
+            tuning::SIDE_KICK_BEHIND,
+            tuning::SIDE_KICK_AHEAD,
             tuning::SIDE_KICK_MIN,
             tuning::SIDE_KICK_MAX * scale,
         ]

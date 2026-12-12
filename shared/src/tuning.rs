@@ -74,16 +74,23 @@ pub const RESPAWN_AFTER: f32 = 5.0;
 // ---- Side kick -------------------------------------------------------------
 
 /// A side kick lands the tick it is pressed (M15) and hits a rider beside
-/// you: at most this far ahead/behind (the horses, 2.7 m long, overlap by
-/// more than half; Dec 2026, was 1.2 m and then a 45° cone)…
-pub const SIDE_KICK_REACH: f32 = 1.5;
+/// you or a little behind: at most this far behind you (the horses, 2.7 m
+/// long, overlap by more than half; Dec 2026, was 1.2 m and then a 45° cone)…
+pub const SIDE_KICK_BEHIND: f32 = 1.5;
+/// …and at most this far ahead of you, online too (the lag allowance,
+/// [`KICK_LEEWAY`], doesn't add to it): you can only be kicked by a rider
+/// beside you or ahead, whom you can see (user, 2026-12-12: "when someone
+/// is behind me he can kick me still ... u never understand what happen";
+/// was 1.5 m, 2.5 m online)…
+pub const SIDE_KICK_AHEAD: f32 = 0.5;
 /// …and between these sideways distances on the kicking side (a rider in
 /// your line, less than 0.6 m out, is in front or behind, not beside).
 pub const SIDE_KICK_MIN: f32 = 0.6;
 pub const SIDE_KICK_MAX: f32 = 3.0;
 /// Online, a kick names the rider the player kicked at on their screen; the
 /// server accepts it while that rider is within the reach plus this much
-/// (metres, along and sideways), so a little lag never costs a kick.
+/// (metres, behind and sideways; not ahead, see [`SIDE_KICK_AHEAD`]), so a
+/// little lag rarely costs a kick.
 pub const KICK_LEEWAY: f32 = 1.0;
 /// Kick animation length.
 pub const KICK_DURATION: f32 = 0.4;
@@ -289,7 +296,7 @@ pub const ROCKET_TTL: f32 = 2.5;
 /// Shield: blocks one kick, landing, vine or rocket, or runs out after this long.
 pub const SHIELD_TIME: f32 = 6.0;
 /// Thunder Kick (the horse kicks) multiplies the kick's sideways reach by
-/// this; the reach along stays [`SIDE_KICK_REACH`] (beside only, Dec 2026).
+/// this; the reach along stays [`SIDE_KICK_BEHIND`] / [`SIDE_KICK_AHEAD`] (beside only, Dec 2026).
 pub const THUNDER_REACH: f32 = 2.0;
 /// A rider thrown by a Thunder Kick lies stunned this long (instead of
 /// [`FALL_STUN`]).
