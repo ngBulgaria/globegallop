@@ -1,7 +1,8 @@
 # syntax=docker/dockerfile:1
 
 # ---- Stage 1: build the server binary and the client WASM package ----
-FROM rust:1-slim-trixie AS build
+# The Rust of rust-toolchain.toml (check.sh makes sure they agree).
+FROM rust:1.100.1-slim-trixie AS build
 
 # The checksums are those of this version's release: change them with it
 # (sha256sum of wasm-pack-v<version>-<arch>-unknown-linux-musl.tar.gz).
