@@ -27,7 +27,7 @@ pub use crate::watch::WatchPick;
 
 /// Bump whenever any message type changes in an incompatible way.
 /// The server answers a mismatching client with [`ServerMsg::UpdateRequired`].
-pub const PROTOCOL_VERSION: u32 = 26;
+pub const PROTOCOL_VERSION: u32 = 27;
 
 /// Players receive riders, orbs and spell objects within this distance
 /// (metres along the road).
@@ -163,7 +163,9 @@ pub struct Snapshot {
     pub around: Surroundings,
     /// This player's full state, for client-side prediction.
     pub you: Rider,
-    /// Other riders within the interest radius.
+    /// Other riders within the interest radius (packed on the wire, see
+    /// [`packed_riders`]).
+    #[serde(with = "packed_riders")]
     pub riders: Vec<RiderView>,
     /// This tick's events involving this player or riders in view.
     pub events: Vec<Event>,
@@ -235,6 +237,140 @@ impl From<&Rider> for RiderView {
             streak: r.streak as u32,
             effects: r.effects(),
         }
+    }
+}
+
+/// Riders on the wire (M27 D): about 14 bytes for a galloping rider instead of
+/// 55. Lengths in centimetres, speeds in cm/s, kick time in ms; each road
+/// position counts from the rider before (the first from 0), the horse's from
+/// its rider. The horse is sent only where it isn't its rider, the kick only
+/// while kicking (zeros otherwise: unused then), the height only above the
+/// road. Drawing and kick aim use these views; prediction uses `you`, sent in
+/// full.
+mod packed_riders {
+    use serde::{Deserialize, Deserializer, Serialize, Serializer};
+
+    use super::RiderView;
+    use crate::rider::Gait;
+
+    #[derive(Serialize, Deserialize)]
+    struct PackedRider {
+        id: u32,
+        /// Road position, cm after the rider before's.
+        ds: i64,
+        x: i16,
+        speed: i16,
+        /// Bits 0-1 the gait; then mounted, running, kicking, airborne.
+        flags: u8,
+        /// Where the horse isn't its rider: (road position in cm from the
+        /// rider's, x, speed).
+        horse: Option<(i32, i16, i16)>,
+        /// While kicking: (ms into the kick, side -1 or +1).
+        kick: Option<(u16, i8)>,
+        /// Above the road: cm.
+        height: Option<i16>,
+        streak: u32,
+        effects: u8,
+    }
+
+    const MOUNTED: u8 = 4;
+    const RUNNING: u8 = 8;
+    const KICKING: u8 = 16;
+    const AIRBORNE: u8 = 32;
+
+    fn cm(m: f64) -> i64 {
+        (m * 100.0).round() as i64
+    }
+
+    /// Metres (or m/s) to centimetres; out of range saturates.
+    fn cm16(m: f32) -> i16 {
+        (m * 100.0).round() as i16
+    }
+
+    fn m16(cm: i16) -> f32 {
+        cm as f32 / 100.0
+    }
+
+    fn pack(r: &RiderView, before: i64) -> PackedRider {
+        let s = cm(r.s);
+        let (x, speed) = (cm16(r.x), cm16(r.speed));
+        let horse = (
+            (cm(r.horse_s) - s) as i32,
+            cm16(r.horse_x),
+            cm16(r.horse_speed),
+        );
+        let flag = |on: bool, bit: u8| if on { bit } else { 0 };
+        PackedRider {
+            id: r.id,
+            ds: s - before,
+            x,
+            speed,
+            flags: r.gait as u8
+                | flag(r.mounted, MOUNTED)
+                | flag(r.running, RUNNING)
+                | flag(r.kicking, KICKING)
+                | flag(r.airborne, AIRBORNE),
+            horse: (horse != (0, x, speed)).then_some(horse),
+            kick: r.kicking.then(|| {
+                (
+                    (r.kick_time * 1000.0).round() as u16,
+                    if r.kick_side < 0.0 { -1 } else { 1 },
+                )
+            }),
+            height: (cm16(r.height) != 0).then(|| cm16(r.height)),
+            streak: r.streak,
+            effects: r.effects,
+        }
+    }
+
+    fn unpack(p: &PackedRider, s_cm: i64) -> RiderView {
+        let s = s_cm as f64 / 100.0;
+        let (horse_ds, horse_x, horse_speed) = p.horse.unwrap_or((0, p.x, p.speed));
+        let (kick_ms, kick_side) = p.kick.unwrap_or((0, 0));
+        RiderView {
+            id: p.id,
+            s,
+            x: m16(p.x),
+            speed: m16(p.speed),
+            gait: match p.flags & 3 {
+                0 => Gait::Walk,
+                1 => Gait::Trot,
+                2 => Gait::Canter,
+                _ => Gait::Gallop,
+            },
+            mounted: p.flags & MOUNTED != 0,
+            running: p.flags & RUNNING != 0,
+            horse_s: (s_cm + horse_ds as i64) as f64 / 100.0,
+            horse_x: m16(horse_x),
+            horse_speed: m16(horse_speed),
+            kicking: p.flags & KICKING != 0,
+            kick_time: kick_ms as f32 / 1000.0,
+            kick_side: kick_side as f32,
+            airborne: p.flags & AIRBORNE != 0,
+            height: m16(p.height.unwrap_or(0)),
+            streak: p.streak,
+            effects: p.effects,
+        }
+    }
+
+    pub fn serialize<S: Serializer>(riders: &[RiderView], ser: S) -> Result<S::Ok, S::Error> {
+        let mut before = 0;
+        ser.collect_seq(riders.iter().map(|r| {
+            let p = pack(r, before);
+            before = cm(r.s);
+            p
+        }))
+    }
+
+    pub fn deserialize<'de, D: Deserializer<'de>>(de: D) -> Result<Vec<RiderView>, D::Error> {
+        let mut s = 0i64;
+        Ok(Vec::<PackedRider>::deserialize(de)?
+            .iter()
+            .map(|p| {
+                s = s.wrapping_add(p.ds);
+                unpack(p, s)
+            })
+            .collect())
     }
 }
 
@@ -324,7 +460,12 @@ mod tests {
                 wake: 200,
             },
             you,
-            riders: vec![RiderView::from(&other)],
+            // Whole centimetres and not kicking: the kick side (unused
+            // then) is the one field that doesn't come back as it was.
+            riders: vec![RiderView {
+                kick_side: 0.0,
+                ..RiderView::from(&other)
+            }],
             events: vec![
                 Event::Unseat {
                     by: 4,
@@ -443,12 +584,8 @@ mod tests {
         }
     }
 
-    #[test]
-    fn snapshot_with_30_riders_stays_small() {
-        let riders: Vec<RiderView> = (0..30)
-            .map(|i| RiderView::from(&Rider::new(i, 4_000_000.0 + i as f64, 0.0)))
-            .collect();
-        let snap = Snapshot {
+    fn snapshot_with(riders: Vec<RiderView>) -> Snapshot {
+        Snapshot {
             tick: 1_000_000,
             ack_seq: 50_000,
             around: Surroundings::default(),
@@ -463,9 +600,122 @@ mod tests {
             names: vec![],
             standings: Standings::default(),
             race: None,
+        }
+    }
+
+    fn snapshot_bytes(riders: Vec<RiderView>) -> usize {
+        encode(&ServerMsg::Snapshot(Box::new(snapshot_with(riders))))
+            .unwrap()
+            .len()
+    }
+
+    /// 100 riders galloping close together, far down the road, as a server
+    /// sends them.
+    fn pack_of_100() -> Vec<RiderView> {
+        (0..100)
+            .map(|i| {
+                let mut r = Rider::new(i, 4_000_000.0 + 1.7 * i as f64, -3.0 + 0.06 * i as f32);
+                r.speed = 17.3 + 0.01 * i as f32;
+                r.horse_speed = r.speed;
+                r.gait = Gait::Gallop;
+                r.streak = (i % 4) as f64;
+                RiderView::from(&r)
+            })
+            .collect()
+    }
+
+    #[test]
+    fn a_galloping_rider_takes_a_quarter_of_the_old_bytes() {
+        let riders = pack_of_100();
+        // As riders went before v27: every field in full.
+        let old = encode(
+            &riders
+                .iter()
+                .map(|r| {
+                    (
+                        (r.id, r.s, r.x, r.speed, r.gait, r.mounted, r.running),
+                        (r.horse_s, r.horse_x, r.horse_speed),
+                        (r.kicking, r.kick_time, r.kick_side, r.airborne, r.height),
+                        (r.streak, r.effects),
+                    )
+                })
+                .collect::<Vec<_>>(),
+        )
+        .unwrap()
+        .len();
+        let per_rider = (snapshot_bytes(riders) - snapshot_bytes(vec![])) as f32 / 100.0;
+        assert!(per_rider <= 14.0, "{per_rider} bytes a rider");
+        assert!(
+            per_rider * 100.0 <= old as f32 / 3.0,
+            "{per_rider} a rider, before {old} for 100"
+        );
+    }
+
+    /// Every field comes back to the centimetre (cm/s, ms), whatever state
+    /// the rider is in.
+    #[test]
+    fn rider_views_survive_the_wire() {
+        let mut riders = pack_of_100();
+        let mut thrown = Rider::new(500, 12_345_678.91, 2.34);
+        thrown.knock_off();
+        thrown.speed = 4.2;
+        thrown.running = true;
+        thrown.horse_s = thrown.s + 37.25;
+        thrown.horse_x = -4.5;
+        thrown.horse_speed = 9.75;
+        let mut kicking = RiderView::from(&Rider::new(7, 3.0, -1.0));
+        kicking.kicking = true;
+        kicking.kick_time = 0.123;
+        kicking.kick_side = -1.0;
+        let mut flying = RiderView::from(&Rider::new(8, 0.0, 0.0));
+        flying.airborne = true;
+        flying.height = 2.71;
+        flying.effects = 1 | 16;
+        flying.gait = Gait::Canter;
+        // Far behind the one before, then ahead again.
+        riders.extend([RiderView::from(&thrown), kicking, flying]);
+        riders.insert(0, RiderView::from(&Rider::new(9, 0.004, 0.0)));
+
+        let snap = match decode(
+            &encode(&ServerMsg::Snapshot(Box::new(snapshot_with(
+                riders.clone(),
+            ))))
+            .unwrap(),
+        )
+        .unwrap()
+        {
+            ServerMsg::Snapshot(s) => s,
+            other => panic!("{other:?}"),
         };
-        let bytes = encode(&ServerMsg::Snapshot(Box::new(snap))).unwrap();
-        assert!(bytes.len() < 2000, "{} bytes", bytes.len());
+        assert_eq!(snap.riders.len(), riders.len());
+        let near64 = |a: f64, b: f64| (a - b).abs() <= 0.005 + 1e-9;
+        let near = |a: f32, b: f32| (a - b).abs() <= 0.005 + 1e-6;
+        for (a, b) in riders.iter().zip(&snap.riders) {
+            assert!(
+                near64(a.s, b.s) && near64(a.horse_s, b.horse_s),
+                "{a:?}\n{b:?}"
+            );
+            assert!(near(a.x, b.x) && near(a.speed, b.speed), "{a:?}\n{b:?}");
+            assert!(
+                near(a.horse_x, b.horse_x) && near(a.horse_speed, b.horse_speed),
+                "{a:?}\n{b:?}"
+            );
+            assert!(near(a.height, b.height), "{a:?}\n{b:?}");
+            assert_eq!(
+                (
+                    a.id, a.gait, a.mounted, a.running, a.kicking, a.airborne, a.streak, a.effects
+                ),
+                (
+                    b.id, b.gait, b.mounted, b.running, b.kicking, b.airborne, b.streak, b.effects
+                )
+            );
+            if a.kicking {
+                assert!((a.kick_time - b.kick_time).abs() <= 0.0005 && a.kick_side == b.kick_side);
+            }
+        }
+        let thrown = snap.riders.iter().find(|r| r.id == 500).unwrap();
+        assert!(!thrown.mounted && thrown.running);
+        assert_eq!(thrown.horse_s, 12_345_678.91 + 37.25);
     }
 
     #[test]
