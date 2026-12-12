@@ -98,13 +98,14 @@ fn kick_started(events: &[Event]) -> bool {
 
 #[test]
 fn side_kick_hits_alongside_on_either_side() {
-    // Level, a lane over, and overlapping by more than half a horse
-    // ahead or behind: all beside you.
+    // Level, a lane over, a head ahead, or overlapping by more than half a
+    // horse behind: all beside you.
     for other in [
         (100.5, 1.6),
         (100.5, -1.6),
-        (101.3, 1.0),
+        (100.4, 1.0),
         (98.8, -0.8),
+        (98.5, 1.2),
         (100.0, 2.8),
     ] {
         let mut sim = straight_sim();
@@ -130,6 +131,10 @@ fn side_kick_misses_in_your_line_too_far_ahead_and_behind() {
         (104.0, 1.5),
         (101.8, 1.5),
         (98.2, -1.5),
+        // A kicker more than a head behind can't reach: you only get kicked
+        // by riders you can see.
+        (100.8, 1.5),
+        (101.3, -1.0),
     ] {
         let mut sim = straight_sim();
         pair(&mut sim, (100.0, 0.0), other);
@@ -140,21 +145,23 @@ fn side_kick_misses_in_your_line_too_far_ahead_and_behind() {
 #[test]
 fn a_kick_at_the_rider_on_screen_counts_within_the_leeway() {
     let kick = [with(Input::KICK, 0), trot()];
-    // B is 2.2 m ahead on the server (out of reach) but was beside A on
+    // B is 2.2 m behind on the server (out of reach) but was beside A on
     // A's screen: the claim is taken, and aims the kick at B's side.
     let mut sim = straight_sim();
-    let (a, b) = pair(&mut sim, (100.0, 0.0), (102.2, -1.5));
+    let (a, b) = pair(&mut sim, (100.0, 0.0), (97.8, -1.5));
     let events = sim.step_claimed(&kick, &[Some(b), None]);
     assert!(unseated(&events, a, b, UnseatHow::Kick));
     assert_eq!(sim.riders[0].kick_side, -1.0);
     // Without the claim it is a miss.
     let mut sim = straight_sim();
-    pair(&mut sim, (100.0, 0.0), (102.2, -1.5));
+    pair(&mut sim, (100.0, 0.0), (97.8, -1.5));
     assert!(!was_hit(&sim.step(&kick)));
-    // Beyond the leeway, in A's line, in the air, or A itself: the
-    // claim is ignored (and nobody else is in reach).
+    // Beyond the leeway, more than a head ahead (no leeway that way), in
+    // A's line, in the air, or A itself: the claim is ignored (and nobody
+    // else is in reach).
     for (other, airborne, claim_self) in [
-        ((103.0, 1.5), false, false),
+        ((97.0, 1.5), false, false),
+        ((100.7, 1.5), false, false),
         ((100.5, 0.2), false, false),
         ((100.0, 1.5), true, false),
         ((110.0, 1.5), false, true),
@@ -1082,7 +1089,7 @@ fn thunder_kick_reaches_twice_as_far_sideways_and_breaks_shields() {
     assert!(sim.rider(b).unwrap().is_mounted());
     // Beside, far out, with a Thunder Kick, through a shield.
     let mut sim = straight_sim();
-    let (a, b) = pair(&mut sim, (100.0, 0.0), (101.0, 4.0));
+    let (a, b) = pair(&mut sim, (100.0, 0.0), (99.0, 4.0));
     sim.riders[0].held = Some(Spell::Thunder);
     sim.riders[1].shield = SHIELD_TIME;
     assert!(cast(&mut sim).contains(&Event::SpellCast {

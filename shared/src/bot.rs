@@ -715,7 +715,7 @@ fn orb_ahead(sim: &Sim, me: usize, look: f32) -> Option<(f32, f32)> {
 mod tests {
     use super::*;
     use crate::sim::{Event, UnseatHow};
-    use crate::tuning::SIDE_KICK_REACH;
+    use crate::tuning::SIDE_KICK_BEHIND;
     use crate::world::World;
 
     fn run_bots(sim: &mut Sim, bots: &mut [Bot], ticks: usize) -> Vec<Event> {
@@ -886,7 +886,7 @@ mod tests {
                 slingshots += 1;
             }
             let ahead = signed_delta(sim.riders[1].s, sim.riders[0].s);
-            level |= ahead.abs() < SIDE_KICK_REACH;
+            level |= ahead.abs() < SIDE_KICK_BEHIND;
         }
         // It sat dead centre in the wake, then slung itself out level with
         // them (where kicks reach) or past.
