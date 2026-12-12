@@ -462,6 +462,17 @@ export class Track {
     return a + (p.heights[i + 1] - a) * t;
   }
 
+  /// Road slope (rise per metre) at s, blended from one 5 m segment's to the
+  /// next's between their middles (M24 C): for tilting what stands on the
+  /// road, which would otherwise jump at every segment.
+  smoothSlope(s) {
+    const u = s / this.segLen - 0.5;
+    const k = Math.floor(u);
+    const a = this.roadSlope((k + 0.5) * this.segLen);
+    const b = this.roadSlope((k + 1.5) * this.segLen);
+    return a + (b - a) * (u - k);
+  }
+
   /// Road slope (rise per metre) at s.
   roadSlope(s) {
     const { p, i } = this.locate(s);

@@ -9,7 +9,11 @@ import { hash01, mix } from "./track.js";
 
 // The sun's direction. The world never turns (the floating origin only moves
 // it), so this is the same in the world and in the sky's own frame.
-const SUN = new THREE.Vector3(-0.45, 0.62, -0.64).normalize();
+export const SUN = new THREE.Vector3(-0.45, 0.62, -0.64).normalize();
+/// Which way shadows fall on the ground (x, z; length 1), and how far they
+/// reach per metre of height (the sun is about 38° up).
+export const SHADOW_DIR = [-SUN.x / Math.hypot(SUN.x, SUN.z), -SUN.z / Math.hypot(SUN.x, SUN.z)];
+export const SHADOW_REACH = Math.hypot(SUN.x, SUN.z) / SUN.y;
 const CLOUDS = 16;
 const CLOUD_DRIFT = 0.003; // rad/s the clouds drift round (about 2.5 m/s at their distance)
 const CAMERA_UP = 5; // m the camera rides above the road (render.js CAMERA_HEIGHT)

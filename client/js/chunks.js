@@ -13,6 +13,7 @@
 
 import * as THREE from "../vendor/three/three.module.js";
 import { FLAT, TERRAIN_EDGE, WATER_DOWN, hash, mix, toLinear, wrap } from "./track.js";
+import { SHADOW_DIR } from "./sky.js";
 import { BOX, FLEX, MeshBuilder, OBJECTS, REGION_SCENERY, ShadowBuilder } from "./scenery.js";
 import {
   MAX_TUFTS, REGION_TUFTS, TUFT_FAR, TUFT_GONE, TUFT_NEAR, WATER_PERIOD, tuftCount, tuftGeometry, tuftMesh,
@@ -734,7 +735,10 @@ export class Chunks {
       const r = OBJECTS[kind](b, p.x, y, p.z, size, yaw, pal, h, Math.abs(x) - edge);
       b.bend(0);
       // Shadows lie flat, so only on the flat field (not up the valley walls).
-      if (r > 0 && Math.abs(x) < FLAT + 4) shadows.add(p.x, y + 0.06, p.z, r * 1.25, r * 1.25, yaw);
+      // A little away from the sun (M24 C).
+      if (r > 0 && Math.abs(x) < FLAT + 4) {
+        shadows.add(p.x + SHADOW_DIR[0] * r * 0.5, y + 0.06, p.z + SHADOW_DIR[1] * r * 0.5, r * 1.25, r * 1.25, yaw);
+      }
     };
   }
 

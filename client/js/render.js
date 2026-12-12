@@ -9,14 +9,15 @@
 // so float precision is the same anywhere on the 20 km loop.
 
 import * as THREE from "../vendor/three/three.module.js";
-import { FOREST, SNOW, Track, WATER_DOWN, hash } from "./track.js";
+import { FOREST, SNOW, Track, WATER_DOWN, hash, mix } from "./track.js";
 import { Chunks } from "./chunks.js";
 import { BillboardArt } from "./billboards.js";
 import { MeshBuilder, OBJECTS, RAMP } from "./scenery.js";
-import { Sky, installAir } from "./sky.js";
+import { SHADOW_DIR, SHADOW_REACH, Sky, installAir } from "./sky.js";
 import { FX_SHIELD, FX_SLINGSHOT, FX_STUMBLE, FX_THUNDER, FX_THUNDER_KICK, FX_WIND, Overlay, WAKE } from "./overlay.js";
 import {
-  Parts, buildModels, createCow, createHorse, createPerson, lookFor, paint, poseCow, poseHorse, posePerson, setDetail,
+  Parts, buildModels, createCow, createHorse, createPerson, lookFor, paint, poseCow, poseHorse, posePerson, rim,
+  setDetail,
 } from "./models.js";
 import { AutoQuality, ratiosFor } from "./quality.js";
 import { WIND_CALM, WIND_RAIN, swaying, tuftGeometry, tuftMaterial, tuftMesh, waterMaterial, wind } from "./nature.js";
@@ -80,7 +81,21 @@ const ROCKET_UP = 1.6; // m above the road
 const SMOKE_EVERY = 0.03; // s between trail puffs
 const PHASE_FALLING = 0;
 const PHASE_DOWN = 1;
-const MAX_SHADOWS = 160;
+const MAX_SHADOWS = 256;
+// A horse's shadow (M24 C): a soft one under it, nudged away from the sun,
+// and a longer, fainter one cast away from the sun, reaching farther the
+// higher it jumps.
+const SHADOW_NUDGE = 0.3; // m
+const CAST_FROM = 1.0; // m from the horse to the middle of its cast shadow
+const RIM = 0.3; // strength of the rim light round riders (models.js rim), by the sky's colour
+// Hoof dust (M24 C) from horses at a canter or gallop near the camera: how
+// much by region kind (as PALETTES; 0: a paved road raises none), coloured
+// like the road (snow: like snow); splashes in rain, spatters in mud.
+const DUST = [1, 1.3, 1.1, 0.6, 0, 0.3, 1];
+const DUST_NEAR = 40; // m from the player
+const DUST_RATE = 9; // puffs a second at a gallop (half at a canter)
+const DUST_MAX = 40; // puffs on screen at most
+const SPLASH = "196, 208, 222";
 const NAME_FULL = 40; // m: name tags are fully visible up to here
 const NAME_GONE = 70; // m: and faded out here
 const COARSE_POINTER = matchMedia("(pointer: coarse)");
@@ -363,6 +378,12 @@ export class Renderer {
     this.uncover(built, view.playing);
     this.sky.update(0, this.camY, 0, 0, track.lowest, track.paletteAt(meU), this.scene.fog);
     this.sky.drift(frameDt);
+    const pal = track.paletteAt(meU);
+    if (pal !== this.rimPalette) {
+      this.rimPalette = pal;
+      const c = pal.srgb.skyHorizon;
+      rim.color.value.setRGB(c[0] / 255, c[1] / 255, c[2] / 255, THREE.SRGBColorSpace).multiplyScalar(RIM);
+    }
     // The wind: plants, tufts and rivers move on; it blows harder in rain.
     wind.time.value += frameDt;
     const gale = WIND_CALM + (WIND_RAIN - WIND_CALM) * (view.rain ?? 0);
@@ -370,6 +391,7 @@ export class Renderer {
 
     this.blobCount = 0;
     this.drawRiders(view, now);
+    this.kickUpDust(view, frameDt);
     this.drawOrbs(view.orbs ?? [], now);
     this.drawVines(view.entities ?? []);
     this.drawHazards(view.entities ?? []);
@@ -389,6 +411,7 @@ export class Renderer {
     this.sites = road.between("sites", camU - 100, camU + TREE_DRAW + 100);
     // A running herd in view (200 m) is up to ~270 m short of its spot.
     this.herdSpots = road.between("stampedes", camU - 100, camU + 500);
+    this.mud = road.between("obstacles", camU - DUST_NEAR, camU + DUST_NEAR * 2).filter((o) => o.kind === 1);
   }
 
   /// Where road position s, x m sideways and `up` m above the road lands,
@@ -417,7 +440,7 @@ export class Renderer {
   placeObject(obj, s, x, up, yaw = 0, roll = 0) {
     const p = this.at(s, x, up);
     obj.position.set(p.x, p.y, p.z);
-    obj.rotation.set(up > 0.05 ? 0 : Math.atan(this.track.roadSlope(s)), -p.th + yaw, roll);
+    obj.rotation.set(up > 0.05 ? 0 : Math.atan(this.track.smoothSlope(s)), -p.th + yaw, roll);
     return p;
   }
 
@@ -425,10 +448,52 @@ export class Renderer {
   blob(s, x, rx, rz, yaw = 0) {
     if (this.blobCount >= MAX_SHADOWS) return;
     const p = this.at(s, x, 0.04);
-    this.e.set(Math.atan(this.track.roadSlope(s)), -p.th + yaw, 0);
+    this.e.set(Math.atan(this.track.smoothSlope(s)), -p.th + yaw, 0);
     this.q.setFromEuler(this.e);
     this.m.compose(this.v.set(p.x, p.y, p.z), this.q, this.sc.set(rx, 1, rz));
     this.blobs.setMatrixAt(this.blobCount++, this.m);
+  }
+
+  /// A horse's shadows at s, x (`height` m up, `shrink` 0-1 in the air,
+  /// facing `yaw`): the soft one under it and the one it casts away from the sun.
+  horseShadow(s, x, height, shrink, yaw) {
+    const th = this.at(s, x, 0).th;
+    // The shadow's way in the road's terms: along it and to the right.
+    const along = SHADOW_DIR[0] * Math.sin(th) - SHADOW_DIR[1] * Math.cos(th);
+    const across = SHADOW_DIR[0] * Math.cos(th) + SHADOW_DIR[1] * Math.sin(th);
+    this.blob(s + along * SHADOW_NUDGE, x + across * SHADOW_NUDGE, 0.55 * shrink, 1.25 * shrink, yaw);
+    const reach = CAST_FROM + height * SHADOW_REACH;
+    this.blob(s + along * reach, x + across * reach, 0.42 * shrink, 1.0, -Math.atan2(across, along));
+  }
+
+  /// Hoof dust behind horses at a canter or gallop near the player (see DUST).
+  kickUpDust(view, dt) {
+    if (dt <= 0) return;
+    let live = 0;
+    for (const p of this.overlay.particles) if (p.type === "dust") live++;
+    const meU = this.camU + CAMERA_BACK;
+    const { a, b, u } = this.track.regionMix(meU);
+    const kind = u < 0.5 ? a : b;
+    const pal = this.track.paletteAt(meU).srgb;
+    const rgb = (c) => c.map(Math.round).join(", ");
+    const dust = rgb(kind === SNOW ? pal.snow : mix(pal.road, [255, 255, 255], 0.25));
+    const wet = (view.rain ?? 0) > 0.5;
+    for (const r of view.riders) {
+      if (!r.mounted || r.height > 0 || r.gait < 2 || Math.abs(r.s - meU) > DUST_NEAR) continue;
+      const muddy = this.mud.some((o) => r.s >= o.s && r.s <= o.s + o.len && r.x >= o.xMin && r.x <= o.xMax);
+      const amount = muddy ? 1.2 : wet ? 0.8 : DUST[kind];
+      const anim = this.anim.get(r.id);
+      anim.dust = Math.min(2, (anim.dust ?? 0) + dt * DUST_RATE * amount * (r.gait === 3 ? 1 : 0.5));
+      for (; anim.dust >= 1; anim.dust--) {
+        if (live >= DUST_MAX) continue;
+        live++;
+        this.overlay.add({
+          type: "dust", s: r.s - 0.7 - Math.random() * 0.5, x: r.x + (Math.random() - 0.5) * 0.6,
+          life: wet && !muddy ? 0.35 : 0.6, size: (0.35 + Math.random() * 0.25) * (wet && !muddy ? 0.7 : 1),
+          color: muddy ? rgb(pal.mud) : wet ? SPLASH : dust,
+        });
+      }
+    }
   }
 
   /// Is (s, x) over the hole of a broken bridge (off its beam)?
@@ -480,8 +545,7 @@ export class Renderer {
           kickSide: r.kickSide, horseKick: (fx & FX_THUNDER_KICK) !== 0, time: now + r.id,
         });
         entry.person.visible = false;
-        const shrink = Math.max(0.4, 1 - r.height * 0.15);
-        this.blob(r.s, r.x, 0.55 * shrink, 1.25 * shrink, a.yaw);
+        this.horseShadow(r.s, r.x, lift, Math.max(0.4, 1 - lift * 0.15), a.yaw);
       } else {
         // A horse that just lost its rider rears up once.
         const rear = a.downFor < HORSE_REAR_TIME ? Math.sin((a.downFor / HORSE_REAR_TIME) * Math.PI) : 0;
@@ -492,7 +556,7 @@ export class Renderer {
           phase: a.horsePhase, gait: gaitForSpeed(r.horseSpeed), speed: r.horseSpeed, rear, riderless: true,
           time: now + r.id,
         });
-        if (!sunk) this.blob(r.horseS, r.horseX, 0.55, 1.25);
+        if (!sunk) this.horseShadow(r.horseS, r.horseX, 0, 1, 0);
         const back = r.horseS - r.s < 0;
         const mode = a.spin ? "tumble" : r.running ? "run" : "lie";
         this.placeObject(entry.person, r.s, r.x, sunk, mode === "run" && back ? Math.PI : 0);

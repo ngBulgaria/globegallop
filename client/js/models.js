@@ -390,7 +390,18 @@ export function buildModels() {
 
 /// The colours of a look by the names the shapes use.
 const colorsOf = (look) => ({ ...look, sock: look.socks ? SOCK : look.dark });
+/// A soft rim of light round horses, riders and cattle (M24 C), so they stand
+/// out from the ground behind them: render.js sets its colour by region.
+export const rim = { color: { value: new THREE.Color(0.3, 0.3, 0.3) } };
 const material = new THREE.MeshLambertMaterial({ vertexColors: true });
+material.onBeforeCompile = (shader) => {
+  shader.uniforms.rimColor = rim.color;
+  shader.fragmentShader = shader.fragmentShader
+    .replace("#include <common>", "#include <common>\nuniform vec3 rimColor;")
+    .replace("#include <envmap_fragment>", `#include <envmap_fragment>
+float rimFacing = 1.0 - saturate( dot( normal, normalize( vViewPosition ) ) );
+outgoingLight += rimColor * rimFacing * rimFacing * rimFacing;`);
+};
 
 function skinned(model, look, key, defs) {
   const bones = defs.map(() => new THREE.Bone());
@@ -478,9 +489,12 @@ export function poseHorse(mesh, o) {
   body.position.y += Math.abs(s1) * BOUNCE[g] * (1 - tuck) + rear * 0.4;
   body.rotation.x = s1 * ROCK[g] * (1 - tuck) + rear * 0.75;
   bones[B.neck].rotation.x = -s1 * [0.04, 0.05, 0.12, 0.14][g] - (g >= 2 ? 0.12 : 0) + rear * 0.3;
+  // The tail lifts and streams with speed, bounces with the stride and
+  // flicks now and then (M24 C).
   const tail = bones[B.tail];
-  tail.rotation.x = -[0.15, 0.25, 0.5, 0.75][g] - tuck * 0.4;
-  tail.rotation.z = Math.sin(o.phase * 0.5) * 0.15;
+  const pace = Math.min(1, (o.speed ?? 0) / 20);
+  tail.rotation.x = -[0.15, 0.25, 0.5, 0.75][g] - pace * 0.25 - tuck * 0.4 + Math.sin(o.phase * 2 + 1) * 0.07 * pace;
+  tail.rotation.z = Math.sin(o.phase * 0.5) * 0.15 + Math.sin((o.time ?? 0) * 6.3) * Math.sin((o.time ?? 0) * 0.9) * 0.1 * pace;
 
   for (let k = 0; k < 4; k++) {
     const t = (((cycle + LEG_OFFSETS[g][k]) % 1) + 1) % 1;
