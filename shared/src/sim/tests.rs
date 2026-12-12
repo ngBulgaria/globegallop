@@ -1395,6 +1395,25 @@ fn a_herd_charges_at_riders_and_throws_off_whoever_is_in_its_path_even_jumping()
 }
 
 #[test]
+fn a_herd_never_sets_off_on_top_of_a_rider() {
+    let mut sim = hazard_sim(herd(1000.0, 1.0, true));
+    // b is in range, but a is too close to react: it waits.
+    riders(&mut sim, &[(1000.0 - 20.0, 0.0), (900.0, 0.0)]);
+    pace_all(&mut sim, 0.0);
+    sim.step(&[stand(); 2]);
+    assert!(sim.entities.is_empty());
+    // a just went past its spot, where the herd would appear: it still waits.
+    sim.riders[0].s = 1000.0 + 10.0;
+    sim.step(&[stand(); 2]);
+    assert!(sim.entities.is_empty());
+    // a is well past (or far enough before): it charges.
+    sim.riders[0].s = 1000.0 + STAMPEDE_DEPTH as f64 + 5.0;
+    sim.step(&[stand(); 2]);
+    assert_eq!(sim.entities.len(), 1);
+    assert!(sim.riders.iter().all(|r| r.is_mounted()));
+}
+
+#[test]
 fn a_herd_runs_its_course_leaves_the_road_and_comes_back_later() {
     let mut sim = hazard_sim(herd(1000.0, -1.0, false));
     riders(&mut sim, &[(900.0, 0.0)]);
