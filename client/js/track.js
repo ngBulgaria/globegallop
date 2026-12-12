@@ -24,6 +24,7 @@ const STEPPE = {
   hill: [150, 158, 92],
   grassA: [148, 168, 80],
   grassB: [124, 150, 66],
+  grassDry: [188, 170, 98], // dry patches (M24 B): straw
   verge: [170, 150, 100],
   rumbleA: [238, 232, 216],
   rumbleB: [178, 70, 52],
@@ -85,6 +86,7 @@ export const PALETTES = [
     hill: [214, 150, 96],
     grassA: [228, 192, 130],
     grassB: [214, 174, 112],
+    grassDry: [206, 160, 104], // dry patches (M24 B): rust-red sand
     verge: [222, 184, 126],
     rumbleA: [244, 234, 212],
     rumbleB: [196, 96, 52],
@@ -111,6 +113,7 @@ export const PALETTES = [
     hill: [228, 234, 244],
     grassA: [236, 241, 247],
     grassB: [222, 229, 240],
+    grassDry: [204, 216, 236], // dry patches (M24 B): blue-white
     verge: [210, 210, 214],
     rumbleA: [250, 251, 255],
     rumbleB: [70, 112, 172],
@@ -139,6 +142,7 @@ export const PALETTES = [
     hill: [52, 100, 50],
     grassA: [64, 122, 54],
     grassB: [52, 106, 46],
+    grassDry: [92, 108, 52], // dry patches (M24 B): olive moss
     verge: [118, 104, 70],
     rumbleA: [232, 228, 212],
     rumbleB: [124, 84, 44],
@@ -167,6 +171,7 @@ export const PALETTES = [
     hill: [126, 130, 140],
     grassA: [150, 152, 158],
     grassB: [138, 140, 148],
+    grassDry: [140, 142, 150], // dry patches (M24 B): stained pavement
     verge: [104, 106, 114],
     rumbleA: [236, 240, 246],
     rumbleB: [30, 160, 220],
@@ -197,6 +202,7 @@ export const PALETTES = [
     hill: [170, 156, 128],
     grassA: [180, 166, 138],
     grassB: [166, 152, 126],
+    grassDry: [160, 146, 120], // dry patches (M24 B): worn paving
     verge: [140, 124, 100],
     rumbleA: [212, 206, 194],
     rumbleB: [118, 108, 98],
@@ -223,6 +229,7 @@ export const PALETTES = [
     hill: [130, 160, 80],
     grassA: [126, 170, 72],
     grassB: [108, 154, 62],
+    grassDry: [178, 170, 92], // dry patches (M24 B): hay
     verge: [160, 136, 92],
     rumbleA: [236, 228, 206],
     rumbleB: [140, 100, 60],

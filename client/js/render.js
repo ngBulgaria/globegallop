@@ -19,6 +19,7 @@ import {
   Parts, buildModels, createCow, createHorse, createPerson, lookFor, paint, poseCow, poseHorse, posePerson, setDetail,
 } from "./models.js";
 import { AutoQuality, ratiosFor } from "./quality.js";
+import { WIND_CALM, WIND_RAIN, swaying, tuftGeometry, tuftMaterial, tuftMesh, waterMaterial, wind } from "./nature.js";
 
 const DRAW_AHEAD = 1000; // m of road drawn ahead
 const DRAW_BEHIND = 40; // m behind the camera
@@ -46,6 +47,7 @@ const EXPOSURE = 1.08;
 const MAX_PIXEL_RATIO = 2;
 const MAX_PIXEL_RATIO_TOUCH = 1.5; // phones: fewer pixels, steadier frame rate
 const SHAKE_TIME = 0.35; // s
+const WIND_CHANGE = 0.5; // 1/s: how fast the wind rises with rain (and calms after)
 const STRIDE_BY_GAIT = [1.6, 2.2, 2.8, 3.4]; // m per gait cycle
 const RUN_STRIDE = 1.3; // m per running stride on foot
 const HORSE_REAR_TIME = 1.0; // s, a horse rears after losing its rider
@@ -147,13 +149,24 @@ export class Renderer {
   /// Readies what first shows up in the middle of a ride (a vine, a Fire
   /// Rocket): the browser prepares a material when it is first drawn, which
   /// would hold up that frame. The horses' shapes too.
+  /// (Only what is visible is compiled, so they are hidden after.) The
+  /// river and the grass tufts too.
   warmUp() {
     buildModels();
-    this.addVine().visible = false;
+    const vine = this.addVine();
     const rocket = rocketMesh().mesh;
-    rocket.visible = false;
-    this.scene.add(rocket);
+    const water = new THREE.Mesh(new THREE.PlaneGeometry(1, 1), this.materials.water);
+    water.geometry.setAttribute("waterAt", new THREE.Float32BufferAttribute(new Float32Array(8), 2));
+    const tufts = tuftMesh(tuftGeometry(), this.materials.tufts, [{ x: 0, y: 0, z: 0, yaw: 0, size: 1,
+      color: [1, 1, 1], bloom: [1, 1, 1] }]);
+    this.scene.add(rocket, water, tufts);
     this.gl.compile(this.scene, this.camera);
+    vine.visible = false;
+    rocket.visible = false;
+    this.scene.remove(water, tufts);
+    water.geometry.dispose();
+    tufts.geometry.dispose();
+    tufts.dispose();
   }
 
   /// Switches to another world (e.g. the server's after connecting).
@@ -350,6 +363,10 @@ export class Renderer {
     this.uncover(built, view.playing);
     this.sky.update(0, this.camY, 0, 0, track.lowest, track.paletteAt(meU), this.scene.fog);
     this.sky.drift(frameDt);
+    // The wind: plants, tufts and rivers move on; it blows harder in rain.
+    wind.time.value += frameDt;
+    const gale = WIND_CALM + (WIND_RAIN - WIND_CALM) * (view.rain ?? 0);
+    wind.strength.value += (gale - wind.strength.value) * Math.min(1, frameDt * WIND_CHANGE);
 
     this.blobCount = 0;
     this.drawRiders(view, now);
@@ -853,7 +870,11 @@ function makeMaterials(gl, billboardTexture) {
     decal: new THREE.MeshLambertMaterial({
       vertexColors: true, polygonOffset: true, polygonOffsetFactor: -2, polygonOffsetUnits: -2,
     }),
-    scenery: new THREE.MeshLambertMaterial({ vertexColors: true, side: THREE.DoubleSide }),
+    // River water: its glints drift (nature.js).
+    water: waterMaterial(),
+    // Plants sway in the wind (nature.js); buildings and posts stand still.
+    scenery: swaying(new THREE.MeshLambertMaterial({ vertexColors: true, side: THREE.DoubleSide })),
+    tufts: tuftMaterial(),
     // Billboard faces: lit boards, so not shaded nor tone mapped: the art
     // shows as drawn (fog still applies).
     billboard: new THREE.MeshBasicMaterial({ map: billboardTexture, toneMapped: false }),
