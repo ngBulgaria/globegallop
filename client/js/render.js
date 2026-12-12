@@ -10,7 +10,7 @@
 
 import * as THREE from "../vendor/three/three.module.js";
 import { FOREST, SNOW, Track, WATER_DOWN, hash, mix } from "./track.js";
-import { BUILD_NOW, Chunks, shadeFoot } from "./chunks.js";
+import { BUILD_NOW, Chunks, shadeFoot, startChunkWorker } from "./chunks.js";
 import { Dust } from "./dust.js";
 import { Glow } from "./glow.js";
 import { BillboardArt } from "./billboards.js";
@@ -124,9 +124,11 @@ export class Renderer {
   ///          kickZone, topSpeed, hazardNumbers ([fall, down, re-arm, tree
   ///          length, deck]), stampedeNumbers ([speed, depth, run, leave,
   ///          re-arm]), road (RoadData: the static world near you) }
-  /// options: { antialias (edge smoothing, MSAA; can't change later) }
-  constructor(canvas, world, { antialias = true } = {}) {
+  /// options: { antialias (edge smoothing, MSAA; can't change later),
+  /// worker (build the world in the chunk worker, M25 D2) }
+  constructor(canvas, world, { antialias = true, worker = true } = {}) {
     this.canvas = canvas;
+    this.chunkWorker = worker ? startChunkWorker() : null;
     this.stale = true; // the canvas was cleared (a new size): draw now, whatever else
     installAir(); // our fog, before any material is compiled
     this.gl = new THREE.WebGLRenderer({ canvas, antialias, powerPreference: "high-performance" });
@@ -245,7 +247,7 @@ export class Renderer {
     this.track = new Track(world);
     [this.fallTime, this.downTime, this.rearmTime, this.treeLength] = world.hazardNumbers ?? [1.4, 12, 25, 10];
     [this.herdSpeed, , this.herdRun, this.herdLeave, this.herdRearm] = world.stampedeNumbers ?? [10, 18, 25, 2, 30];
-    this.chunks = new Chunks(this.track, world, this.materials, this.statics);
+    this.chunks = new Chunks(this.track, world, this.materials, this.statics, this.chunkWorker);
     this.chunks.showTufts = this.look.tufts;
     this.chunks.castShadows = this.look.shadows >= SHADOWS_ALL;
     this.ramps = [];

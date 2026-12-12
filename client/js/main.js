@@ -42,7 +42,7 @@ app.game = first.game;
 app.world = worldOf(app.game);
 app.worldKey = first.key;
 try {
-  app.renderer = new Renderer($("view"), app.world, { antialias: options.antialias });
+  app.renderer = new Renderer($("view"), app.world, { antialias: options.antialias, worker: options.worker });
 } catch (err) {
   $("start-msg").textContent = "Sorry, this browser cannot show the game (it needs WebGL 2).";
   throw err;

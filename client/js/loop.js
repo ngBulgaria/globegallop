@@ -231,7 +231,7 @@ function countFrame(now) {
     const cap = pacer.every > 1 ? ` (${Math.round(pacer.hz)} Hz ÷${pacer.every})` : "";
     const game = app.game;
     const behind = game.is_online ? ` · others ${Math.round(game.others_behind_ms(now))} ms back` : "";
-    fpsEl.textContent = `${Math.round((fpsFrames * 1000) / (now - fpsSince))} fps${cap} · ${app.game.nearby} near · sharpness ${app.renderer.ratio.toFixed(2)} · ${app.renderer.look.name}${behind}`;
+    fpsEl.textContent = `${Math.round((fpsFrames * 1000) / (now - fpsSince))} fps${cap} · ${app.game.nearby} near · sharpness ${app.renderer.ratio.toFixed(2)} · ${app.renderer.look.name}${behind}${app.renderer.chunks.worker ? "" : " · world built in the page"}`;
     fpsFrames = 0;
     fpsSince = now;
   }

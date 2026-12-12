@@ -359,6 +359,29 @@ export class Track {
     while (this.hi > k + 2) this.drop(this.hi--);
   }
 
+  /// How the stretches held are laid out, for another Track to lay its
+  /// road out the same (the chunk worker's, M25 D2): { epoch, lo, hi, poses
+  /// ([k, x, z, th] where each stretch starts, in the order they were made) }.
+  state() {
+    const poses = [...this.parts.values()].map((p) => [p.k, p.px[0], p.pz[0], p.th[0]]);
+    return { epoch: this.epoch, lo: this.lo, hi: this.hi, poses };
+  }
+
+  /// Lays the road out as another Track's `state` says. Each stretch is
+  /// integrated from where it starts, as there: the same numbers.
+  adopt(state) {
+    const parts = new Map();
+    for (const [k, x, z, th] of state.poses) {
+      const p = this.parts.get(k);
+      parts.set(k, p && p.px[0] === x && p.pz[0] === z && p.th[0] === th ? p : this.integrate(k, x, z, th));
+    }
+    this.parts = parts;
+    this.lo = state.lo;
+    this.hi = state.hi;
+    this.epoch = state.epoch;
+    this.rivers = [...parts.values()].flatMap((p) => p.rivers);
+  }
+
   drop(k) {
     this.parts.delete(k);
     this.rivers = [...this.parts.values()].flatMap((p) => p.rivers);
