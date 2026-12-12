@@ -11,6 +11,7 @@
 import * as THREE from "../vendor/three/three.module.js";
 import { FOREST, SNOW, Track, WATER_DOWN, hash, mix } from "./track.js";
 import { Chunks, shadeFoot } from "./chunks.js";
+import { Dust } from "./dust.js";
 import { BillboardArt } from "./billboards.js";
 import { MeshBuilder, OBJECTS, RAMP } from "./scenery.js";
 import { SHADOW_DIR, SHADOW_REACH, SUN, Sky, clouded, installAir, setClouds } from "./sky.js";
@@ -109,9 +110,9 @@ const RIM = 0.3; // strength of the rim light round riders (models.js rim), by t
 // like the road (snow: like snow); splashes in rain, spatters in mud.
 const DUST = [1, 1.3, 1.1, 0.6, 0, 0.3, 1];
 const DUST_NEAR = 40; // m from the player
-const DUST_RATE = 9; // puffs a second at a gallop (half at a canter)
-const DUST_MAX = 40; // puffs on screen at most
-const SPLASH = "196, 208, 222";
+const DUST_RATE = 16; // puffs a second at a gallop (half at a canter)
+const DUST_MAX = 200; // puffs alive at most (dust.js has DUST_SLOTS)
+const SPLASH = [0.55, 0.63, 0.73]; // linear
 const NAME_FULL = 40; // m: name tags are fully visible up to here
 const NAME_GONE = 70; // m: and faded out here
 const COARSE_POINTER = matchMedia("(pointer: coarse)");
@@ -157,6 +158,7 @@ export class Renderer {
     this.statics = new THREE.Group();
     this.scene.add(this.statics);
     this.overlay = new Overlay(canvas);
+    this.dust = new Dust(this.scene); // hoof dust, 3D (M26 E)
 
     // Soft round shadows under riders and orbs, one draw call for all.
     const blob = new THREE.MeshBasicMaterial({
@@ -580,16 +582,17 @@ export class Renderer {
   }
 
   /// Hoof dust behind horses at a canter or gallop near the player (see DUST).
+  /// Puffs are 3D particles (dust.js) kicked back and up from the hooves.
   kickUpDust(view, dt) {
+    const perMetre = (this.h * this.ratio) / (2 * Math.tan((this.camera.fov * Math.PI) / 360));
+    this.dust.update(this.origin, dt, perMetre);
     if (dt <= 0) return;
-    let live = 0;
-    for (const p of this.overlay.particles) if (p.type === "dust") live++;
+    let live = this.dust.live();
     const meU = this.camU + CAMERA_BACK;
     const { a, b, u } = this.track.regionMix(meU);
     const kind = u < 0.5 ? a : b;
-    const pal = this.track.paletteAt(meU).srgb;
-    const rgb = (c) => c.map(Math.round).join(", ");
-    const dust = rgb(kind === SNOW ? pal.snow : mix(pal.road, [255, 255, 255], 0.25));
+    const pal = this.track.paletteAt(meU).lin;
+    const dust = kind === SNOW ? pal.snow : mix(pal.road, [1, 1, 1], 0.25);
     const wet = (view.rain ?? 0) > 0.5;
     for (const r of view.riders) {
       if (!r.mounted || r.height > 0 || r.gait < 2 || Math.abs(r.s - meU) > DUST_NEAR) continue;
@@ -600,11 +603,15 @@ export class Renderer {
       for (; anim.dust >= 1; anim.dust--) {
         if (live >= DUST_MAX * this.look.dust) continue;
         live++;
-        this.overlay.add({
-          type: "dust", s: r.s - 0.7 - Math.random() * 0.5, x: r.x + (Math.random() - 0.5) * 0.6,
-          life: wet && !muddy ? 0.35 : 0.6, size: (0.35 + Math.random() * 0.25) * (wet && !muddy ? 0.7 : 1),
-          color: muddy ? rgb(pal.mud) : wet ? SPLASH : dust,
-        });
+        const splash = wet && !muddy;
+        const p = this.at(r.s - 0.7 - Math.random() * 0.5, r.x + (Math.random() - 0.5) * 0.6, 0.15);
+        // Thrown back against the way the road runs, up, and a little aside.
+        const back = 1 + Math.random() * 1.5;
+        const aside = (Math.random() - 0.5) * 1.2;
+        const [vx, vz] = [-Math.sin(p.th) * back + Math.cos(p.th) * aside, Math.cos(p.th) * back + Math.sin(p.th) * aside];
+        this.dust.add(this.origin, p.x, p.y, p.z, vx, (splash ? 1.6 : 0.8) + Math.random() * 0.6, vz,
+          (0.5 + Math.random() * 0.4) * (splash ? 0.6 : 1), splash ? 0.45 : 0.8 + Math.random() * 0.4,
+          muddy ? pal.mud : splash ? SPLASH : dust);
       }
     }
   }
@@ -657,7 +664,7 @@ export class Renderer {
         this.placeObject(entry.horse, r.s, r.x, lift, a.yaw, -(a.lean + wobble) * 0.12);
         poseHorse(entry.horse, {
           phase: a.phase, gait: r.gait, speed: r.speed, tuck: Math.min(1, r.height * 4), kick: kickAmount,
-          kickSide: r.kickSide, horseKick: (fx & FX_THUNDER_KICK) !== 0, time: now + r.id,
+          kickSide: r.kickSide, horseKick: (fx & FX_THUNDER_KICK) !== 0, time: now + r.id, wind: wind.strength.value,
         });
         entry.person.visible = false;
         this.horseShadow(r.s, r.x, lift, Math.max(0.4, 1 - lift * 0.15), a.yaw);
@@ -669,7 +676,7 @@ export class Renderer {
         this.placeObject(entry.horse, r.horseS, r.horseX, sunk);
         poseHorse(entry.horse, {
           phase: a.horsePhase, gait: gaitForSpeed(r.horseSpeed), speed: r.horseSpeed, rear, riderless: true,
-          time: now + r.id,
+          time: now + r.id, wind: wind.strength.value,
         });
         if (!sunk) this.horseShadow(r.horseS, r.horseX, 0, 1, 0);
         const back = r.horseS - r.s < 0;
@@ -926,7 +933,10 @@ export class Renderer {
       // Turned toward the road while rushing onto it (or off it).
       const turn = (onRoad > 0 && onRoad < 1 ? 0.6 : 0) * -side * (elapsed < this.herdRun ? 1 : -1);
       this.placeObject(cow.mesh, s, x, 0, Math.PI + turn);
-      poseCow(cow.mesh, { phase: cow.phase + elapsed * Math.PI * 2 * 1.9 * cow.rate, gait: 3, speed: this.herdSpeed, time: now });
+      poseCow(cow.mesh, {
+        phase: cow.phase + elapsed * Math.PI * 2 * 1.9 * cow.rate, gait: 3, speed: this.herdSpeed, time: now,
+        wind: wind.strength.value,
+      });
       this.blob(s, x, 0.6, 1.0);
     }
     // Dust kicked up behind a running herd.

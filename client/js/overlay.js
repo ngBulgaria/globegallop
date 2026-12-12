@@ -104,14 +104,6 @@ export class Overlay {
       ctx.beginPath();
       ctx.arc(sx, sy - p.up * scale, (0.12 + t * 0.35) * scale, 0, Math.PI * 2);
       ctx.fill();
-    } else if (p.type === "dust") {
-      // Hoof dust (M24 C): two small puffs in `color` ("r, g, b") rising and fading.
-      ctx.fillStyle = `rgba(${p.color}, ${(1 - t) * 0.45})`;
-      const r = (0.25 + t * 0.6) * p.size * scale;
-      ctx.beginPath();
-      ctx.arc(sx, sy - (0.15 + t * 0.5) * scale, r, 0, Math.PI * 2);
-      ctx.arc(sx + r * 0.8, sy - (0.1 + t * 0.35) * scale, r * 0.7, 0, Math.PI * 2);
-      ctx.fill();
     } else if (p.type === "puff") {
       ctx.fillStyle = `rgba(222, 204, 168, ${(1 - t) * 0.7})`;
       for (let k = 0; k < 7; k++) {
