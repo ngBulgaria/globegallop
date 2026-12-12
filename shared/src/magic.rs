@@ -20,7 +20,7 @@ pub enum Spell {
     /// Drops a vine behind you; the first rider over it stumbles.
     Vine,
     /// Fires a rocket at the nearest rider ahead (see [`rocket_target`]);
-    /// a hit knocks them off.
+    /// a hit knocks them off. With nobody ahead in range it hits nothing.
     Rocket,
 }
 

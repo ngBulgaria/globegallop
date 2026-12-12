@@ -6,10 +6,11 @@ use crate::rider::Input;
 use crate::tuning::*;
 use crate::world::{passed, signed_delta};
 
-/// Where a Fire Rocket is headed.
+/// Where a Fire Rocket is headed: at a rider (`None`: nobody was ahead in
+/// range, so it flies straight on and hits nothing).
 #[derive(Debug, Clone, Copy)]
 pub(super) struct Flight {
-    pub(super) target: u32,
+    pub(super) target: Option<u32>,
     pub(super) miss: f32,
 }
 
@@ -55,13 +56,14 @@ impl Sim {
         rocket_target(me.s, targets).map(|(j, d)| (j as usize, d))
     }
 
-    /// Rider `i` fires a rocket at rider `j`, `distance` metres ahead: hit or
-    /// miss is rolled now (by the distance, see [`rocket_chance`]); a miss
-    /// flies past to a random side.
-    pub(super) fn fire_rocket(&mut self, i: usize, j: usize, distance: f32) {
+    /// Rider `i` fires a rocket at `aim` (rider `j`, `distance` metres
+    /// ahead): hit or miss is rolled now (by the distance, see
+    /// [`rocket_chance`]); a miss flies past to a random side. With nobody
+    /// to aim at it flies straight on.
+    pub(super) fn fire_rocket(&mut self, i: usize, aim: Option<(usize, f32)>) {
         let r = &self.riders[i];
         let mut roll = self.roll(r.id, ROCKET_SALT);
-        let hit = roll.next_f32() < rocket_chance(distance);
+        let hit = aim.is_some_and(|(_, distance)| roll.next_f32() < rocket_chance(distance));
         let side = if roll.chance(0.5) { 1.0 } else { -1.0 };
         let id = self.next_entity_id;
         self.next_entity_id = self.next_entity_id.wrapping_add(1);
@@ -74,13 +76,14 @@ impl Sim {
             owner: r.id,
         });
         let miss = if hit { 0.0 } else { side * ROCKET_MISS_OFFSET };
-        let target = self.riders[j].id;
+        let target = aim.map(|(j, _)| self.riders[j].id);
         self.rockets.insert(id, Flight { target, miss });
     }
 
     /// Rockets fly on, homing on their target (or the spot beside it, for a
     /// miss). Reaching it, a hit knocks the target off (a shield stops it)
-    /// unless they are in the air or already down by then.
+    /// unless they are in the air or already down by then. A rocket fired
+    /// with nobody ahead flies straight on until it is spent.
     pub(super) fn step_rockets(&mut self, events: &mut Vec<Event>) {
         let step = ROCKET_SPEED * self.dt;
         let mut arrived = Vec::new();
@@ -90,9 +93,18 @@ impl Sim {
                 continue;
             }
             e.ttl -= self.dt;
-            let flight = self.rockets.get(&e.id).copied();
-            let target = flight.and_then(|f| self.riders.iter().find(|r| r.id == f.target));
-            let (Some(f), Some(t)) = (flight, target) else {
+            let Some(f) = self.rockets.get(&e.id).copied() else {
+                gone.push(e.id);
+                continue;
+            };
+            let Some(target) = f.target else {
+                e.s += step as f64;
+                if e.ttl <= 0.0 {
+                    gone.push(e.id);
+                }
+                continue;
+            };
+            let Some(t) = self.riders.iter().find(|r| r.id == target) else {
                 gone.push(e.id);
                 continue;
             };
@@ -101,14 +113,14 @@ impl Sim {
             if ahead <= step {
                 (e.s, e.x) = (aim_s, aim_x);
                 gone.push(e.id);
-                arrived.push((e.owner, f));
+                arrived.push((e.owner, target, f.miss));
             } else {
                 e.x += (aim_x - e.x) * (step / ahead);
                 e.s += step as f64;
                 if e.ttl <= 0.0 {
                     gone.push(e.id);
                     events.push(Event::RocketMissed {
-                        rider: f.target,
+                        rider: target,
                         by: e.owner,
                     });
                 }
@@ -119,15 +131,15 @@ impl Sim {
         for id in gone {
             self.rockets.remove(&id);
         }
-        for (owner, f) in arrived {
-            let j = self.index_of(f.target);
+        for (owner, target, miss) in arrived {
+            let j = self.index_of(target);
             let i = self.index_of(owner);
             match (i, j) {
-                (Some(i), Some(j)) if f.miss == 0.0 && self.riders[j].is_grounded_rider() => {
+                (Some(i), Some(j)) if miss == 0.0 && self.riders[j].is_grounded_rider() => {
                     self.unseat(i, j, UnseatHow::Rocket, false, events);
                 }
                 _ => events.push(Event::RocketMissed {
-                    rider: f.target,
+                    rider: target,
                     by: owner,
                 }),
             }
@@ -211,7 +223,8 @@ impl Sim {
     }
 
     /// Phase 0: for each rider casting a held Fire Rocket this tick, whom it
-    /// goes at and how far ahead (`None`: nobody in range, or no rocket).
+    /// goes at and how far ahead (`None`: nobody in range, or no rocket),
+    /// from positions before anyone moves.
     pub(super) fn rocket_aims(&self, inputs: &[Input]) -> Vec<Option<(usize, f32)>> {
         (0..self.riders.len())
             .map(|i| {
@@ -220,29 +233,6 @@ impl Sim {
                     self.rocket_target(i)
                 } else {
                     None
-                }
-            })
-            .collect()
-    }
-
-    /// Phase 0: a Fire Rocket with nobody to go at stays held: the magic
-    /// press is dropped from that rider's input.
-    pub(super) fn hold_unaimed_rockets(
-        &self,
-        inputs: &[Input],
-        rocket_at: &[Option<(usize, f32)>],
-    ) -> Vec<Input> {
-        inputs
-            .iter()
-            .enumerate()
-            .map(|(i, &input)| {
-                if self.riders[i].held == Some(Spell::Rocket) && rocket_at[i].is_none() {
-                    Input {
-                        buttons: input.buttons & !Input::MAGIC,
-                        ..input
-                    }
-                } else {
-                    input
                 }
             })
             .collect()
@@ -266,12 +256,10 @@ impl Sim {
     }
 
     /// Phase 7: riders who cast a Fire Rocket fire it at the rider aimed at
-    /// in phase 0.
+    /// in phase 0 (or at nobody: straight on).
     pub(super) fn fire_rockets(&mut self, casters: &[usize], rocket_at: &[Option<(usize, f32)>]) {
         for &i in casters {
-            if let Some((j, distance)) = rocket_at[i] {
-                self.fire_rocket(i, j, distance);
-            }
+            self.fire_rocket(i, rocket_at[i]);
         }
     }
 }

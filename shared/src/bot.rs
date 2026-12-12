@@ -263,7 +263,7 @@ impl Bot {
     /// Casts the held spell when it helps: Shield with a rider close
     /// alongside, Thunder with a rider close by, Wind when far behind, Vine
     /// with a rider close behind in our line, Rocket with a rider ahead
-    /// within [`BOT_ROCKET_RANGE`] (it can't be cast with nobody in range). Anything held for
+    /// within [`BOT_ROCKET_RANGE`]. Anything held for
     /// [`BOT_HOLD_AT_MOST`] is cast anyway (weak bots soon, at random).
     fn decide_magic(&mut self, sim: &Sim, me: usize) -> bool {
         let r = &sim.riders[me];

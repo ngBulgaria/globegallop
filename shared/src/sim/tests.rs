@@ -961,13 +961,27 @@ fn a_rocket_hits_the_rider_ahead_more_often_the_closer_they_are() {
 }
 
 #[test]
-fn a_rocket_stays_held_with_nobody_ahead_in_range() {
-    let (sim, events) = rocket_at(1, 45.0, |_| {});
-    assert_eq!(sim.riders[0].held, Some(Spell::Rocket));
-    assert!(!events.iter().any(|e| matches!(e, Event::SpellCast { .. })));
-    // Nor at someone behind.
-    let (sim, _) = rocket_at(1, -10.0, |_| {});
-    assert_eq!(sim.riders[0].held, Some(Spell::Rocket));
+fn a_rocket_with_nobody_ahead_in_range_flies_on_and_hits_nothing() {
+    // Rider 1 out of range ahead, then behind.
+    for ahead in [45.0, -10.0] {
+        let (mut sim, events) = rocket_at(1, ahead, |_| {});
+        assert_eq!(sim.riders[0].held, None, "cast all the same");
+        assert!(events.contains(&Event::SpellCast {
+            rider: sim.riders[0].id,
+            spell: Spell::Rocket
+        }));
+        assert_eq!(sim.entities.len(), 1, "still flying");
+        let events = trot_for(&mut sim, 60);
+        assert!(sim.entities.is_empty(), "spent");
+        assert!(!rocket_hits(&events));
+        assert!(
+            !events
+                .iter()
+                .any(|e| matches!(e, Event::RocketMissed { .. })),
+            "nobody to miss"
+        );
+        assert!(sim.riders[1].is_mounted());
+    }
 }
 
 #[test]

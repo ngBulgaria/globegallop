@@ -21,7 +21,7 @@ use crate::sim::{Event, Sim};
 use crate::world::World;
 
 /// The pinned fingerprint of [`replay`].
-const GOLDEN: u64 = 0x7c09_775f_26c2_460e;
+const GOLDEN: u64 = 0xa972_814d_e885_280b;
 
 const SEED: u64 = 7;
 const RIDERS: usize = 12;
@@ -130,7 +130,7 @@ fn golden_replay_is_unchanged() {
 }
 
 /// The pinned fingerprint of [`race_replay`].
-const GOLDEN_RACE: u64 = 0x4bdd_f002_69e9_d77a;
+const GOLDEN_RACE: u64 = 0x7478_7a3f_84d6_2dad;
 
 /// Two laps of 3 km by 12 bots, from the grid until half a minute after
 /// the last one finished; returns its fingerprint and how many finished.

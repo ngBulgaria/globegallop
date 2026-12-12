@@ -647,13 +647,12 @@ export class Renderer {
       const bounty = r.mounted && this.bounty?.id === r.id;
       const stunned = !r.mounted && !r.running && !this.anim.get(r.id)?.spin;
       const named = r.id !== this.myId && view.nameOf;
-      const aimed = r.mounted && view.rocketTarget === r.id;
-      if (!fx && !bounty && !stunned && !named && !aimed) continue;
+      if (!fx && !bounty && !stunned && !named) continue;
       const at = this.project(r.s, r.x, r.mounted ? r.height : 0);
       if (!at) continue;
       const { sx, sy, scale } = at;
       const tag = named ? Math.min(1, (NAME_GONE - at.depth) / (NAME_GONE - NAME_FULL)) : 0;
-      if (!fx && !bounty && !stunned && !aimed && tag <= 0) continue;
+      if (!fx && !bounty && !stunned && tag <= 0) continue;
       items.push({
         depth: at.depth,
         draw: () => {
@@ -667,7 +666,6 @@ export class Renderer {
           if (fx & FX_SHIELD) overlay.shield(sx, sy, scale, now);
           if (bounty) overlay.bountyMark(sx, sy, scale, this.bounty.value);
           if (stunned) overlay.stars(sx, sy, scale, this.anim.get(r.id).phase);
-          if (aimed) overlay.reticle(sx, sy, scale, now);
         },
       });
     }

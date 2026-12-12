@@ -85,7 +85,7 @@ function runFrame(now) {
   announceHazards(me.s);
   const entities = parseEntities(game.entities());
   hazardSounds(entities, me);
-  const rocketTarget = updateButtons(now);
+  updateButtons();
   app.renderer.draw({
     me,
     riders,
@@ -95,7 +95,6 @@ function runFrame(now) {
     orbs: parseOrbs(game.orbs()),
     entities,
     rain,
-    rocketTarget,
     nameOf: displayName,
     isBot: (id) => game.rider_is_bot(id),
     watching: app.watchMode,
@@ -137,21 +136,16 @@ function updateSound(riders, rain, elapsed) {
   sound.update(riders, elapsed, softAt);
 }
 
-/// The action buttons: lit when they would work. Returns the Fire
-/// Rocket's target (0: none): it goes at the nearest rider ahead in range;
-/// with nobody there it can't be cast (MAGIC dims) and stays held.
-function updateButtons(now) {
+/// The action buttons: lit when they would work.
+function updateButtons() {
   const game = app.game;
-  const spell = game.player_spell ?? null;
-  const rocketTarget = spell === "rocket" && !app.watchMode ? game.rocket_target(now) : 0;
   app.input.update({
     canKick: game.player_can_kick,
     canJump: game.player_can_jump,
-    spell,
-    canCast: game.player_can_cast && (spell !== "rocket" || rocketTarget !== 0),
+    spell: game.player_spell ?? null,
+    canCast: game.player_can_cast,
     braking: game.player_mounted && game.player_brake > 0,
   });
-  return rocketTarget;
 }
 
 /// The rider in view most worth unseating (bounty star), or null (a race

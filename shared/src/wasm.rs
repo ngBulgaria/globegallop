@@ -924,16 +924,6 @@ impl Game {
     pub fn player_can_jump(&self) -> bool {
         self.player().can_jump()
     }
-    /// The rider (id) a Fire Rocket cast now would go at, 0 for nobody in
-    /// range (online: among the riders as drawn at `now_ms`).
-    pub fn rocket_target(&self, now_ms: f64) -> u32 {
-        match &self.backend {
-            Backend::Offline { sim, .. } => sim
-                .rocket_target(self.focus())
-                .map_or(0, |(j, _)| sim.riders[j].id),
-            Backend::Online(net) => net.predict_rocket_target(now_ms).unwrap_or(0),
-        }
-    }
     /// The held spell's name ("shield", "thunder", "wind", "vine", "rocket"), if any.
     #[wasm_bindgen(getter)]
     pub fn player_spell(&self) -> Option<String> {
