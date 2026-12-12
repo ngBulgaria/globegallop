@@ -236,6 +236,33 @@ export const PALETTES = [
 ];
 export const SNOW = 2;
 export const FOREST = 3;
+// The light of each region kind (M24 A), in the order of PALETTES: the sun's
+// colour (sRGB 0-255) and strength, the sky light's strength (the hemisphere
+// light), and how much snow the mountains around wear (0-1). Flat ground gets
+// the same light everywhere (FLAT_LIGHT: sun × SUN_UP + sky), as it did with
+// one light for all, so the palettes keep their colours; the split between
+// sun and sky decides how shaded the sides of things are.
+export const SUN_UP = 0.62; // the sun's height: the up part of its direction (sky.js SUN)
+export const FLAT_LIGHT = 3.36;
+export const LIGHTS = [
+  { sun: [255, 240, 212], sunStrength: 3.0, sky: 1.5, snowCaps: 0.35 }, // steppe
+  { sun: [255, 228, 184], sunStrength: 3.3, sky: 1.31, snowCaps: 0 }, // desert: warm and bright
+  { sun: [226, 236, 255], sunStrength: 2.6, sky: 1.75, snowCaps: 1 }, // snow: cool blue
+  { sun: [255, 238, 206], sunStrength: 2.7, sky: 1.69, snowCaps: 0.3 }, // forest: soft, more shade
+  { sun: [230, 236, 255], sunStrength: 2.8, sky: 1.62, snowCaps: 0.2 }, // tech city: cooler
+  { sun: [255, 230, 192], sunStrength: 3.0, sky: 1.5, snowCaps: 0.3 }, // old city: golden
+  { sun: [255, 234, 198], sunStrength: 3.0, sky: 1.5, snowCaps: 0.35 }, // village: golden
+];
+
+/// The light `t` (0-1) of the way from region light a to b.
+export function mixLight(a, b, t) {
+  if (t <= 0) return a;
+  if (t >= 1) return b;
+  const n = (from, to) => from + (to - from) * t;
+  return { sun: mix(a.sun, b.sun, t), sunStrength: n(a.sunStrength, b.sunStrength), sky: n(a.sky, b.sky),
+    snowCaps: n(a.snowCaps, b.snowCaps) };
+}
+
 const REGION_BLEND = 200; // m, neighbours' colours blend over this distance
 const BLEND_STEPS = 12; // palettes per border (cached)
 
@@ -541,7 +568,7 @@ export class Track {
   }
 
   /// Blended palette at s: { srgb: {name: [r,g,b] 0-255}, lin: {name:
-  /// [r,g,b] linear 0-1} }, cached per quantized blend.
+  /// [r,g,b] linear 0-1}, light (as in LIGHTS) }, cached per quantized blend.
   paletteAt(s) {
     const { a, b, u } = this.regionMix(s);
     return this.palette(a, b, Math.round(u * BLEND_STEPS) / BLEND_STEPS);
@@ -554,7 +581,7 @@ export class Track {
       const srgb = mixPalette(PALETTES[a], PALETTES[b], t);
       const lin = {};
       for (const [name, c] of Object.entries(srgb)) lin[name] = c.map(toLinear);
-      p = { srgb, lin };
+      p = { srgb, lin, light: mixLight(LIGHTS[a], LIGHTS[b], t) };
       this.palettes.set(key, p);
     }
     return p;

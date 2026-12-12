@@ -13,7 +13,7 @@ import { FOREST, SNOW, Track, WATER_DOWN, hash } from "./track.js";
 import { Chunks } from "./chunks.js";
 import { BillboardArt } from "./billboards.js";
 import { MeshBuilder, OBJECTS, RAMP } from "./scenery.js";
-import { Sky } from "./sky.js";
+import { Sky, installAir } from "./sky.js";
 import { FX_SHIELD, FX_SLINGSHOT, FX_STUMBLE, FX_THUNDER, FX_THUNDER_KICK, FX_WIND, Overlay, WAKE } from "./overlay.js";
 import {
   Parts, buildModels, createCow, createHorse, createPerson, lookFor, paint, poseCow, poseHorse, posePerson, setDetail,
@@ -39,6 +39,10 @@ const SLINGSHOT_FOV_TIME = 0.7;
 const WAKE_HINT = 15;
 const FOG_NEAR = 140;
 const FOG_FAR = 1000;
+// Tone mapping (M24 A): "Neutral" keeps the palettes' colours and rolls off
+// the brightest ones instead of clipping them to white; a little more
+// exposure makes up for the touch of contrast it adds in the dark.
+const EXPOSURE = 1.08;
 const MAX_PIXEL_RATIO = 2;
 const MAX_PIXEL_RATIO_TOUCH = 1.5; // phones: fewer pixels, steadier frame rate
 const SHAKE_TIME = 0.35; // s
@@ -87,7 +91,10 @@ export class Renderer {
   constructor(canvas, world) {
     this.canvas = canvas;
     this.stale = true; // the canvas was cleared (a new size): draw now, whatever else
+    installAir(); // our fog, before any material is compiled
     this.gl = new THREE.WebGLRenderer({ canvas, antialias: true, powerPreference: "high-performance" });
+    this.gl.toneMapping = THREE.NeutralToneMapping;
+    this.gl.toneMappingExposure = EXPOSURE;
     this.scene = new THREE.Scene();
     this.scene.fog = new THREE.Fog(0xffffff, FOG_NEAR, FOG_FAR);
     this.camera = new THREE.PerspectiveCamera(FOV, 1, 0.3, 2600);
@@ -342,6 +349,7 @@ export class Renderer {
     const built = this.chunks.update(camU, DRAW_BEHIND, DRAW_AHEAD, origin, this.covered);
     this.uncover(built, view.playing);
     this.sky.update(0, this.camY, 0, 0, track.lowest, track.paletteAt(meU), this.scene.fog);
+    this.sky.drift(frameDt);
 
     this.blobCount = 0;
     this.drawRiders(view, now);
@@ -846,8 +854,9 @@ function makeMaterials(gl, billboardTexture) {
       vertexColors: true, polygonOffset: true, polygonOffsetFactor: -2, polygonOffsetUnits: -2,
     }),
     scenery: new THREE.MeshLambertMaterial({ vertexColors: true, side: THREE.DoubleSide }),
-    // Billboard faces: lit boards, so not shaded (fog still applies).
-    billboard: new THREE.MeshBasicMaterial({ map: billboardTexture }),
+    // Billboard faces: lit boards, so not shaded nor tone mapped: the art
+    // shows as drawn (fog still applies).
+    billboard: new THREE.MeshBasicMaterial({ map: billboardTexture, toneMapped: false }),
     shadow: new THREE.MeshBasicMaterial({
       color: 0x000000, map: blobTexture(), transparent: true, opacity: 0.3, depthWrite: false,
       polygonOffset: true, polygonOffsetFactor: -4, polygonOffsetUnits: -4,
