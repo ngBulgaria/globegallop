@@ -12,8 +12,9 @@ node_modules
 *.log
 *.pem
 *.key
-# Notes and tools, kept private
+# Notes and tools, kept private (README.md is the one public page)
 *.md
+!/README.md
 /docs
 .claude
 # Written by deploy.sh on the VPS
