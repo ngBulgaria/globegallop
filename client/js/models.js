@@ -126,6 +126,16 @@ export function detailAt(d, was = 0) {
   return now < was && level(d + DETAIL_KEEP) >= was ? was : now;
 }
 
+// Cattle farther than this (m) from the camera are posed every other frame
+// (M25 C): half the herd one frame, the other half the next.
+const POSE_EVERY_FRAME = 40;
+
+/// Is the `k`-th head of a herd, `d` m from the camera, posed on frame
+/// number `frame`?
+export function posedOnFrame(k, d, frame) {
+  return Math.abs(d) <= POSE_EVERY_FRAME || (k + frame) % 2 === 0;
+}
+
 const Y = new THREE.Vector3(0, 1, 0);
 
 /// Collects parts (each on one bone, coloured bottom to top) into one
@@ -534,9 +544,11 @@ export function createCow(k) {
   return skinned(COW, COW_COATS[i], `cow${i}`, HORSE_BONES);
 }
 
-/// Poses cattle like a riderless horse (o as for `poseHorse`).
+/// Poses cattle like a riderless horse (o as for `poseHorse`; it is made
+/// riderless, so one object can serve the whole herd).
 export function poseCow(mesh, o) {
-  poseHorse(mesh, { ...o, riderless: true });
+  o.riderless = true;
+  poseHorse(mesh, o);
 }
 
 function reset(mesh) {

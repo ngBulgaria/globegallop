@@ -19,7 +19,7 @@ import { SHADOW_DIR, SHADOW_REACH, SUN, Sky, clouded, installAir, setClouds } fr
 import { FX_SHIELD, FX_SLINGSHOT, FX_STUMBLE, FX_THUNDER, FX_THUNDER_KICK, FX_WIND, Overlay, WAKE } from "./overlay.js";
 import {
   Parts, buildModels, createCow, createHorse, createPerson, lookFor, paint, poseCow, poseHorse, posePerson, rim,
-  setDetail,
+  posedOnFrame, setDetail,
   material as bodies,
 } from "./models.js";
 import { AutoQuality, ratiosFor } from "./quality.js";
@@ -912,7 +912,6 @@ export class Renderer {
         if (h % 5 === 0) continue;
         const u = (shift) => ((h >>> shift) % 100) / 100;
         const mesh = createCow(h >>> 3);
-        mesh.castShadow = this.look.shadows >= SHADOWS_ALL;
         this.scene.add(mesh);
         cows.push({ mesh, r, c, dx: (u(5) - 0.5) * 0.8, ds: (u(12) - 0.5) * 1.4, phase: (h % 628) / 100,
           rate: 0.9 + u(9) * 0.2 });
@@ -943,7 +942,10 @@ export class Renderer {
     const smooth = (u) => { const v = Math.max(0, Math.min(1, u)); return v * v * (3 - 2 * v); };
     // 0 beside the road, 1 across its part of it.
     const onRoad = smooth(elapsed / HERD_ENTER) * (1 - smooth((elapsed - this.herdRun) / this.herdLeave));
-    for (const cow of herd.cows) {
+    const shadows = this.look.shadows >= SHADOWS_ALL;
+    const pose = (this.cowPose ??= { gait: 3 }); // one object for every head (less garbage)
+    for (let k = 0; k < herd.cows.length; k++) {
+      const cow = herd.cows[k];
       const s = front + 1 + cow.r * HERD_ROW_GAP + cow.ds;
       const onX = herd.lo + ((cow.c + 0.5) * (herd.hi - herd.lo)) / herd.cols + cow.dx;
       const offX = side * (edge + HERD_FROM + cow.c * 1.6) + cow.dx;
@@ -952,10 +954,17 @@ export class Renderer {
       // Turned toward the road while rushing onto it (or off it).
       const turn = (onRoad > 0 && onRoad < 1 ? 0.6 : 0) * -side * (elapsed < this.herdRun ? 1 : -1);
       this.placeObject(cow.mesh, s, x, 0, Math.PI + turn);
-      poseCow(cow.mesh, {
-        phase: cow.phase + elapsed * Math.PI * 2 * 1.9 * cow.rate, gait: 3, speed: this.herdSpeed, time: now,
-        wind: wind.strength.value,
-      });
+      // Far away, every other frame will do (M25 C); posed at once when new.
+      if (!cow.posed || posedOnFrame(k, s - this.camU, this.frameNo)) {
+        cow.posed = true;
+        pose.phase = cow.phase + elapsed * Math.PI * 2 * 1.9 * cow.rate;
+        pose.speed = this.herdSpeed;
+        pose.time = now;
+        pose.wind = wind.strength.value;
+        poseCow(cow.mesh, pose);
+      }
+      // Real shadows only where the shadow map reaches (the blob stays).
+      cow.mesh.castShadow = shadows && this.inShadowMap(s);
       this.blob(s, x, 0.6, 1.0);
     }
     // Dust kicked up behind a running herd.
