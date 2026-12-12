@@ -42,3 +42,9 @@ test("settings: bad values become defaults, volume snaps to 5% steps", () => {
   assert.equal(cleanSettings(null).volume, 1);
   assert.equal(cleanSettings({ volume: 7 }).volume, 1);
 });
+
+test("settings: the graphics level is one of the four, Auto otherwise", () => {
+  assert.equal(cleanSettings(null).graphics, "auto");
+  assert.equal(cleanSettings({ graphics: "low" }).graphics, "low");
+  assert.equal(cleanSettings({ graphics: "ultra" }).graphics, "auto");
+});

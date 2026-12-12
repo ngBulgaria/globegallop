@@ -9,18 +9,24 @@
 // so float precision is the same anywhere on the 20 km loop.
 
 import * as THREE from "../vendor/three/three.module.js";
-import { FOREST, SNOW, Track, WATER_DOWN, hash } from "./track.js";
-import { Chunks } from "./chunks.js";
+import { FOREST, SNOW, Track, WATER_DOWN, hash, mix } from "./track.js";
+import { Chunks, shadeFoot } from "./chunks.js";
+import { Dust } from "./dust.js";
+import { Glow } from "./glow.js";
 import { BillboardArt } from "./billboards.js";
 import { MeshBuilder, OBJECTS, RAMP } from "./scenery.js";
-import { Sky } from "./sky.js";
+import { SHADOW_DIR, SHADOW_REACH, SUN, Sky, clouded, installAir, setClouds } from "./sky.js";
 import { FX_SHIELD, FX_SLINGSHOT, FX_STUMBLE, FX_THUNDER, FX_THUNDER_KICK, FX_WIND, Overlay, WAKE } from "./overlay.js";
 import {
-  Parts, buildModels, createCow, createHorse, createPerson, lookFor, paint, poseCow, poseHorse, posePerson, setDetail,
+  Parts, buildModels, createCow, createHorse, createPerson, lookFor, paint, poseCow, poseHorse, posePerson, rim,
+  setDetail,
+  material as bodies,
 } from "./models.js";
 import { AutoQuality, ratiosFor } from "./quality.js";
+import { LOOKS, SHADOWS_ALL, SHADOWS_RIDERS, ladder, snapToTexels, startLevel } from "./graphics.js";
+import { LEAN_RATE, SIDE_RATE, SPEED_FOV, SPEED_FOV_RATE, bendLean, ease, speedWiden } from "./camera.js";
+import { WIND_CALM, WIND_RAIN, swaying, tuftGeometry, tuftMaterial, tuftMesh, waterMaterial, wind } from "./nature.js";
 
-const DRAW_AHEAD = 1000; // m of road drawn ahead
 const DRAW_BEHIND = 40; // m behind the camera
 const SHOW_FROM = 500; // m of road ahead built before a new world is shown to somebody riding
 const CAMERA_HEIGHT = 5.0; // m above the road
@@ -37,11 +43,15 @@ const SLINGSHOT_FOV = 7;
 const SLINGSHOT_FOV_TIME = 0.7;
 /// Hint at the wake of a rider up to this far ahead (metres), even out of it.
 const WAKE_HINT = 15;
-const FOG_NEAR = 140;
-const FOG_FAR = 1000;
+const FOG_NEAR = 140; // the fog ends where the road drawn ends (graphics.js drawAhead)
+// Tone mapping (M24 A): "Neutral" keeps the palettes' colours and rolls off
+// the brightest ones instead of clipping them to white; a little more
+// exposure makes up for the touch of contrast it adds in the dark.
+const EXPOSURE = 1.08;
 const MAX_PIXEL_RATIO = 2;
 const MAX_PIXEL_RATIO_TOUCH = 1.5; // phones: fewer pixels, steadier frame rate
 const SHAKE_TIME = 0.35; // s
+const WIND_CHANGE = 0.5; // 1/s: how fast the wind rises with rain (and calms after)
 const STRIDE_BY_GAIT = [1.6, 2.2, 2.8, 3.4]; // m per gait cycle
 const RUN_STRIDE = 1.3; // m per running stride on foot
 const HORSE_REAR_TIME = 1.0; // s, a horse rears after losing its rider
@@ -74,7 +84,36 @@ const ROCKET_UP = 1.6; // m above the road
 const SMOKE_EVERY = 0.03; // s between trail puffs
 const PHASE_FALLING = 0;
 const PHASE_DOWN = 1;
-const MAX_SHADOWS = 160;
+const MAX_SHADOWS = 256;
+// A horse's shadow (M24 C): a soft one under it, nudged away from the sun,
+// and a longer, fainter one cast away from the sun, reaching farther the
+// higher it jumps.
+const SHADOW_NUDGE = 0.3; // m
+// Real sun shadows (M26 B; who casts them by graphics level): the shadow
+// map's middle lies this share of its range ahead of the player; the sun
+// light sits SUN_BACK m up its rays from there; how dark the shade is
+// (1: no sun at all); soft edges this many texels wide; biases against
+// stripes ("acne") on surfaces facing the sun.
+const SHADOW_AHEAD = 0.5;
+const SUN_BACK = 150;
+const SHADE = 0.75;
+const SHADOW_SOFT = 2.5;
+const SHADOW_BIAS = -0.0004;
+const SHADOW_NORMAL_BIAS = 0.04;
+// The blob a horse casts away from the sun where no real shadow falls: its
+// middle and half its length this many metres per SHADOW_REACH (how far
+// shadows reach per metre of height) away from the horse.
+const CAST_FROM = 0.75;
+const CAST_LENGTH = 0.7;
+const RIM = 0.3; // strength of the rim light round riders (models.js rim), by the sky's colour
+// Hoof dust (M24 C) from horses at a canter or gallop near the camera: how
+// much by region kind (as PALETTES; 0: a paved road raises none), coloured
+// like the road (snow: like snow); splashes in rain, spatters in mud.
+const DUST = [1, 1.3, 1.1, 0.6, 0, 0.3, 1];
+const DUST_NEAR = 40; // m from the player
+const DUST_RATE = 16; // puffs a second at a gallop (half at a canter)
+const DUST_MAX = 200; // puffs alive at most (dust.js has DUST_SLOTS)
+const SPLASH = [0.55, 0.63, 0.73]; // linear
 const NAME_FULL = 40; // m: name tags are fully visible up to here
 const NAME_GONE = 70; // m: and faded out here
 const COARSE_POINTER = matchMedia("(pointer: coarse)");
@@ -87,19 +126,41 @@ export class Renderer {
   constructor(canvas, world) {
     this.canvas = canvas;
     this.stale = true; // the canvas was cleared (a new size): draw now, whatever else
+    installAir(); // our fog, before any material is compiled
     this.gl = new THREE.WebGLRenderer({ canvas, antialias: true, powerPreference: "high-performance" });
+    this.gl.toneMapping = THREE.NeutralToneMapping;
+    this.gl.toneMappingExposure = EXPOSURE;
     this.scene = new THREE.Scene();
-    this.scene.fog = new THREE.Fog(0xffffff, FOG_NEAR, FOG_FAR);
+    this.graphics = "auto"; // the Graphics setting (graphics.js); settings set it
+    this.look = LOOKS[startLevel(this.graphics, COARSE_POINTER.matches)];
+    this.scene.fog = new THREE.Fog(0xffffff, FOG_NEAR, this.look.drawAhead);
     this.camera = new THREE.PerspectiveCamera(FOV, 1, 0.3, 2600);
     this.camera.rotation.order = "YXZ";
     this.sky = new Sky(this.scene);
+    // Real sun shadows (M26 B): the sun light casts them on Medium and High.
+    this.gl.shadowMap.enabled = true;
+    this.gl.shadowMap.type = THREE.PCFShadowMap;
+    const sun = this.sky.sun;
+    this.scene.add(sun.target);
+    Object.assign(sun.shadow, { bias: SHADOW_BIAS, normalBias: SHADOW_NORMAL_BIAS, radius: SHADOW_SOFT, intensity: SHADE });
+    Object.assign(sun.shadow.camera, { near: 1, far: SUN_BACK * 2 });
+    // The shadow camera's sideways and up axes (it looks down the sun's rays).
+    this.sunU = new THREE.Vector3().crossVectors(new THREE.Vector3(0, 1, 0), SUN).normalize();
+    this.sunV = new THREE.Vector3().crossVectors(SUN, this.sunU);
     // What the boards beside the road show (M16 C); hud.js switches it to
     // your milestone.
     this.billboards = new BillboardArt(Math.min(8, this.gl.capabilities.getMaxAnisotropy()));
     this.materials = makeMaterials(this.gl, this.billboards.texture);
+    // The clouds' shadows fall on the land, what stands on it and who rides
+    // there (M26 C; by graphics level).
+    const m = this.materials;
+    this.clouded = [m.terrain, m.road, m.decal, m.water, m.scenery, m.tufts, bodies];
+    for (const material of this.clouded) clouded(material);
     this.statics = new THREE.Group();
     this.scene.add(this.statics);
     this.overlay = new Overlay(canvas);
+    this.dust = new Dust(this.scene); // hoof dust, 3D (M26 E)
+    this.glow = new Glow(); // bloom and vignette on High (M26 F)
 
     // Soft round shadows under riders and orbs, one draw call for all.
     const blob = new THREE.MeshBasicMaterial({
@@ -140,13 +201,24 @@ export class Renderer {
   /// Readies what first shows up in the middle of a ride (a vine, a Fire
   /// Rocket): the browser prepares a material when it is first drawn, which
   /// would hold up that frame. The horses' shapes too.
+  /// (Only what is visible is compiled, so they are hidden after.) The
+  /// river and the grass tufts too.
   warmUp() {
     buildModels();
-    this.addVine().visible = false;
+    const vine = this.addVine();
     const rocket = rocketMesh().mesh;
-    rocket.visible = false;
-    this.scene.add(rocket);
+    const water = new THREE.Mesh(new THREE.PlaneGeometry(1, 1), this.materials.water);
+    water.geometry.setAttribute("waterAt", new THREE.Float32BufferAttribute(new Float32Array(8), 2));
+    const tufts = tuftMesh(tuftGeometry(), this.materials.tufts, [{ x: 0, y: 0, z: 0, yaw: 0, size: 1,
+      color: [1, 1, 1], bloom: [1, 1, 1] }]);
+    this.scene.add(rocket, water, tufts);
     this.gl.compile(this.scene, this.camera);
+    vine.visible = false;
+    rocket.visible = false;
+    this.scene.remove(water, tufts);
+    water.geometry.dispose();
+    tufts.geometry.dispose();
+    tufts.dispose();
   }
 
   /// Switches to another world (e.g. the server's after connecting).
@@ -168,6 +240,8 @@ export class Renderer {
     [this.fallTime, this.downTime, this.rearmTime, this.treeLength] = world.hazardNumbers ?? [1.4, 12, 25, 10];
     [this.herdSpeed, , this.herdRun, this.herdLeave, this.herdRearm] = world.stampedeNumbers ?? [10, 18, 25, 2, 30];
     this.chunks = new Chunks(this.track, world, this.materials, this.statics);
+    this.chunks.showTufts = this.look.tufts;
+    this.chunks.castShadows = this.look.shadows >= SHADOWS_ALL;
     this.ramps = [];
     this.sites = [];
     this.herdSpots = [];
@@ -181,7 +255,7 @@ export class Renderer {
   /// Fades the new world in once everything is there as far as `built` m
   /// ahead: the whole view behind the menu, the closer part on a ride.
   uncover(built, playing) {
-    if (!this.covered || built < (playing ? SHOW_FROM : DRAW_AHEAD)) return;
+    if (!this.covered || built < (playing ? SHOW_FROM : this.look.drawAhead)) return;
     this.covered = false;
     this.canvas.classList.add("ready");
   }
@@ -191,19 +265,76 @@ export class Renderer {
     const h = innerHeight;
     this.w = w;
     this.h = h;
-    const full = Math.min(devicePixelRatio || 1, COARSE_POINTER.matches ? MAX_PIXEL_RATIO_TOUCH : MAX_PIXEL_RATIO);
+    const touch = COARSE_POINTER.matches;
+    const full = Math.min(devicePixelRatio || 1, touch ? MAX_PIXEL_RATIO_TOUCH : MAX_PIXEL_RATIO);
     const ratios = ratiosFor(full);
-    this.quality.setLevels(ratios.length);
-    const ratio = ratios[this.quality.level];
+    // Automatic quality's step: a graphics level and a sharpness (graphics.js).
+    const steps = ladder(this.graphics, touch, ratios.length);
+    this.quality.setLevels(steps.length);
+    const step = steps[this.quality.level];
+    this.setLook(LOOKS[step.level]);
+    const ratio = ratios[step.ratio];
     this.ratio = ratio;
     this.gl.setPixelRatio(ratio);
     this.gl.setSize(w, h, false);
     this.camera.aspect = w / h;
     this.baseFov = w / h < 1.2 ? FOV_PORTRAIT : FOV;
-    this.setFov(this.baseFov + SLINGSHOT_FOV * this.fovKickAmount());
+    this.setFov(this.wantedFov());
     // Names and points stay readable, however blurry the world behind them.
     this.overlay.resize(w, h, Math.min(full, Math.max(1, ratio)));
     this.stale = true;
+  }
+
+  /// The Graphics setting (graphics.js GRAPHICS) changed or was loaded:
+  /// automatic quality starts over from that setting's best step.
+  setGraphics(setting) {
+    if (setting === this.graphics) return;
+    this.graphics = setting;
+    this.quality.restart();
+    this.resize();
+  }
+
+  /// Draws what graphics level `look` (graphics.js LOOKS) draws.
+  setLook(look) {
+    if (look === this.look && this.lookApplied) return;
+    this.look = look;
+    this.lookApplied = true; // the constructor picks a look before it can apply it
+    this.scene.fog.far = look.drawAhead;
+    this.chunks.showTufts = look.tufts;
+    this.chunks.castShadows = look.shadows >= SHADOWS_ALL;
+    setClouds(this.clouded, look.clouds);
+    // Turning the sun's shadow on or off rebuilds the materials (once).
+    const sun = this.sky.sun;
+    sun.castShadow = look.shadows > 0;
+    if (!look.shadows) return;
+    const shadow = sun.shadow;
+    if (shadow.mapSize.x !== look.shadowMap) {
+      shadow.map?.dispose();
+      shadow.map = null;
+      shadow.mapSize.set(look.shadowMap, look.shadowMap);
+    }
+    Object.assign(shadow.camera, { left: -look.shadowRange, right: look.shadowRange, top: look.shadowRange,
+      bottom: -look.shadowRange });
+    shadow.camera.updateProjectionMatrix();
+  }
+
+  /// Puts the sun light (and so its shadow map) over the road ahead of the
+  /// player at `meU`, moved in whole texels (graphics.js snapToTexels).
+  placeSun(meU) {
+    const sun = this.sky.sun;
+    const range = this.look.shadowRange;
+    const at = this.track.place(meU + range * SHADOW_AHEAD, 0, 0, {});
+    if (this.look.shadows) snapToTexels(at, this.sunU, this.sunV, (2 * range) / this.look.shadowMap);
+    sun.target.position.set(at.x - this.origin.x, at.y, at.z - this.origin.z);
+    sun.position.copy(sun.target.position).addScaledVector(SUN, SUN_BACK);
+    sun.target.updateMatrixWorld();
+    this.shadowMiddle = meU + range * SHADOW_AHEAD;
+  }
+
+  /// Does a real shadow fall from what stands at road position s (Medium and
+  /// High: inside the shadow map, with a margin for its edge)?
+  inShadowMap(s) {
+    return this.look.shadows > 0 && Math.abs(s - this.shadowMiddle) < this.look.shadowRange * 0.8;
   }
 
   /// A frame of a ride took `ms`: draws with fewer or more pixels from now
@@ -216,6 +347,12 @@ export class Renderer {
     this.camera.fov = fov;
     this.camera.updateProjectionMatrix();
     this.tanHalf = Math.tan((fov * Math.PI) / 360);
+  }
+
+  /// The view's angle now: wider for a moment after a slingshot, and a
+  /// little wider at speed (camera.js).
+  wantedFov() {
+    return this.baseFov + SLINGSHOT_FOV * this.fovKickAmount() + SPEED_FOV * (this.wide ?? 0);
   }
 
   /// A slingshot: the view widens for a moment.
@@ -302,12 +439,13 @@ export class Renderer {
     this.bounty = view.bounty;
     this.animate(view.riders, frameDt);
     const now = performance.now() / 1000;
-    if (this.fovKick > 0) {
-      this.fovKick = Math.max(0, this.fovKick - frameDt);
-      this.setFov(this.baseFov + SLINGSHOT_FOV * this.fovKickAmount());
-    }
+    this.fovKick = Math.max(0, (this.fovKick ?? 0) - frameDt);
+    this.wide = ease(this.wide ?? 0, me.mounted ? speedWiden(me.speed, this.world.topSpeed) : 0, SPEED_FOV_RATE, frameDt);
+    const fov = this.wantedFov();
+    if (Math.abs(fov - camera.fov) > 0.01) this.setFov(fov);
 
-    // Camera: behind and above me, a little gait bob, a shake when hit.
+    // Camera: behind and above me, following me sideways a moment late,
+    // leaning into bends (camera.js), a little gait bob, a shake when hit.
     const camU = me.s - CAMERA_BACK;
     if (this.lastCamU !== null && Math.abs(camU - this.lastCamU) > 50) this.camY = null; // respawned
     this.lastCamU = camU;
@@ -319,7 +457,16 @@ export class Renderer {
     const bob = me.mounted ? [0.01, 0.03, 0.05, 0.07][me.gait] * Math.sin(myAnim.phase * 2) : 0;
     this.shake = Math.max(0, this.shake - frameDt);
     const jolt = this.shake / SHAKE_TIME;
-    const P = track.place(camU, me.x * CAMERA_FOLLOW, 0, this.p);
+    const side = me.x * CAMERA_FOLLOW;
+    const lean = bendLean(track.curveAt(camU + CAMERA_BACK), me.mounted ? me.speed : 0);
+    if (this.camY === null) {
+      this.camX = side;
+      this.lean = lean;
+    } else {
+      this.camX = ease(this.camX, side, SIDE_RATE, frameDt);
+      this.lean = ease(this.lean, lean, LEAN_RATE, frameDt);
+    }
+    const P = track.place(camU, this.camX, 0, this.p);
     const origin = { x: P.x, z: P.z };
     const camTarget = P.y + CAMERA_HEIGHT + me.height * CAMERA_JUMP_FOLLOW;
     const meU = camU + CAMERA_BACK;
@@ -335,16 +482,31 @@ export class Renderer {
     }
     camera.position.set((Math.random() - 0.5) * 0.4 * jolt, this.camY + bob + (Math.random() - 0.5) * 0.25 * jolt, 0);
     camera.lookAt(T.x - origin.x, this.lookY, T.z - origin.z);
+    camera.rotateZ(-this.lean); // rolling right is turning about the view clockwise
     camera.updateMatrixWorld();
     this.origin = origin;
     this.camU = camU;
 
-    const built = this.chunks.update(camU, DRAW_BEHIND, DRAW_AHEAD, origin, this.covered);
+    const built = this.chunks.update(camU, DRAW_BEHIND, this.look.drawAhead, origin, this.covered);
     this.uncover(built, view.playing);
-    this.sky.update(0, this.camY, 0, 0, track.lowest, track.paletteAt(meU), this.scene.fog);
+    this.sky.update(0, this.camY, 0, 0, track.lowest, track.paletteAt(meU), this.scene.fog, track.treesAt(meU));
+    this.sky.drift(frameDt);
+    this.placeSun(meU);
+    this.sky.moveCloudShadows(origin, frameDt);
+    const pal = track.paletteAt(meU);
+    if (pal !== this.rimPalette) {
+      this.rimPalette = pal;
+      const c = pal.srgb.skyHorizon;
+      rim.color.value.setRGB(c[0] / 255, c[1] / 255, c[2] / 255, THREE.SRGBColorSpace).multiplyScalar(RIM);
+    }
+    // The wind: plants, tufts and rivers move on; it blows harder in rain.
+    wind.time.value += frameDt;
+    const gale = WIND_CALM + (WIND_RAIN - WIND_CALM) * (view.rain ?? 0);
+    wind.strength.value += (gale - wind.strength.value) * Math.min(1, frameDt * WIND_CHANGE);
 
     this.blobCount = 0;
     this.drawRiders(view, now);
+    this.kickUpDust(view, frameDt);
     this.drawOrbs(view.orbs ?? [], now);
     this.drawVines(view.entities ?? []);
     this.drawHazards(view.entities ?? []);
@@ -354,6 +516,7 @@ export class Renderer {
     this.blobs.instanceMatrix.needsUpdate = true;
 
     this.gl.render(this.scene, camera);
+    if (this.look.glow) this.glow.apply(this.gl);
     this.drawOverlay(view, frameDt, now);
   }
 
@@ -364,6 +527,7 @@ export class Renderer {
     this.sites = road.between("sites", camU - 100, camU + TREE_DRAW + 100);
     // A running herd in view (200 m) is up to ~270 m short of its spot.
     this.herdSpots = road.between("stampedes", camU - 100, camU + 500);
+    this.mud = road.between("obstacles", camU - DUST_NEAR, camU + DUST_NEAR * 2).filter((o) => o.kind === 1);
   }
 
   /// Where road position s, x m sideways and `up` m above the road lands,
@@ -392,7 +556,7 @@ export class Renderer {
   placeObject(obj, s, x, up, yaw = 0, roll = 0) {
     const p = this.at(s, x, up);
     obj.position.set(p.x, p.y, p.z);
-    obj.rotation.set(up > 0.05 ? 0 : Math.atan(this.track.roadSlope(s)), -p.th + yaw, roll);
+    obj.rotation.set(up > 0.05 ? 0 : Math.atan(this.track.smoothSlope(s)), -p.th + yaw, roll);
     return p;
   }
 
@@ -400,10 +564,59 @@ export class Renderer {
   blob(s, x, rx, rz, yaw = 0) {
     if (this.blobCount >= MAX_SHADOWS) return;
     const p = this.at(s, x, 0.04);
-    this.e.set(Math.atan(this.track.roadSlope(s)), -p.th + yaw, 0);
+    this.e.set(Math.atan(this.track.smoothSlope(s)), -p.th + yaw, 0);
     this.q.setFromEuler(this.e);
     this.m.compose(this.v.set(p.x, p.y, p.z), this.q, this.sc.set(rx, 1, rz));
     this.blobs.setMatrixAt(this.blobCount++, this.m);
+  }
+
+  /// A horse's shadows at s, x (`height` m up, `shrink` 0-1 in the air,
+  /// facing `yaw`): the soft one under it and the one it casts away from the sun.
+  horseShadow(s, x, height, shrink, yaw) {
+    const th = this.at(s, x, 0).th;
+    // The shadow's way in the road's terms: along it and to the right.
+    const along = SHADOW_DIR[0] * Math.sin(th) - SHADOW_DIR[1] * Math.cos(th);
+    const across = SHADOW_DIR[0] * Math.cos(th) + SHADOW_DIR[1] * Math.sin(th);
+    this.blob(s + along * SHADOW_NUDGE, x + across * SHADOW_NUDGE, 0.55 * shrink, 1.25 * shrink, yaw);
+    if (this.inShadowMap(s)) return; // the sun casts a real one
+    const reach = (CAST_FROM + height) * SHADOW_REACH;
+    this.blob(s + along * reach, x + across * reach, 0.42 * shrink, CAST_LENGTH * SHADOW_REACH,
+      -Math.atan2(across, along));
+  }
+
+  /// Hoof dust behind horses at a canter or gallop near the player (see DUST).
+  /// Puffs are 3D particles (dust.js) kicked back and up from the hooves.
+  kickUpDust(view, dt) {
+    const perMetre = (this.h * this.ratio) / (2 * Math.tan((this.camera.fov * Math.PI) / 360));
+    this.dust.update(this.origin, dt, perMetre);
+    if (dt <= 0) return;
+    let live = this.dust.live();
+    const meU = this.camU + CAMERA_BACK;
+    const { a, b, u } = this.track.regionMix(meU);
+    const kind = u < 0.5 ? a : b;
+    const pal = this.track.paletteAt(meU).lin;
+    const dust = kind === SNOW ? pal.snow : mix(pal.road, [1, 1, 1], 0.25);
+    const wet = (view.rain ?? 0) > 0.5;
+    for (const r of view.riders) {
+      if (!r.mounted || r.height > 0 || r.gait < 2 || Math.abs(r.s - meU) > DUST_NEAR) continue;
+      const muddy = this.mud.some((o) => r.s >= o.s && r.s <= o.s + o.len && r.x >= o.xMin && r.x <= o.xMax);
+      const amount = muddy ? 1.2 : wet ? 0.8 : DUST[kind];
+      const anim = this.anim.get(r.id);
+      anim.dust = Math.min(2, (anim.dust ?? 0) + dt * DUST_RATE * this.look.dust * amount * (r.gait === 3 ? 1 : 0.5));
+      for (; anim.dust >= 1; anim.dust--) {
+        if (live >= DUST_MAX * this.look.dust) continue;
+        live++;
+        const splash = wet && !muddy;
+        const p = this.at(r.s - 0.7 - Math.random() * 0.5, r.x + (Math.random() - 0.5) * 0.6, 0.15);
+        // Thrown back against the way the road runs, up, and a little aside.
+        const back = 1 + Math.random() * 1.5;
+        const aside = (Math.random() - 0.5) * 1.2;
+        const [vx, vz] = [-Math.sin(p.th) * back + Math.cos(p.th) * aside, Math.cos(p.th) * back + Math.sin(p.th) * aside];
+        this.dust.add(this.origin, p.x, p.y, p.z, vx, (splash ? 1.6 : 0.8) + Math.random() * 0.6, vz,
+          (0.5 + Math.random() * 0.4) * (splash ? 0.6 : 1), splash ? 0.45 : 0.8 + Math.random() * 0.4,
+          muddy ? pal.mud : splash ? SPLASH : dust);
+      }
+    }
   }
 
   /// Is (s, x) over the hole of a broken bridge (off its beam)?
@@ -434,10 +647,12 @@ export class Renderer {
       if (!entry || entry.key !== look.key) {
         if (entry) this.removeMeshes(entry);
         entry = { key: look.key, horse: createHorse(look), person: createPerson(look) };
+        entry.horse.receiveShadow = entry.person.receiveShadow = false;
         this.meshes.set(r.id, entry);
         this.scene.add(entry.horse, entry.person);
       }
       const a = this.anim.get(r.id);
+      entry.horse.castShadow = entry.person.castShadow = this.look.shadows >= SHADOWS_RIDERS;
       setDetail(entry.horse, (r.mounted ? r.s : r.horseS) - this.camU);
       setDetail(entry.person, r.s - this.camU);
       const fx = r.mounted ? r.effects : 0;
@@ -452,11 +667,10 @@ export class Renderer {
         this.placeObject(entry.horse, r.s, r.x, lift, a.yaw, -(a.lean + wobble) * 0.12);
         poseHorse(entry.horse, {
           phase: a.phase, gait: r.gait, speed: r.speed, tuck: Math.min(1, r.height * 4), kick: kickAmount,
-          kickSide: r.kickSide, horseKick: (fx & FX_THUNDER_KICK) !== 0, time: now + r.id,
+          kickSide: r.kickSide, horseKick: (fx & FX_THUNDER_KICK) !== 0, time: now + r.id, wind: wind.strength.value,
         });
         entry.person.visible = false;
-        const shrink = Math.max(0.4, 1 - r.height * 0.15);
-        this.blob(r.s, r.x, 0.55 * shrink, 1.25 * shrink, a.yaw);
+        this.horseShadow(r.s, r.x, lift, Math.max(0.4, 1 - lift * 0.15), a.yaw);
       } else {
         // A horse that just lost its rider rears up once.
         const rear = a.downFor < HORSE_REAR_TIME ? Math.sin((a.downFor / HORSE_REAR_TIME) * Math.PI) : 0;
@@ -465,9 +679,9 @@ export class Renderer {
         this.placeObject(entry.horse, r.horseS, r.horseX, sunk);
         poseHorse(entry.horse, {
           phase: a.horsePhase, gait: gaitForSpeed(r.horseSpeed), speed: r.horseSpeed, rear, riderless: true,
-          time: now + r.id,
+          time: now + r.id, wind: wind.strength.value,
         });
-        if (!sunk) this.blob(r.horseS, r.horseX, 0.55, 1.25);
+        if (!sunk) this.horseShadow(r.horseS, r.horseX, 0, 1, 0);
         const back = r.horseS - r.s < 0;
         const mode = a.spin ? "tumble" : r.running ? "run" : "lie";
         this.placeObject(entry.person, r.s, r.x, sunk, mode === "run" && back ? Math.PI : 0);
@@ -580,6 +794,7 @@ export class Renderer {
       seen.add(e.id);
       const site = this.sites.find((x) => x.id === e.owner);
       const mesh = this.boulderMesh(e);
+      mesh.castShadow = this.look.shadows >= SHADOWS_ALL;
       const falling = e.phase === PHASE_FALLING;
       const u = falling ? Math.max(0, Math.min(1, (this.fallTime + this.downTime - e.ttl) / this.fallTime)) : 1;
       const fromX = (site?.side ?? 1) * (edge + BOULDER_FROM);
@@ -597,7 +812,9 @@ export class Renderer {
       const b = new MeshBuilder();
       const h = hash(e.id * 31 + 5);
       OBJECTS.boulder(b, 0, 0, 0, 1, (h % 628) / 100, this.track.paletteAt(e.s).lin, h);
+      shadeFoot(b, 0, 0);
       mesh = new THREE.Mesh(b.geometry(), this.materials.scenery);
+      mesh.receiveShadow = true;
       this.scene.add(mesh);
       this.boulders.set(e.id, mesh);
     }
@@ -622,6 +839,7 @@ export class Renderer {
         this.scene.add(mesh);
         this.trees.set(site.id, mesh);
       }
+      mesh.castShadow = this.look.shadows >= SHADOWS_ALL;
       const e = fallen.get(site.id);
       // Cleared away: nothing until the site re-arms (then it stands again).
       mesh.visible = !e || e.phase <= PHASE_DOWN;
@@ -678,6 +896,7 @@ export class Renderer {
         if (h % 5 === 0) continue;
         const u = (shift) => ((h >>> shift) % 100) / 100;
         const mesh = createCow(h >>> 3);
+        mesh.castShadow = this.look.shadows >= SHADOWS_ALL;
         this.scene.add(mesh);
         cows.push({ mesh, r, c, dx: (u(5) - 0.5) * 0.8, ds: (u(12) - 0.5) * 1.4, phase: (h % 628) / 100,
           rate: 0.9 + u(9) * 0.2 });
@@ -717,7 +936,10 @@ export class Renderer {
       // Turned toward the road while rushing onto it (or off it).
       const turn = (onRoad > 0 && onRoad < 1 ? 0.6 : 0) * -side * (elapsed < this.herdRun ? 1 : -1);
       this.placeObject(cow.mesh, s, x, 0, Math.PI + turn);
-      poseCow(cow.mesh, { phase: cow.phase + elapsed * Math.PI * 2 * 1.9 * cow.rate, gait: 3, speed: this.herdSpeed, time: now });
+      poseCow(cow.mesh, {
+        phase: cow.phase + elapsed * Math.PI * 2 * 1.9 * cow.rate, gait: 3, speed: this.herdSpeed, time: now,
+        wind: wind.strength.value,
+      });
       this.blob(s, x, 0.6, 1.0);
     }
     // Dust kicked up behind a running herd.
@@ -737,7 +959,10 @@ export class Renderer {
     const kind = a === SNOW ? "snowpine" : a === FOREST && h % 2 ? "pine" : "tree";
     const b = new MeshBuilder();
     OBJECTS[kind](b, 0, 0, 0, this.treeLength, (h % 628) / 100, this.track.paletteAt(site.s).lin, h, 0);
-    return new THREE.Mesh(b.geometry(), this.materials.scenery);
+    shadeFoot(b, 0, 0);
+    const mesh = new THREE.Mesh(b.geometry(), this.materials.scenery);
+    mesh.receiveShadow = true;
+    return mesh;
   }
 
   /// Everything flat on top of the 3D picture.
@@ -840,14 +1065,21 @@ function gaitForSpeed(speed) {
 function makeMaterials(gl, billboardTexture) {
   const aniso = Math.min(8, gl.capabilities.getMaxAnisotropy());
   return {
-    terrain: new THREE.MeshLambertMaterial({ vertexColors: true, map: grassTexture(aniso) }),
-    road: new THREE.MeshLambertMaterial({ vertexColors: true, map: roadTexture(aniso) }),
+    // The ground's patterns, one a colour channel, picked by region (M26 D:
+    // surfaced; track.js SURFACES).
+    terrain: surfaced(new THREE.MeshLambertMaterial({ vertexColors: true, map: groundTexture(aniso) })),
+    road: surfaced(new THREE.MeshLambertMaterial({ vertexColors: true, map: roadTexture(aniso) })),
     decal: new THREE.MeshLambertMaterial({
       vertexColors: true, polygonOffset: true, polygonOffsetFactor: -2, polygonOffsetUnits: -2,
     }),
-    scenery: new THREE.MeshLambertMaterial({ vertexColors: true, side: THREE.DoubleSide }),
-    // Billboard faces: lit boards, so not shaded (fog still applies).
-    billboard: new THREE.MeshBasicMaterial({ map: billboardTexture }),
+    // River water: its glints drift (nature.js).
+    water: waterMaterial(),
+    // Plants sway in the wind (nature.js); buildings and posts stand still.
+    scenery: swaying(new THREE.MeshLambertMaterial({ vertexColors: true, side: THREE.DoubleSide })),
+    tufts: tuftMaterial(),
+    // Billboard faces: lit boards, so not shaded nor tone mapped: the art
+    // shows as drawn (fog still applies).
+    billboard: new THREE.MeshBasicMaterial({ map: billboardTexture, toneMapped: false }),
     shadow: new THREE.MeshBasicMaterial({
       color: 0x000000, map: blobTexture(), transparent: true, opacity: 0.3, depthWrite: false,
       polygonOffset: true, polygonOffsetFactor: -4, polygonOffsetUnits: -4,
@@ -855,7 +1087,39 @@ function makeMaterials(gl, billboardTexture) {
   };
 }
 
-/// A canvas of `w` x `h` filled per pixel by f(x, y) -> brightness 0-1.
+// The ground's patterns (M26 D): beyond DETAIL_NEAR m from the camera the
+// pattern is more and more (up to DETAIL_FAR_MIX at DETAIL_FAR m) the same
+// texture DETAIL_FAR_SCALE times as large, so it doesn't repeat visibly.
+const DETAIL_NEAR = 20;
+const DETAIL_FAR = 90;
+const DETAIL_FAR_MIX = 0.6;
+const DETAIL_FAR_SCALE = 0.23;
+
+/// Lets the ground's material draw the pattern of its surface: each colour
+/// channel of its texture is one pattern (brightness), and the `surface`
+/// attribute says how much of each (track.js SURFACES).
+function surfaced(material) {
+  const f = (v) => v.toFixed(3);
+  material.onBeforeCompile = (shader) => {
+    shader.vertexShader = shader.vertexShader
+      .replace("#include <common>", "#include <common>\nattribute vec3 surface;\nvarying vec3 vSurface;")
+      .replace("#include <begin_vertex>", "#include <begin_vertex>\nvSurface = surface;");
+    shader.fragmentShader = shader.fragmentShader
+      .replace("#include <common>", "#include <common>\nvarying vec3 vSurface;")
+      .replace("#include <map_fragment>", `#ifdef USE_MAP
+	float detailFar = 0.0;
+	#ifdef USE_FOG
+		detailFar = smoothstep( ${f(DETAIL_NEAR)}, ${f(DETAIL_FAR)}, length( vFogRel ) ) * ${f(DETAIL_FAR_MIX)};
+	#endif
+	vec3 detail = mix( texture2D( map, vMapUv ).rgb, texture2D( map, vMapUv * ${f(DETAIL_FAR_SCALE)} ).rgb, detailFar );
+	diffuseColor.rgb *= dot( detail, vSurface );
+#endif`);
+  };
+  return material;
+}
+
+/// A canvas of `w` x `h` filled per pixel by f(x, y) -> brightness 0-1, or
+/// [r, g, b] (a pattern a channel).
 function dataTexture(w, h, f, aniso) {
   const c = document.createElement("canvas");
   c.width = w;
@@ -864,11 +1128,10 @@ function dataTexture(w, h, f, aniso) {
   const img = g.createImageData(w, h);
   for (let y = 0; y < h; y++) {
     for (let x = 0; x < w; x++) {
-      const v = Math.max(0, Math.min(255, Math.round(f(x, y) * 255)));
+      const value = f(x, y);
+      const rgb = typeof value === "number" ? [value, value, value] : value;
       const o = (y * w + x) * 4;
-      img.data[o] = v;
-      img.data[o + 1] = v;
-      img.data[o + 2] = v;
+      for (let k = 0; k < 3; k++) img.data[o + k] = Math.max(0, Math.min(255, Math.round(rgb[k] * 255)));
       img.data[o + 3] = 255;
     }
   }
@@ -881,16 +1144,16 @@ function dataTexture(w, h, f, aniso) {
   return t;
 }
 
-/// Tileable value noise on a `cells` grid, 0-1.
-function tileNoise(cells, seed) {
+/// Tileable value noise on a grid of `cells` across and `cellsV` along, 0-1.
+function tileNoise(cells, seed, cellsV = cells) {
   const r = (i, j) => {
-    let h = Math.imul(((i % cells) + cells) % cells, 73856093) ^ Math.imul(((j % cells) + cells) % cells, 19349663) ^ seed;
+    let h = Math.imul(((i % cells) + cells) % cells, 73856093) ^ Math.imul(((j % cellsV) + cellsV) % cellsV, 19349663) ^ seed;
     h = Math.imul(h ^ (h >>> 13), 0x5bd1e995);
     return ((h ^ (h >>> 15)) >>> 0) / 4294967296;
   };
   return (u, v) => {
     const x = u * cells;
-    const y = v * cells;
+    const y = v * cellsV;
     const i = Math.floor(x);
     const j = Math.floor(y);
     const fx = x - i;
@@ -903,20 +1166,33 @@ function tileNoise(cells, seed) {
   };
 }
 
-function grassTexture(aniso) {
+/// The ground beside the road, 6 m a tile: red grass (blades), green sand (wind ripples), blue snow (smooth, with glints).
+function groundTexture(aniso) {
   const big = tileNoise(8, 1);
   const mid = tileNoise(32, 2);
   const fine = tileNoise(128, 3);
+  const blades = tileNoise(256, 6, 24); // thin and long: blades
+  const grain = tileNoise(256, 7);
   return dataTexture(256, 256, (x, y) => {
     const u = x / 256;
     const v = y / 256;
-    return 0.8 + big(u, v) * 0.08 + mid(u, v) * 0.08 + fine(u, v) * 0.1 - (Math.random() < 0.04 ? 0.08 : 0);
+    const grass = 0.78 + big(u, v) * 0.08 + mid(u, v) * 0.08 + fine(u, v) * 0.08 +
+      (blades(u, v) - 0.5) * 0.12 - (Math.random() < 0.04 ? 0.08 : 0);
+    const ripple = Math.sin(Math.PI * 2 * (v * 14 + u * 2 + mid(u, v) * 0.9));
+    const sand = 0.83 + ripple * 0.05 + big(u, v) * 0.06 + (grain(u, v) - 0.5) * 0.07;
+    const snow = 0.9 + big(u, v) * 0.05 + mid(u, v) * 0.03 + (Math.random() < 0.012 ? 0.1 : 0);
+    return [grass, sand, snow];
   }, aniso);
 }
 
+/// The road, across its width and 20 m along a tile: red dirt (hoof-worn
+/// tracks, pebbles), green cobbles (in rows, each stone its own shade), blue
+/// asphalt (fine grain, patches).
 function roadTexture(aniso) {
+  const big = tileNoise(4, 8);
   const mid = tileNoise(16, 4);
   const fine = tileNoise(64, 5);
+  const grain = tileNoise(128, 9);
   return dataTexture(128, 512, (x, y) => {
     const u = x / 128;
     const v = y / 512;
@@ -924,7 +1200,16 @@ function roadTexture(aniso) {
     const fromMiddle = Math.abs(((u * 4) % 1) - 0.5); // 0 in a lane's middle, 0.5 at its edges
     const worn = Math.max(0, 1 - fromMiddle * 4) * 0.06;
     const pebble = Math.random() < 0.025 ? (Math.random() < 0.5 ? -0.12 : 0.06) : 0;
-    return 0.84 + mid(u, v) * 0.08 + fine(u, v) * 0.08 - worn + pebble;
+    const dirt = 0.84 + mid(u, v) * 0.08 + fine(u, v) * 0.08 - worn + pebble;
+    // Cobbles: 32 across, 80 rows along, every other row moved half a stone.
+    const row = Math.floor(v * 80);
+    const cu = u * 32 + (row % 2) * 0.5;
+    const cv = v * 80;
+    const gap = Math.min(cu - Math.floor(cu), 1 - (cu - Math.floor(cu)), cv - row, 1 - (cv - row));
+    const stone = 0.8 + ((Math.imul(Math.floor(cu) % 32, 7919) ^ Math.imul(row, 104729)) >>> 0) % 100 / 600;
+    const cobble = gap < 0.12 ? 0.6 : stone + fine(u, v) * 0.05 - (0.2 - Math.min(0.2, gap)) * 0.3;
+    const asphalt = 0.8 + big(u, v) * 0.05 + (grain(u, v) - 0.5) * 0.09 - worn * 0.5;
+    return [dirt, cobble, asphalt];
   }, aniso);
 }
 

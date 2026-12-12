@@ -29,23 +29,38 @@ const OUTFITS = [
 /// Bots all wear this plain grey (M18), which no player gets, so people
 /// stand out at a glance.
 const BOT_OUTFIT = { shirt: "#8b9096", shirtDark: "#676c72", blanket: "#75797e", scarf: "#a9adb1" };
+const BOT_HELMET = "#5d6166";
+// Rider looks (M26 E), so riders tell apart at a glance: a helmet colour, a
+// stripe over the helmet or not, and a pattern on the jacket in the scarf's
+// colour: none, a band round the chest, a sash across it, or shoulders.
+const HELMETS = ["#2b2b2b", "#f4f1e8", "#c23b3b", "#2f6db3", "#f2c14e", "#3f9a4a"];
+export const PATTERNS = ["plain", "band", "sash", "shoulders"];
 const TRIM = "#f2c14e";
 const PANTS = "#e8dcc0";
 const BOOT = "#3a2616";
-const HELMET = "#2b2b2b";
+const EYE = "#140d0a";
 const SKIN = "#d9a77c";
 const HOOF = "#2a1a10";
 const LEATHER = "#5a3a22";
 const SOCK = "#efe9df";
 
-/// Colours for a rider id. The local player always wears the first outfit;
-/// bots are grey; other players pick from the rest by id. `key` names the
-/// combination.
+/// Colours for a rider id. The local player always wears the first outfit
+/// with a band and a striped dark helmet; bots are grey and plain; other
+/// players pick the rest by id. `key` names the whole combination, `rider`
+/// the rider's part of it.
 export function lookFor(id, isMe = false, isBot = false) {
-  const outfit = isMe ? 0 : isBot ? "bot" : 1 + (id % (OUTFITS.length - 1));
+  const bot = isBot && !isMe;
+  const outfit = isMe ? 0 : bot ? "bot" : 1 + (id % (OUTFITS.length - 1));
   const coat = (id * 7 + 3) % COATS.length;
   const socks = (id * 13 + 5) % 4 === 0;
-  return { ...COATS[coat], ...(isBot && !isMe ? BOT_OUTFIT : OUTFITS[outfit]), socks, key: `${coat}-${outfit}-${socks ? 1 : 0}`, outfit };
+  const helmet = isMe ? 0 : bot ? -1 : (id * 5 + 1) % HELMETS.length;
+  const stripe = isMe || (!bot && (id * 3 + 1) % 2 === 0);
+  const pattern = isMe ? 1 : bot ? 0 : (id * 11 + 2) % PATTERNS.length;
+  const rider = `${outfit}-${helmet}-${stripe ? 1 : 0}-${pattern}`;
+  return {
+    ...COATS[coat], ...(bot ? BOT_OUTFIT : OUTFITS[outfit]), socks, outfit, helmet: HELMETS[helmet] ?? BOT_HELMET,
+    stripe, pattern, rider, key: `${coat}-${socks ? 1 : 0}-${rider}`,
+  };
 }
 
 // ---- Bones -------------------------------------------------------------------
@@ -69,9 +84,15 @@ const HORSE_BONES = [
   [12, [-0.14, 1.74, 0.06]], // 14 rider left leg
   [12, [0.14, 1.74, 0.06]], // 15 rider right leg
   [13, [0, 2.36, 0.12]], // 16 scarf
+  [3, [0, 1.3, 1.08]], // 17 tail, the long hair (M26 E)
+  [2, [0, 1.9, -0.84]], // 18 mane, on the crest of the neck
 ];
 const B = { body: 1, neck: 2, tail: 3, upper: [4, 5, 6, 7], lower: [8, 9, 10, 11], rider: 12, torso: 13,
-  legL: 14, legR: 15, scarf: 16 };
+  legL: 14, legR: 15, scarf: 16, tailHair: 17, mane: 18 };
+// The crest of the neck, from the withers to the poll: the mane hangs from
+// it and swings about it.
+const CREST = [[0, 1.62, -0.6], [0, 2.17, -1.06]];
+const CREST_AXIS = new THREE.Vector3(0, CREST[1][1] - CREST[0][1], CREST[1][2] - CREST[0][2]).normalize();
 
 const PERSON_BONES = [
   [-1, [0, 0, 0]], // 0 root
@@ -88,10 +109,11 @@ const PERSON_BONES = [
 /// Horses and riders come in three levels of detail: on a ball, and around
 /// a cylinder at most, so many faces. A whole horse has 7200 triangles up
 /// close; from `from` metres off the camera the next level looks the same.
+/// `fine`: small things only seen up close (eyes, nostrils, straps, knees).
 const DETAIL = [
-  { from: 0, ball: new THREE.SphereGeometry(1, 14, 10), around: 16 },
-  { from: 22, ball: new THREE.SphereGeometry(1, 8, 6), around: 7 },
-  { from: 55, ball: new THREE.SphereGeometry(1, 6, 4), around: 5 },
+  { from: 0, ball: new THREE.SphereGeometry(1, 14, 10), around: 16, fine: true },
+  { from: 22, ball: new THREE.SphereGeometry(1, 8, 6), around: 7, fine: false },
+  { from: 55, ball: new THREE.SphereGeometry(1, 6, 4), around: 5, fine: false },
 ];
 const DETAIL_KEEP = 2; // m nearer before the finer one comes back, so it doesn't flicker
 
@@ -250,16 +272,28 @@ function horseShape(detail) {
   }
   p.ellipsoid([0, 1.66, 0.02], [0.2, 0.08, 0.32], B.body, LEATHER);
   p.ellipsoid([0, 1.72, 0.27], [0.17, 0.08, 0.07], B.body, LEATHER);
-  // Neck, mane and head.
+  // Neck, mane and head: a broad forehead, deep cheeks, a narrower muzzle.
   p.limb([0, 1.4, -0.7], [0, 2.0, -1.12], 0.25, 0.15, B.neck, horse, light);
-  p.limb([0, 1.62, -0.6], [0, 2.17, -1.06], 0.05, 0.045, B.neck, tail, tail, 4);
+  p.limb(CREST[0], CREST[1], 0.05, 0.045, B.neck, tail, tail, 4);
+  maneShape(p, tail);
   p.ellipsoid([0, 1.98, -1.34], [0.13, 0.15, 0.3], B.neck, horse, light, [-0.6, 0, 0]);
+  p.ellipsoid([0, 1.93, -1.24], [0.135, 0.13, 0.15], B.neck, dark, horse, [-0.4, 0, 0]);
   p.ellipsoid([0, 1.83, -1.55], [0.11, 0.11, 0.13], B.neck, dark);
   for (const x of [-0.07, 0.07]) p.limb([x, 2.12, -1.2], [x * 1.3, 2.28, -1.17], 0.035, 0.008, B.neck, dark, dark, 6);
   p.ellipsoid([0, 2.13, -1.27], [0.05, 0.05, 0.09], B.neck, tail);
-  // Tail.
-  p.limb([0, 1.5, 0.95], [0, 1.25, 1.1], 0.07, 0.1, B.tail, tail);
-  p.limb([0, 1.25, 1.1], [0, 0.8, 1.2], 0.1, 0.06, B.tail, tail);
+  if (p.detail.fine) {
+    for (const side of [-1, 1]) {
+      p.ellipsoid([side * 0.118, 2.04, -1.3], [0.028, 0.034, 0.042], B.neck, EYE);
+      p.ellipsoid([side * 0.05, 1.79, -1.64], [0.022, 0.022, 0.02], B.neck, EYE);
+      // The bridle: a cheek strap and the noseband.
+      p.limb([side * 0.12, 2.12, -1.24], [side * 0.105, 1.85, -1.5], 0.012, 0.012, B.neck, LEATHER, LEATHER, 4);
+    }
+    p.ellipsoid([0, 1.86, -1.5], [0.118, 0.035, 0.1], B.neck, LEATHER, LEATHER, [-0.6, 0, 0]);
+  }
+  // Tail: the dock on the tail bone, the long hair on its own (M26 E).
+  p.limb([0, 1.5, 0.95], [0, 1.3, 1.08], 0.07, 0.09, B.tail, tail);
+  p.limb([0, 1.3, 1.08], [0, 1.0, 1.15], 0.09, 0.12, B.tailHair, tail);
+  p.limb([0, 1.0, 1.15], [0, 0.7, 1.2], 0.12, 0.04, B.tailHair, tail);
   // Legs: upper parts to the knees/hocks, then cannons, fetlocks and hooves.
   HORSE_BONES.slice(4, 8).forEach(([, [x, , z]], k) => {
     const hind = k >= 2;
@@ -268,6 +302,12 @@ function horseShape(detail) {
     if (hind) p.ellipsoid([x * 1.05, 1.08, z + 0.02], [0.14, 0.27, 0.22], upper, horse, horse);
     p.limb([x, 1.12, z], [x, 0.56, z + (hind ? 0.02 : 0)], hind ? 0.12 : 0.11, 0.065, upper, dark, horse);
     const sock = hind ? "sock" : dark;
+    if (p.detail.fine) {
+      // The forearm's muscle, the knee or hock, and the coronet over the hoof.
+      if (!hind) p.ellipsoid([x, 0.92, z - 0.02], [0.1, 0.17, 0.11], upper, dark, horse);
+      p.ellipsoid([x, 0.57, z + (hind ? 0.04 : -0.01)], [0.07, 0.07, 0.075], lower, sock);
+      p.limb([x, 0.09, z - 0.005], [x, 0.13, z], 0.07, 0.06, lower, dark, dark, 8);
+    }
     p.limb([x, 0.58, z + (hind ? 0.02 : 0)], [x, 0.12, z], 0.06, 0.05, lower, sock);
     p.ellipsoid([x, 0.14, z], [0.065, 0.07, 0.07], lower, sock);
     p.limb([x, 0, z - 0.01], [x, 0.1, z], 0.08, 0.065, lower, HOOF, HOOF, 8);
@@ -281,7 +321,7 @@ function horseShape(detail) {
   // Rider: seat, torso, arms to the reins, head and helmet.
   p.ellipsoid([0, 1.77, 0.08], [0.17, 0.11, 0.14], B.torso, PANTS);
   p.ellipsoid([0, 2.04, 0.05], [0.2, 0.3, 0.14], B.torso, "shirtDark", "shirt");
-  p.ellipsoid([0, 2.24, 0.05], [0.24, 0.08, 0.13], B.torso, "shirt");
+  jacket(p, [0, 2.04, 0.05], B.torso);
   for (const side of [-1, 1]) {
     p.limb([side * 0.22, 2.24, 0.05], [side * 0.21, 1.99, -0.12], 0.06, 0.05, B.torso, "shirtDark");
     p.limb([side * 0.21, 1.99, -0.12], [side * 0.12, 1.87, -0.38], 0.05, 0.042, B.torso, "shirtDark");
@@ -290,12 +330,45 @@ function horseShape(detail) {
   p.limb([0, 2.28, 0.04], [0, 2.4, 0.03], 0.055, 0.05, B.torso, SKIN);
   p.limb([0, 2.31, 0.05], [0, 2.38, 0.05], 0.085, 0.08, B.torso, "scarf");
   p.ellipsoid([0, 2.49, 0.02], [0.115, 0.13, 0.12], B.torso, SKIN);
-  p.ellipsoid([0, 2.55, 0.04], [0.135, 0.11, 0.14], B.torso, HELMET);
-  p.ellipsoid([0, 2.51, -0.08], [0.11, 0.015, 0.07], B.torso, HELMET);
+  helmet(p, [0, 2.55, 0.04], B.torso);
   // Scarf tails streaming back from the neck.
   p.box([0.03, 2.36, 0.33], [0.1, 0.02, 0.42], B.scarf, "scarf", [0, 0.08, 0]);
   p.box([-0.04, 2.34, 0.3], [0.08, 0.02, 0.34], B.scarf, "scarf", [0, -0.12, 0]);
   return p.shape();
+}
+
+/// The mane (M26 E): strands of hair falling to the horse's right from the
+/// crest, longer toward the withers, on the mane bone so they can swing.
+function maneShape(p, color) {
+  const n = p.detail.fine ? 9 : 5;
+  for (let k = 0; k < n; k++) {
+    const t = (k + 0.5) / n;
+    const at = CREST[0].map((v, i) => v + (CREST[1][i] - v) * t);
+    const long = 0.24 - t * 0.12;
+    p.box([at[0] + 0.07, at[1] - long * 0.38, at[2] - 0.01], [0.025, long, 0.62 / n + 0.02], B.mane, color,
+      [0, 0, 0.35]);
+  }
+}
+
+/// The rider's jacket over the chest (an ellipsoid at `chest`): the
+/// shoulders and the pattern's parts, painted in the jacket's own colours
+/// unless the look has that pattern (see colorsOf).
+function jacket(p, chest, bone) {
+  const [x, y, z] = chest;
+  p.ellipsoid([x, y + 0.2, z], [0.24, 0.08, 0.13], bone, "shoulders");
+  // A band round the chest and a sash from the right hip to the left
+  // shoulder: thin rings a little proud of it.
+  p.ellipsoid([x, y + 0.05, z], [0.206, 0.045, 0.146], bone, "band");
+  p.ellipsoid([x, y + 0.02, z], [0.232, 0.04, 0.147], bone, "sash", "sashTop", [0, 0, 0.62]);
+}
+
+/// A helmet on a head whose top is at `at`, with its peak, and a stripe over
+/// it front to back (in the helmet's colour unless the look has one).
+function helmet(p, at, bone) {
+  const [x, y, z] = at;
+  p.ellipsoid([x, y, z], [0.135, 0.11, 0.14], bone, "helmet");
+  p.ellipsoid([x, y - 0.04, z - 0.12], [0.11, 0.015, 0.07], bone, "helmet");
+  p.ellipsoid([x, y + 0.005, z], [0.035, 0.11, 0.145], bone, "helmetStripe");
 }
 
 /// Cattle (M23) on the horse's bones (no rider): a deep barrel, short thick
@@ -351,10 +424,10 @@ function personShape(detail) {
   }
   p.ellipsoid([0, 0.98, 0], [0.17, 0.11, 0.12], 1, PANTS);
   p.ellipsoid([0, 1.22, 0], [0.19, 0.28, 0.13], 2, "shirtDark", "shirt");
-  p.ellipsoid([0, 1.42, 0], [0.23, 0.08, 0.12], 2, "shirt");
+  jacket(p, [0, 1.22, 0], 2);
   p.limb([0, 1.47, 0], [0, 1.53, 0], 0.08, 0.075, 2, "scarf");
   p.ellipsoid([0, 1.63, 0], [0.115, 0.13, 0.12], 2, SKIN);
-  p.ellipsoid([0, 1.69, 0.02], [0.135, 0.11, 0.14], 2, HELMET);
+  helmet(p, [0, 1.69, 0.02], 2);
   for (const [side, bone] of [[-1, 5], [1, 6]]) {
     p.limb([side * 0.22, 1.42, 0], [side * 0.25, 1.0, 0], 0.055, 0.045, bone, "shirtDark");
     p.ellipsoid([side * 0.25, 0.97, 0], [0.045, 0.05, 0.045], bone, SKIN);
@@ -388,9 +461,33 @@ export function buildModels() {
   for (const model of [HORSE, PERSON, COW]) DETAIL.forEach((d, i) => (model.shapes[i] ??= model.shape(d)));
 }
 
-/// The colours of a look by the names the shapes use.
-const colorsOf = (look) => ({ ...look, sock: look.socks ? SOCK : look.dark });
-const material = new THREE.MeshLambertMaterial({ vertexColors: true });
+/// The colours of a look by the names the shapes use: a pattern's parts in
+/// the scarf's colour when the look has it, else in the jacket's.
+export function colorsOf(look) {
+  const has = (name) => PATTERNS[look.pattern] === name;
+  return {
+    ...look, sock: look.socks ? SOCK : look.dark,
+    shoulders: has("shoulders") ? look.scarf : look.shirt,
+    band: has("band") ? look.scarf : look.shirt,
+    sash: has("sash") ? look.scarf : look.shirtDark,
+    sashTop: has("sash") ? look.scarf : look.shirt,
+    helmetStripe: look.stripe ? look.scarf : look.helmet,
+  };
+}
+/// A soft rim of light round horses, riders and cattle (M24 C), so they stand
+/// out from the ground behind them: render.js sets its colour by region.
+export const rim = { color: { value: new THREE.Color(0.3, 0.3, 0.3) } };
+/// The one material of every horse, rider and cow (render.js lets the clouds'
+/// shadows fall on it).
+export const material = new THREE.MeshLambertMaterial({ vertexColors: true });
+material.onBeforeCompile = (shader) => {
+  shader.uniforms.rimColor = rim.color;
+  shader.fragmentShader = shader.fragmentShader
+    .replace("#include <common>", "#include <common>\nuniform vec3 rimColor;")
+    .replace("#include <envmap_fragment>", `#include <envmap_fragment>
+float rimFacing = 1.0 - saturate( dot( normal, normalize( vViewPosition ) ) );
+outgoingLight += rimColor * rimFacing * rimFacing * rimFacing;`);
+};
 
 function skinned(model, look, key, defs) {
   const bones = defs.map(() => new THREE.Bone());
@@ -428,7 +525,7 @@ export function createHorse(look) {
 
 /// A rider on foot (thrown off, running back, lying stunned).
 export function createPerson(look) {
-  return skinned(PERSON, look, `${look.outfit}`, PERSON_BONES);
+  return skinned(PERSON, look, look.rider, PERSON_BONES);
 }
 
 /// One head of cattle in coat `k` (any number: it wraps).
@@ -478,9 +575,25 @@ export function poseHorse(mesh, o) {
   body.position.y += Math.abs(s1) * BOUNCE[g] * (1 - tuck) + rear * 0.4;
   body.rotation.x = s1 * ROCK[g] * (1 - tuck) + rear * 0.75;
   bones[B.neck].rotation.x = -s1 * [0.04, 0.05, 0.12, 0.14][g] - (g >= 2 ? 0.12 : 0) + rear * 0.3;
+  // The tail lifts and streams with speed, bounces with the stride and
+  // flicks now and then (M24 C).
   const tail = bones[B.tail];
-  tail.rotation.x = -[0.15, 0.25, 0.5, 0.75][g] - tuck * 0.4;
-  tail.rotation.z = Math.sin(o.phase * 0.5) * 0.15;
+  const pace = Math.min(1, (o.speed ?? 0) / 20);
+  tail.rotation.x = -[0.15, 0.25, 0.5, 0.75][g] - pace * 0.25 - tuck * 0.4 + Math.sin(o.phase * 2 + 1) * 0.07 * pace;
+  tail.rotation.z = Math.sin(o.phase * 0.5) * 0.15 + Math.sin((o.time ?? 0) * 6.3) * Math.sin((o.time ?? 0) * 0.9) * 0.1 * pace;
+  // The long hair follows a moment late: hanging in a curve when slow,
+  // streaming and rippling at speed, swung more by a strong wind (M26 E).
+  const time = o.time ?? 0;
+  const gust = o.wind ?? 1;
+  const hair = bones[B.tailHair];
+  hair.rotation.x = 0.3 * (1 - pace) + Math.sin(o.phase * 2 - 0.8) * 0.12 * pace;
+  hair.rotation.z = Math.sin(o.phase * 0.5 - 0.6) * 0.12 +
+    Math.sin(time * 6.3 - 0.9) * Math.sin(time * 0.9) * (0.15 * pace + 0.04 * gust);
+  // The mane swings out from the crest with the stride and flutters in the
+  // wind of the gallop.
+  const flutter = Math.sin(time * 7.3) * 0.6 + Math.sin(time * 12.1 + 1) * 0.4;
+  bones[B.mane].quaternion.setFromAxisAngle(CREST_AXIS,
+    -(pace * 0.35 + Math.abs(s1) * BOUNCE[g] * 2 + flutter * (0.05 + 0.12 * pace) * (0.6 + 0.4 * gust)));
 
   for (let k = 0; k < 4; k++) {
     const t = (((cycle + LEG_OFFSETS[g][k]) % 1) + 1) % 1;

@@ -1,7 +1,8 @@
 // The world's static geometry, in chunks of 100 m of road: valley terrain,
 // the road with its rumble strips, flat markings (lane dashes, start line,
 // mud, cliff lips, bridge planks, rivers), roadside objects (and the broken
-// bridges' railings and beams) and their soft shadows. A chunk is
+// bridges' railings and beams) and their soft shadows, the river under a
+// broken bridge, and grass tufts beside the road (nature.js). A chunk is
 // built once, a little every frame while it is still far away (a whole one
 // would hold up a frame), and kept (up to MAX_CHUNKS);
 // each frame only its transform changes. Chunk geometry is stored relative
@@ -11,8 +12,12 @@
 // away) every chunk is rebuilt.
 
 import * as THREE from "../vendor/three/three.module.js";
-import { FLAT, TERRAIN_EDGE, WATER_DOWN, hash, mix, wrap } from "./track.js";
-import { BOX, MeshBuilder, OBJECTS, REGION_SCENERY, ShadowBuilder } from "./scenery.js";
+import { FLAT, TERRAIN_EDGE, WATER_DOWN, hash, mix, toLinear, wrap } from "./track.js";
+import { SHADOW_DIR } from "./sky.js";
+import { BOX, FLEX, MeshBuilder, OBJECTS, REGION_SCENERY, ShadowBuilder } from "./scenery.js";
+import {
+  MAX_TUFTS, REGION_TUFTS, TUFT_FAR, TUFT_GONE, TUFT_NEAR, WATER_PERIOD, tuftCount, tuftGeometry, tuftMesh,
+} from "./nature.js";
 
 export const CHUNK_SEGS = 20;
 /// Billboard size (M16 C): face width and height, how high its bottom edge
@@ -31,19 +36,50 @@ const TEX_PERIOD = 600; // m: texture coordinates repeat exactly every 600 m
 const CLIFF_SIGNS = [60, 40, 20]; // m before a cliff lip, warning posts on both sides
 const PAD_BASE = [0.01, 0.05, 0.16]; // speed pad colours (linear)
 const PAD_ARROW = [0.25, 0.9, 1.0];
-const WATER = [0.02, 0.09, 0.15]; // river (linear)
-const WATER_SHINE = [0.12, 0.25, 0.33];
+const WATER = [0.02, 0.09, 0.15]; // river (linear; its glints move: nature.js)
+// A worn dirt shoulder this wide (m) runs beside the road (M24 B), then
+// fades into the grass by VERGE_TO m from the centre.
+const SHOULDER = 1.2;
+const VERGE_TO = 12;
 const PLANK = [0.3, 0.17, 0.07]; // bridge deck boards, light and dark
 const PLANK_DARK = [0.2, 0.1, 0.04];
 const TIMBER = [0.16, 0.08, 0.03]; // beams, railings, posts
 const DECK_DEPTH = 0.5; // m, thickness of the deck at the broken ends
 const RAIL_STEP = 2.5; // m between railing posts
 // Terrain columns beyond the road edge (m from the centre), then a skirt
-// dropping out of sight so nothing shows under the far edge.
-const COLUMNS = [10, 13, 16, 19.5, 24, 30, 38, 48, 62, 80, 104, TERRAIN_EDGE];
+// dropping out of sight so nothing shows under the far edge. Closer up the
+// valley walls since M26 D, so their gullies and spurs show.
+const COLUMNS = [10, 13, 16, 19.5, 24, 30, 34, 38, 43, 48, 55, 62, 71, 80, 92, 104, 117, TERRAIN_EDGE];
+// Shading baked into the colours (M26 D, ambient occlusion: free to draw).
+// The ground: darker in hollows (HOLLOW a metre the ground lies below the
+// line between its neighbours, at most HOLLOW_MOST), a little lighter on
+// crests (RIDGE, at most RIDGE_MOST).
+const HOLLOW = 0.1;
+const HOLLOW_MOST = 0.35;
+const RIDGE = 0.04;
+const RIDGE_MOST = 0.1;
+// Scenery: FOOT_DARK of the light at an object's foot, full light from
+// FOOT_UP of its height up (at most FOOT_MOST m); faces looking down (under
+// crowns and eaves) UNDER_DARK.
+const FOOT_DARK = 0.55;
+const FOOT_UP = 0.4;
+const FOOT_MOST = 1.5;
+const UNDER_DARK = 0.7;
+// Rock outcrops on steep valley walls (M26 D): a try per segment and side,
+// OUTCROP_CHANCE of them, between OUTCROP_FROM and OUTCROP_TO m from the
+// centre, where the ground rises at least OUTCROP_STEEP m a metre.
+const OUTCROP_CHANCE = 0.3;
+const OUTCROP_FROM = 34;
+const OUTCROP_TO = 112;
+const OUTCROP_STEEP = 0.45;
+
+// Real sun shadows (M26 B): what they fall on, and what casts them (on High;
+// the graphics level sets Chunks.castShadows).
+const SHADED = ["terrain", "road", "decal", "water", "scenery"];
+const CASTERS = ["scenery", "billboard"];
 
 export class Chunks {
-  /// materials: { terrain, road, decal, scenery, shadow, billboard }
+  /// materials: { terrain, road, decal, water, scenery, shadow, billboard, tufts }
   constructor(track, world, materials, parent) {
     this.track = track;
     this.world = world;
@@ -59,6 +95,9 @@ export class Chunks {
     // On a race track every lap looks the same (but for the valley walls'
     // bumps): what is picked at random goes by the place on the lap.
     this.lapSegs = world.lap ? Math.round(world.lap.length / track.segLen) : 0;
+    this.tuftShape = tuftGeometry();
+    this.showTufts = true; // the graphics level draws them (graphics.js)
+    this.castShadows = false; // scenery and boards cast real sun shadows (High)
   }
 
   /// The segment where the lap holding segment i starts (0: no laps).
@@ -213,6 +252,9 @@ export class Chunks {
         this.chunks.set(c, chunk);
       }
       this.show(chunk, origin);
+      // Tufts only near the camera (they grow in before TUFT_GONE m).
+      if (chunk.tufts) chunk.tufts.visible = this.showTufts && c * span < camU + TUFT_GONE;
+      for (const mesh of chunk.casters ?? []) mesh.castShadow = this.castShadows;
     }
     if (pending === null) this.filled = true;
     else if (covered) this.work(pending, BUILD_COVERED_MS);
@@ -244,6 +286,10 @@ export class Chunks {
   remove(chunk) {
     this.parent.remove(chunk.group);
     for (const geo of Object.values(chunk.geos)) geo.dispose();
+    if (chunk.tufts) {
+      chunk.tufts.geometry.dispose();
+      chunk.tufts.dispose();
+    }
   }
 
   dispose() {
@@ -285,8 +331,9 @@ export class Chunks {
     yield;
     geos.road = this.buildRoad(i0, i1, chunk);
     yield;
-    const decal = this.buildDecals(i0, i1, chunk);
+    const { decal, water } = this.buildDecals(i0, i1, chunk);
     if (decal) geos.decal = decal;
+    if (water) geos.water = water;
     yield;
     const objects = new MeshBuilder();
     const shadows = new ShadowBuilder();
@@ -300,7 +347,15 @@ export class Chunks {
     for (const [name, geo] of Object.entries(geos)) {
       const mesh = new THREE.Mesh(geo, this.materials[name]);
       mesh.matrixAutoUpdate = false;
+      mesh.receiveShadow = SHADED.includes(name);
+      if (CASTERS.includes(name)) (chunk.casters ??= []).push(mesh);
       g.add(mesh);
+    }
+    yield;
+    chunk.tufts = this.buildTufts(i0, i1, chunk);
+    if (chunk.tufts) {
+      chunk.tufts.receiveShadow = true;
+      g.add(chunk.tufts);
     }
     chunk.group = g;
     this.parent.add(g);
@@ -322,14 +377,17 @@ export class Chunks {
   *buildTerrain(i0, i1, chunk) {
     const { track } = this;
     const edge = track.edge;
-    const cols = [-(TERRAIN_EDGE + 6), ...COLUMNS.slice().reverse().map((x) => -x), -edge,
-      edge, ...COLUMNS, TERRAIN_EDGE + 6];
+    // A column at the shoulder's outer edge too, so the dirt strip has its own width.
+    const near = edge + SHOULDER < COLUMNS[0] - 0.3 ? [edge, edge + SHOULDER] : [edge];
+    const cols = [-(TERRAIN_EDGE + 6), ...COLUMNS.slice().reverse().map((x) => -x), ...near.slice().reverse().map((x) => -x),
+      ...near, ...COLUMNS, TERRAIN_EDGE + 6];
     const skirt = track.lowest - 40;
     const rows = i1 - i0 + 1;
     const pos = [];
     const nor = [];
     const col = [];
     const uv = [];
+    const surface = [];
     const p = {};
     const s0 = i0 * track.segLen;
     const w = cols.length;
@@ -345,6 +403,7 @@ export class Chunks {
       const here = grid[r + 1];
       const at = track.locate(s);
       const out = inner.map((x) => track.squeeze(at, x)); // where the columns really lie
+      const ground = track.surfaceAt(s, "ground");
       for (let j = 0; j < w; j++) {
         const x = cols[j];
         const outer = Math.abs(x) > TERRAIN_EDGE;
@@ -357,11 +416,15 @@ export class Chunks {
         const across = (here[jr] - here[jl]) / (out[jr] - out[jl] || 1);
         const along = (grid[r + 2][j] - grid[r][j]) / (2 * track.segLen);
         nor.push(...slopeNormal(across, along, th));
-        col.push(...(outer ? pal.hill : this.groundColor(pal, s, x, y - roadH, Math.hypot(across, along))));
+        const c = outer ? pal.hill : this.groundColor(pal, s, x, y - roadH, Math.hypot(across, along));
+        const light = outer ? 1 : hollowLight(here[jl], here[j], here[jr], out[jl], out[j], out[jr],
+          grid[r][j], grid[r + 2][j]);
+        col.push(c[0] * light, c[1] * light, c[2] * light);
         uv.push(x / 6, v);
+        surface.push(...ground);
       }
     }
-    return geometry({ pos, nor, col, uv, index: terrainIndex(rows, w) });
+    return geometry({ pos, nor, col, uv, surface, index: terrainIndex(rows, w) });
   }
 
   /// Ground heights at every column, with a row before and after the chunk
@@ -377,13 +440,18 @@ export class Chunks {
     return grid;
   }
 
-  /// Grass in patches, worn near the road, rockier and hill-coloured higher
-  /// up (`above` m over the road) and where steep.
+  /// Grass in patches of two colours, with dry patches tens of metres
+  /// across; a worn dirt shoulder by the road fading into the verge; rockier
+  /// and hill-coloured higher up (`above` m over the road) and where steep.
   groundColor(pal, s, x, above, steep) {
     const edge = this.track.edge;
     let c = mix(pal.grassA, pal.grassB, this.track.noise2(s, x, 9, 7, 5));
+    const dry = this.track.noise2(s, x, 70, 45, 17);
+    c = mix(c, pal.grassDry, 0.75 * Math.min(1, Math.max(0, (dry - 0.45) / 0.3)));
     const ax = Math.abs(x);
-    if (ax < 12) c = mix(c, pal.verge, 0.55 * (1 - (ax - edge) / (12 - edge)));
+    const shoulder = edge + SHOULDER;
+    if (ax <= shoulder + 0.01) c = mix(c, mix(pal.verge, pal.road, 0.3), 0.85);
+    else if (ax < VERGE_TO) c = mix(c, pal.verge, 0.55 * (1 - (ax - shoulder) / (VERGE_TO - shoulder)));
     c = mix(c, pal.hill, Math.min(0.75, Math.max(0, (above - 2) / 24)));
     return mix(c, pal.rock, Math.min(0.55, Math.max(0, (steep - 0.7) / 0.8)));
   }
@@ -397,6 +465,7 @@ export class Chunks {
     const nor = [];
     const col = [];
     const uv = [];
+    const surface = [];
     const p = {};
     // A row across the road at s within segment i (normal from its slope).
     const row = (i, s) => {
@@ -404,7 +473,8 @@ export class Chunks {
       const th = at.th + at.curve * (s - i * track.segLen);
       const slope = track.roadSlope(s);
       const len = Math.hypot(slope, 1);
-      return { s, y: track.roadHeight(s), n: [-slope * Math.sin(th) / len, 1 / len, slope * Math.cos(th) / len] };
+      return { s, y: track.roadHeight(s), n: [-slope * Math.sin(th) / len, 1 / len, slope * Math.cos(th) / len],
+        surface: track.surfaceAt(s, "road") };
     };
     for (let i = i0; i < i1; i++) {
       const s0 = i * track.segLen;
@@ -429,31 +499,39 @@ export class Chunks {
             nor.push(...r.n);
             col.push(...c);
             uv.push((x + hw) / (2 * hw), r === ra ? va : vb);
+            surface.push(...r.surface);
           }
         }
       }
     }
-    return geometry({ pos, nor, col, uv });
+    return geometry({ pos, nor, col, uv, surface });
   }
 
   /// Flat markings on the road: lane dashes, the start line, mud, speed pads,
   /// cliff lips; broken bridges' boards and the river below.
+  /// Returns { decal, water } geometries (null where there are none).
   buildDecals(i0, i1, chunk) {
     const d = this.decalWriter(chunk);
-    const onDeck = this.bridgeDecals(d, i0 * this.track.segLen, i1 * this.track.segLen);
+    const w = this.decalWriter(chunk, Math.floor((i0 * this.track.segLen) / WATER_PERIOD) * WATER_PERIOD);
+    const onDeck = this.bridgeDecals(d, w, i0 * this.track.segLen, i1 * this.track.segLen);
     const deckAt = (s) => onDeck.some(([a, b]) => s >= a - 1 && s <= b + 1);
     for (let i = i0; i < i1; i++) this.segmentDecals(d, i, deckAt);
-    if (!d.pos.length) return null;
-    return geometry(d);
+    let water = null;
+    if (w.pos.length) {
+      water = geometry(w);
+      water.setAttribute("waterAt", new THREE.Float32BufferAttribute(w.at, 2));
+    }
+    return { decal: d.pos.length ? geometry(d) : null, water };
   }
 
   /// Flat shapes lying on the road for chunk `chunk`, collected in
   /// pos / nor / col: quad(s0, s1, x0, x1, colour, lift) from s0 to s1
   /// between lateral x0 and x1, and poly([s, x] corners in order, colour,
-  /// lift) for any four-cornered shape.
-  decalWriter(chunk) {
+  /// lift) for any four-cornered shape. With `base` (a road position), also
+  /// `at`: each corner's [s - base, x] (water: nature.js).
+  decalWriter(chunk, base = null) {
     const { track } = this;
-    const out = { pos: [], nor: [], col: [] };
+    const out = { pos: [], nor: [], col: [], at: [] };
     const p = {};
     const corner = ([s, x], c, lift) => {
       this.local(chunk, s, x, p);
@@ -462,6 +540,7 @@ export class Chunks {
       out.pos.push(p.x, track.roadHeight(s) + lift, p.z);
       out.nor.push(-slope * Math.sin(p.th) / len, 1 / len, slope * Math.cos(p.th) / len);
       out.col.push(...c);
+      if (base !== null) out.at.push(s - base, x);
     };
     out.poly = ([a, b, cc, dd], c, lift) => {
       for (const at of [a, b, cc, a, cc, dd]) corner(at, c, lift);
@@ -472,8 +551,8 @@ export class Chunks {
 
   /// Broken bridges between c0 and c1: boards across the deck (none over
   /// the hole but the beam's), and the river below, right across the
-  /// valley. Returns the deck stretches ([from, to]) here.
-  bridgeDecals(d, c0, c1) {
+  /// valley (into `water`). Returns the deck stretches ([from, to]) here.
+  bridgeDecals(d, water, c0, c1) {
     const { track } = this;
     const onDeck = [];
     for (const r of track.rivers) {
@@ -492,14 +571,7 @@ export class Chunks {
       }
       const w0 = Math.max(c0, r.mid - r.half);
       const w1 = Math.min(c1, r.mid + r.half);
-      if (w1 > w0) {
-        d.quad(w0, w1, -TERRAIN_EDGE, TERRAIN_EDGE, WATER, -WATER_DOWN);
-        for (let k = 0; k < 6; k++) {
-          const s = r.mid - r.half * 0.8 + k * r.half * 0.3;
-          const x = ((hash(k + Math.round(r.s)) % 1000) / 1000 - 0.5) * 40;
-          if (s > w0 && s + 0.3 < w1) d.quad(s, s + 0.3, x - 3, x + 3, WATER_SHINE, -WATER_DOWN + 0.01);
-        }
-      }
+      if (w1 > w0) water.quad(w0, w1, -TERRAIN_EDGE, TERRAIN_EDGE, WATER, -WATER_DOWN);
     }
     return onDeck;
   }
@@ -671,6 +743,7 @@ export class Chunks {
       this.roadsideObjects(put, region, i, h, boardsNear);
       yield;
     }
+    this.outcrops(i0, i1, put);
     for (const rock of this.inChunk("rocks", c)) {
       put("boulder", rock.s, rock.x, 1, ((rock.h >>> 8) % 628) / 100, rock.h, false);
     }
@@ -692,6 +765,23 @@ export class Chunks {
     }
   }
 
+  /// Rocks breaking out of the valley walls where they are steep (see
+  /// OUTCROP_CHANCE), half sunk into the slope.
+  outcrops(i0, i1, put) {
+    const { track } = this;
+    for (let i = i0; i < i1; i++) {
+      const s = (i + 0.5) * track.segLen;
+      for (const side of [-1, 1]) {
+        const h = hash(i * 2 + (side > 0) + 7_000_003);
+        if ((h % 1000) / 1000 >= OUTCROP_CHANCE) continue;
+        const x = side * (OUTCROP_FROM + ((h >>> 10) % 1000) / 1000 * (OUTCROP_TO - OUTCROP_FROM));
+        const steep = Math.abs(track.groundAt(s, x + 2) - track.groundAt(s, x - 2)) / 4;
+        if (steep < OUTCROP_STEEP) continue;
+        put("rock", s, x, 5 + ((h >>> 20) % 100) / 25, (h % 628) / 100, h);
+      }
+    }
+  }
+
   /// put(kind, s, x, size, yaw, h, onGround = true): one scenery object
   /// (OBJECTS[kind]) at road position s, lateral x, on the ground (else at
   /// road height), with its shadow on the flat field.
@@ -703,10 +793,54 @@ export class Chunks {
       this.local(chunk, s, x, p);
       const y = onGround ? track.groundAt(s, x) : track.roadHeight(s);
       const pal = track.paletteAt(s).lin;
+      const [flex, top] = FLEX[kind] ?? [0, 1];
+      b.bend(flex * size, y, top * size);
+      const from = b.size;
       const r = OBJECTS[kind](b, p.x, y, p.z, size, yaw, pal, h, Math.abs(x) - edge);
+      b.bend(0);
+      shadeFoot(b, from, y);
       // Shadows lie flat, so only on the flat field (not up the valley walls).
-      if (r > 0 && Math.abs(x) < FLAT + 4) shadows.add(p.x, y + 0.06, p.z, r * 1.25, r * 1.25, yaw);
+      // A little away from the sun (M24 C).
+      if (r > 0 && Math.abs(x) < FLAT + 4) {
+        shadows.add(p.x + SHADOW_DIR[0] * r * 0.5, y + 0.06, p.z + SHADOW_DIR[1] * r * 0.5, r * 1.25, r * 1.25, yaw);
+      }
     };
+  }
+
+  /// Grass tufts and flowers right beside the road, per region (nature.js
+  /// REGION_TUFTS), as one instanced mesh; null for none.
+  buildTufts(i0, i1, chunk) {
+    const { track } = this;
+    const segLen = track.segLen;
+    const list = [];
+    const p = {};
+    for (let i = i0; i < i1 && list.length < MAX_TUFTS; i++) {
+      const mid = (i + 0.5) * segLen;
+      if (track.riverAt(mid)) continue;
+      const { a, b, u } = track.regionMix(mid);
+      const h = hash((i - this.lapStart(i)) * 3 + 0x7a3f);
+      const region = REGION_TUFTS[(h % 1000) / 1000 < u ? b : a];
+      const pal = track.paletteAt(mid).lin;
+      for (const side of [-1, 1]) {
+        const n = tuftCount(region.per, ((h >>> (side > 0 ? 10 : 20)) % 1000) / 1000);
+        for (let k = 0; k < n; k++) {
+          const hk = hash(h + k * 131 + (side > 0 ? 7919 : 0));
+          const s = i * segLen + ((hk % 1000) / 1000) * segLen;
+          const x = side * (track.edge + TUFT_NEAR + (((hk >>> 10) % 1000) / 1000) * (TUFT_FAR - TUFT_NEAR));
+          this.local(chunk, s, x, p);
+          const shade = 0.85 + ((hk >>> 20) % 30) / 100;
+          const color = mix(pal.grassB, pal.tuft, ((hk >>> 5) % 100) / 100).map((v) => v * shade);
+          // Seed heads a little lighter than the blades, or a flower.
+          let bloom = color.map((v) => Math.min(1, v * 1.25));
+          if (region.blooms.length && ((hk >>> 15) % 100) / 100 < region.flowers) {
+            bloom = region.blooms[(hk >>> 25) % region.blooms.length].map(toLinear);
+          }
+          list.push({ x: p.x, y: track.groundAt(s, x), z: p.z, yaw: ((hk >>> 3) % 628) / 100,
+            size: 0.4 + ((hk >>> 12) % 30) / 100, color, bloom });
+        }
+      }
+    }
+    return tuftMesh(this.tuftShape, this.materials.tufts, list);
   }
 
   /// Towns: buildings in rows along the street, square to it (one per lot
@@ -799,14 +933,42 @@ function terrainIndex(rows, w) {
   return index;
 }
 
+/// How much light the ground gets at a vertex (height y, x m across) for
+/// lying in a hollow or on a crest: its neighbours across (left yl at xl,
+/// right yr at xr) and along (before and after); see HOLLOW.
+export function hollowLight(yl, y, yr, xl, x, xr, before, after) {
+  const acrossLine = xr === xl ? y : yl + ((yr - yl) * (x - xl)) / (xr - xl);
+  const deep = acrossLine - y + ((before + after) / 2 - y);
+  return deep > 0 ? 1 - Math.min(HOLLOW_MOST, deep * HOLLOW) : 1 + Math.min(RIDGE_MOST, -deep * RIDGE);
+}
+
+/// Darkens what the builder `b` got since `from` (numbers) toward its foot
+/// at height `base`, and where it faces down (see FOOT_DARK).
+export function shadeFoot(b, from, base) {
+  const { pos, nor, col } = b;
+  let top = base;
+  for (let k = from; k < b.size; k += 3) top = Math.max(top, pos[k + 1]);
+  const up = Math.min(FOOT_MOST, (top - base) * FOOT_UP);
+  for (let k = from; k < b.size; k += 3) {
+    const t = up > 0 ? Math.min(1, Math.max(0, (pos[k + 1] - base) / up)) : 1;
+    let light = FOOT_DARK + (1 - FOOT_DARK) * t * t * (3 - 2 * t);
+    if (nor[k + 1] < -0.3) light *= UNDER_DARK;
+    col[k] *= light;
+    col[k + 1] *= light;
+    col[k + 2] *= light;
+  }
+}
+
 /// A BufferGeometry from flat arrays: position and normal (3 numbers per
-/// vertex), color (3) and uv (2) when given, and an index when given.
-function geometry({ pos, nor, col, uv, index }) {
+/// vertex), color (3), uv (2) and the ground's pattern (surface, 3) when
+/// given, and an index when given.
+function geometry({ pos, nor, col, uv, surface, index }) {
   const g = new THREE.BufferGeometry();
   g.setAttribute("position", new THREE.Float32BufferAttribute(pos, 3));
   g.setAttribute("normal", new THREE.Float32BufferAttribute(nor, 3));
   if (col) g.setAttribute("color", new THREE.Float32BufferAttribute(col, 3));
   if (uv) g.setAttribute("uv", new THREE.Float32BufferAttribute(uv, 2));
+  if (surface) g.setAttribute("surface", new THREE.Float32BufferAttribute(surface, 3));
   if (index) g.setIndex(index);
   g.computeBoundingSphere();
   return g;

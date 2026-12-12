@@ -122,13 +122,32 @@ const PRISM = prism();
 
 // ---- Builder -------------------------------------------------------------------
 
-/// Collects transformed, coloured triangles into one BufferGeometry.
+// How far each kind of plant sways in the wind at its top (M24 B): m per m
+// of its size, and how high its top is (share of its size). Anything not
+// here stands still: buildings, posts, boards, rocks, cacti.
+export const FLEX = {
+  tree: [0.025, 1], pine: [0.02, 1], snowpine: [0.015, 1], bush: [0.06, 0.5], tuft: [0.12, 1],
+  deadbush: [0.05, 0.7],
+};
+
+/// Collects transformed, coloured triangles into one BufferGeometry, with
+/// how far each vertex sways in the wind (nature.js `swaying`).
 export class MeshBuilder {
   constructor() {
-    this.size = 0; // numbers in each of the three below
+    this.size = 0; // numbers in each of pos, nor, col (sway has one a vertex)
     this.pos = new Float32Array(4096);
     this.nor = new Float32Array(4096);
     this.col = new Float32Array(4096);
+    this.sway = new Float32Array(Math.ceil(4096 / 3));
+    this.bend(0);
+  }
+
+  /// What is added from now on sways `amount` m at height `top` above `base`
+  /// (y), less lower down, not at all below `base`; 0: stands still.
+  bend(amount, base = 0, top = 1) {
+    this.flex = amount;
+    this.flexBase = base;
+    this.flexTop = top;
   }
 
   /// Makes room for `more` numbers (towns have hundreds of thousands:
@@ -142,6 +161,9 @@ export class MeshBuilder {
       bigger.set(this[name]);
       this[name] = bigger;
     }
+    const sway = new Float32Array(Math.ceil(room / 3));
+    sway.set(this.sway);
+    this.sway = sway;
   }
 
   /// Adds `shape` scaled by (sx, sy, sz), rotated (roll about z, pitch
@@ -161,7 +183,7 @@ export class MeshBuilder {
     const v = [0, 0, 0, 0, 0, 0, 0, 0, 0];
     const k = [0, 0, 0];
     this.grow(tris.length);
-    const { pos, nor, col } = this;
+    const { pos, nor, col, sway, flex, flexBase, flexTop } = this;
     let n = this.size;
     for (let o = 0; o < tris.length; o += 9) {
       for (let j = 0; j < 3; j++) {
@@ -207,6 +229,8 @@ export class MeshBuilder {
         col[n] = color[0] + (top[0] - color[0]) * f;
         col[n + 1] = color[1] + (top[1] - color[1]) * f;
         col[n + 2] = color[2] + (top[2] - color[2]) * f;
+        const up = flex ? Math.min(1, Math.max(0, (v[j * 3 + 1] - flexBase) / flexTop)) : 0;
+        sway[n / 3] = flex * up * up;
       }
     }
     this.size = n;
@@ -222,6 +246,7 @@ export class MeshBuilder {
     g.setAttribute("position", attribute(this.pos));
     g.setAttribute("normal", attribute(this.nor));
     g.setAttribute("color", attribute(this.col));
+    g.setAttribute("sway", new THREE.BufferAttribute(this.sway.slice(0, this.size / 3), 1));
     g.computeBoundingSphere();
     return g;
   }

@@ -1,0 +1,81 @@
+// Graphics quality levels (M26 A): what each level draws, and the steps
+// automatic quality takes through levels and sharpness. Pure, so Node can
+// test it (tests/client/).
+//
+// The Graphics setting is "auto" (the default), "high", "medium" or "low".
+// Auto starts touch screens at Medium and the rest at High, and when frames
+// are slow it gives up a little sharpness first, then levels, then the rest
+// of the sharpness (quality.js decides when; `ladder` is the order). A chosen
+// level stays put: only the sharpness moves, as before levels existed.
+
+export const LOW = 0;
+export const MEDIUM = 1;
+export const HIGH = 2;
+
+/// The Graphics setting's values, as the settings panel lists them.
+export const GRAPHICS = ["auto", "high", "medium", "low"];
+
+/// Who casts real sun shadows (M26 B): nobody (soft blobs only), riders, or
+/// everything near the road (riders, cattle, hazards, scenery, boards).
+export const SHADOWS_NONE = 0;
+export const SHADOWS_RIDERS = 1;
+export const SHADOWS_ALL = 2;
+
+/// What each level draws (later parts of M26 add theirs here):
+/// tufts: grass tufts and flowers beside the road; dust: how much hoof dust
+/// (share of the most); drawAhead: m of road drawn ahead (the fog ends there);
+/// shadows: who casts real ones, into a shadow map of shadowMap² texels
+/// covering shadowRange m either way round a point ahead of the player;
+/// clouds: the clouds' shadows drift over the land; glow: bloom and a
+/// vignette over the finished picture (glow.js).
+export const LOOKS = [
+  { name: "Low", tufts: false, dust: 0.5, drawAhead: 700, shadows: SHADOWS_NONE, shadowMap: 0, shadowRange: 0,
+    clouds: false, glow: false },
+  { name: "Medium", tufts: true, dust: 1, drawAhead: 1000, shadows: SHADOWS_RIDERS, shadowMap: 1024, shadowRange: 35,
+    clouds: true, glow: false },
+  { name: "High", tufts: true, dust: 1, drawAhead: 1000, shadows: SHADOWS_ALL, shadowMap: 2048, shadowRange: 50,
+    clouds: true, glow: true },
+];
+
+/// Moves `at` (a point: x, y, z) across the sun's rays to the nearest
+/// corner of the shadow map's texel grid (`texel` m), so the shadow map's
+/// texels stay put on the ground as it follows the player and shadow edges
+/// don't shimmer. `u` and `v` are the shadow camera's sideways and up axes
+/// (unit vectors). Changes `at` and returns it.
+export function snapToTexels(at, u, v, texel) {
+  const along = (a) => at.x * a.x + at.y * a.y + at.z * a.z;
+  const du = Math.round(along(u) / texel) * texel - along(u);
+  const dv = Math.round(along(v) / texel) * texel - along(v);
+  at.x += u.x * du + v.x * dv;
+  at.y += u.y * du + v.y * dv;
+  at.z += u.z * du + v.z * dv;
+  return at;
+}
+
+/// The level a setting starts at (`touch`: a touch screen).
+export function startLevel(setting, touch) {
+  if (setting === "high") return HIGH;
+  if (setting === "medium") return MEDIUM;
+  if (setting === "low") return LOW;
+  return touch ? MEDIUM : HIGH;
+}
+
+/// The steps automatic quality goes down, best first: [{ level, ratio }]
+/// with `ratio` an index into the screen's sharpness steps (`ratios` of
+/// them, quality.js ratiosFor). Auto: the start level at full sharpness and
+/// one step less, then each lower level at that sharpness, then Low with
+/// the rest. A chosen level: only its sharpness steps.
+export function ladder(setting, touch, ratios) {
+  const start = startLevel(setting, touch);
+  const steps = [];
+  if (setting !== "auto") {
+    for (let r = 0; r < ratios; r++) steps.push({ level: start, ratio: r });
+    return steps;
+  }
+  const second = Math.min(1, ratios - 1);
+  steps.push({ level: start, ratio: 0 });
+  if (second > 0) steps.push({ level: start, ratio: second });
+  for (let level = start - 1; level >= LOW; level--) steps.push({ level, ratio: second });
+  for (let r = second + 1; r < ratios; r++) steps.push({ level: LOW, ratio: r });
+  return steps;
+}

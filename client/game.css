@@ -920,6 +920,15 @@ button.link {
 .set-row { display: flex; align-items: center; gap: 10px; margin: 8px 0; font-size: 15px; max-width: 26em; }
 .set-row input[type="range"] { flex: 1; accent-color: var(--accent); }
 .set-row.check { cursor: pointer; }
+.set-row select {
+  padding: 6px 8px;
+  border: 2px solid rgba(255, 255, 255, 0.3);
+  border-radius: 10px;
+  background: #1a1008;
+  color: var(--ink);
+  font: 700 15px system-ui, sans-serif;
+}
+#set-graphics-now { min-width: 6em; opacity: 0.7; font-size: 13px; text-align: left; }
 .set-row.check input { width: 20px; height: 20px; accent-color: var(--accent); flex: none; }
 .set-value { min-width: 3em; text-align: right; }
 .set-link { display: block; margin: 6px 0; font-size: 14px; }

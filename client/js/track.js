@@ -24,6 +24,7 @@ const STEPPE = {
   hill: [150, 158, 92],
   grassA: [148, 168, 80],
   grassB: [124, 150, 66],
+  grassDry: [188, 170, 98], // dry patches (M24 B): straw
   verge: [170, 150, 100],
   rumbleA: [238, 232, 216],
   rumbleB: [178, 70, 52],
@@ -85,6 +86,7 @@ export const PALETTES = [
     hill: [214, 150, 96],
     grassA: [228, 192, 130],
     grassB: [214, 174, 112],
+    grassDry: [206, 160, 104], // dry patches (M24 B): rust-red sand
     verge: [222, 184, 126],
     rumbleA: [244, 234, 212],
     rumbleB: [196, 96, 52],
@@ -111,6 +113,7 @@ export const PALETTES = [
     hill: [228, 234, 244],
     grassA: [236, 241, 247],
     grassB: [222, 229, 240],
+    grassDry: [204, 216, 236], // dry patches (M24 B): blue-white
     verge: [210, 210, 214],
     rumbleA: [250, 251, 255],
     rumbleB: [70, 112, 172],
@@ -139,6 +142,7 @@ export const PALETTES = [
     hill: [52, 100, 50],
     grassA: [64, 122, 54],
     grassB: [52, 106, 46],
+    grassDry: [92, 108, 52], // dry patches (M24 B): olive moss
     verge: [118, 104, 70],
     rumbleA: [232, 228, 212],
     rumbleB: [124, 84, 44],
@@ -167,6 +171,7 @@ export const PALETTES = [
     hill: [126, 130, 140],
     grassA: [150, 152, 158],
     grassB: [138, 140, 148],
+    grassDry: [140, 142, 150], // dry patches (M24 B): stained pavement
     verge: [104, 106, 114],
     rumbleA: [236, 240, 246],
     rumbleB: [30, 160, 220],
@@ -197,6 +202,7 @@ export const PALETTES = [
     hill: [170, 156, 128],
     grassA: [180, 166, 138],
     grassB: [166, 152, 126],
+    grassDry: [160, 146, 120], // dry patches (M24 B): worn paving
     verge: [140, 124, 100],
     rumbleA: [212, 206, 194],
     rumbleB: [118, 108, 98],
@@ -223,6 +229,7 @@ export const PALETTES = [
     hill: [130, 160, 80],
     grassA: [126, 170, 72],
     grassB: [108, 154, 62],
+    grassDry: [178, 170, 92], // dry patches (M24 B): hay
     verge: [160, 136, 92],
     rumbleA: [236, 228, 206],
     rumbleB: [140, 100, 60],
@@ -236,19 +243,72 @@ export const PALETTES = [
 ];
 export const SNOW = 2;
 export const FOREST = 3;
+// The light of each region kind (M24 A), in the order of PALETTES: the sun's
+// colour (sRGB 0-255) and strength, the sky light's strength (the hemisphere
+// light), and how much snow the mountains around wear (0-1). Flat ground gets
+// the same light everywhere (FLAT_LIGHT: sun × SUN_UP + sky), as it did with
+// one light for all, so the palettes keep their colours; the split between
+// sun and sky decides how shaded the sides of things are. The golden sun
+// (M26 C): lower (sky.js SUN), so it is stronger to light flat ground as much,
+// and each region's sun colour GOLDEN of the way to GOLD.
+export const SUN_UP = Math.sin((25 * Math.PI) / 180); // the up part of the sun's direction (sky.js SUN)
+export const FLAT_LIGHT = 3.36;
+const GOLD = [255, 196, 128];
+const GOLDEN = 0.35;
+const light = (sun, sky, snowCaps) => ({ sun: mix(sun, GOLD, GOLDEN).map(Math.round),
+  sunStrength: (FLAT_LIGHT - sky) / SUN_UP, sky, snowCaps });
+export const LIGHTS = [
+  light([255, 240, 212], 1.7, 0.35), // steppe
+  light([255, 228, 184], 1.5, 0), // desert: warm and bright
+  light([226, 236, 255], 1.95, 1), // snow: cool blue
+  light([255, 238, 206], 1.9, 0.3), // forest: soft, more shade
+  light([230, 236, 255], 1.8, 0.2), // tech city: cooler
+  light([255, 230, 192], 1.7, 0.3), // old city
+  light([255, 234, 198], 1.7, 0.35), // village
+];
+
+/// The light `t` (0-1) of the way from region light a to b.
+export function mixLight(a, b, t) {
+  if (t <= 0) return a;
+  if (t >= 1) return b;
+  const n = (from, to) => from + (to - from) * t;
+  return { sun: mix(a.sun, b.sun, t), sunStrength: n(a.sunStrength, b.sunStrength), sky: n(a.sky, b.sky),
+    snowCaps: n(a.snowCaps, b.snowCaps) };
+}
+
 const REGION_BLEND = 200; // m, neighbours' colours blend over this distance
 const BLEND_STEPS = 12; // palettes per border (cached)
 
 // Valley walls beside the road, per region: height range (m) at the outer
 // edge, and bumpiness.
+// `trees`: how wooded the far hills are (M26 D: the tree line on the near
+// mountains, sky.js).
 const TERRAIN = [
-  { low: 4, high: 18, bumps: 2.5 }, // steppe: rolling grass
-  { low: 6, high: 34, bumps: 4 }, // desert: mesas
-  { low: 14, high: 48, bumps: 5 }, // snow: mountains
-  { low: 8, high: 26, bumps: 3 }, // forest: wooded hills
-  { low: 1, high: 4, bumps: 0.3 }, // tech city: flat
-  { low: 2, high: 10, bumps: 0.8 }, // old city: a gentle rise
-  { low: 3, high: 16, bumps: 2 }, // villages: rolling fields
+  { low: 4, high: 18, bumps: 2.5, trees: 0.6 }, // steppe: rolling grass
+  { low: 6, high: 34, bumps: 4, trees: 0 }, // desert: mesas
+  { low: 14, high: 48, bumps: 5, trees: 0.8 }, // snow: mountains
+  { low: 8, high: 26, bumps: 3, trees: 1 }, // forest: wooded hills
+  { low: 1, high: 4, bumps: 0.3, trees: 0.3 }, // tech city: flat
+  { low: 2, high: 10, bumps: 0.8, trees: 0.6 }, // old city: a gentle rise
+  { low: 3, high: 16, bumps: 2, trees: 0.8 }, // villages: rolling fields
+];
+// Gullies and spurs down the valley walls (M26 D): the wall's height varies
+// by up to this share along the road, in two sizes (cells of GULLY_WIDE and
+// GULLY_NARROW m), more toward the top.
+const GULLIES = 0.3;
+const GULLY_WIDE = 37;
+const GULLY_NARROW = 14;
+// The ground's pattern in each region kind (M26 D; render.js draws them):
+// beside the road [grass, sand, snow] and on it [dirt, cobbles, asphalt],
+// shares adding up to 1.
+export const SURFACES = [
+  { ground: [1, 0, 0], road: [1, 0, 0] }, // steppe
+  { ground: [0, 1, 0], road: [1, 0, 0] }, // desert
+  { ground: [0, 0, 1], road: [1, 0, 0] }, // snow
+  { ground: [1, 0, 0], road: [1, 0, 0] }, // forest
+  { ground: [0.5, 0.5, 0], road: [0, 0, 1] }, // tech city
+  { ground: [0.6, 0.4, 0], road: [0, 1, 0] }, // old city
+  { ground: [1, 0, 0], road: [0.5, 0.5, 0] }, // villages
 ];
 export const FLAT = 16; // m from the road centre: flat field (riders go to ±15)
 export const TERRAIN_EDGE = 130; // m, where the valley walls end
@@ -428,6 +488,23 @@ export class Track {
     return a + (p.heights[i + 1] - a) * t;
   }
 
+  /// The road's curvature at s (1/m; positive: turning right).
+  curveAt(s) {
+    const { p, i } = this.locate(s);
+    return p.curves[i];
+  }
+
+  /// Road slope (rise per metre) at s, blended from one 5 m segment's to the
+  /// next's between their middles (M24 C): for tilting what stands on the
+  /// road, which would otherwise jump at every segment.
+  smoothSlope(s) {
+    const u = s / this.segLen - 0.5;
+    const k = Math.floor(u);
+    const a = this.roadSlope((k + 0.5) * this.segLen);
+    const b = this.roadSlope((k + 1.5) * this.segLen);
+    return a + (b - a) * (u - k);
+  }
+
   /// Road slope (rise per metre) at s.
   roadSlope(s) {
     const { p, i } = this.locate(s);
@@ -496,7 +573,22 @@ export class Track {
     const wall = low + (high - low) * this.noise1(s, 170, side * 7 + 3);
     const near = Math.min(1, (ax - FLAT) / 25);
     const lumps = (this.noise2(s, x, 23, 19, side + 11) - 0.5) * 2 * bumps * near;
-    return base + wall * rise + lumps;
+    const gully = (this.noise1(s, GULLY_WIDE, side * 7 + 5) - 0.5) * 1.2 +
+      (this.noise1(s, GULLY_NARROW, side * 7 + 6) - 0.5) * 0.8;
+    return base + wall * rise * (1 + GULLIES * gully * Math.sqrt(t)) + lumps;
+  }
+
+  /// The ground's pattern at road position s (SURFACES, blended at region
+  /// borders): `which` is "ground" or "road"; [a, b, c] shares.
+  surfaceAt(s, which) {
+    const { a, b, u } = this.regionMix(s);
+    return mix(SURFACES[a][which], SURFACES[b][which], u);
+  }
+
+  /// How wooded the far hills are at road position s (0-1).
+  treesAt(s) {
+    const { a, b, u } = this.regionMix(s);
+    return TERRAIN[a].trees + (TERRAIN[b].trees - TERRAIN[a].trees) * u;
   }
 
   /// Smooth 1D value noise along the road (0-1), cell `spacing` m.
@@ -541,7 +633,7 @@ export class Track {
   }
 
   /// Blended palette at s: { srgb: {name: [r,g,b] 0-255}, lin: {name:
-  /// [r,g,b] linear 0-1} }, cached per quantized blend.
+  /// [r,g,b] linear 0-1}, light (as in LIGHTS) }, cached per quantized blend.
   paletteAt(s) {
     const { a, b, u } = this.regionMix(s);
     return this.palette(a, b, Math.round(u * BLEND_STEPS) / BLEND_STEPS);
@@ -554,7 +646,7 @@ export class Track {
       const srgb = mixPalette(PALETTES[a], PALETTES[b], t);
       const lin = {};
       for (const [name, c] of Object.entries(srgb)) lin[name] = c.map(toLinear);
-      p = { srgb, lin };
+      p = { srgb, lin, light: mixLight(LIGHTS[a], LIGHTS[b], t) };
       this.palettes.set(key, p);
     }
     return p;

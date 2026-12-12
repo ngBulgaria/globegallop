@@ -1,5 +1,7 @@
-// Automatic sharpness: the 3D view is drawn with fewer pixels while frames
-// are slow, and with more again once they have been smooth for a while.
+// Automatic quality: the 3D view is drawn with fewer pixels (and, with the
+// Graphics setting on Auto, at a lower graphics level: graphics.js `ladder`
+// orders the steps) while frames are slow, and with more again once they
+// have been smooth for a while.
 // Fewer pixels only help when the graphics chip is the one holding things
 // up, so a step down that doesn't make frames faster is taken back (a phone
 // saving power that shows 30 a second whatever we do, say). Pure, so Node
@@ -49,6 +51,17 @@ export class AutoQuality {
   setLevels(n) {
     this.levels = n;
     this.level = Math.min(this.level, n - 1);
+  }
+
+  /// Starts over from the best step (the Graphics setting changed).
+  restart() {
+    this.level = 0;
+    this.step = 0;
+    this.calm = 0;
+    this.calmNeeded = CALM;
+    this.hold = 0;
+    this.holdNext = HOLD;
+    this.rideStarts();
   }
 
   /// The first seconds of a ride say nothing about the rest.
