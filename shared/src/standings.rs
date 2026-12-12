@@ -5,6 +5,7 @@
 
 use serde::{Deserialize, Serialize};
 
+use crate::by_road::ByRoad;
 use crate::rider::Rider;
 use crate::world::signed_delta;
 
@@ -44,33 +45,46 @@ fn line(r: &Rider, ds: f32) -> StandingLine {
 
 /// The standings for rider `i`.
 pub fn standings(riders: &[Rider], i: usize) -> Standings {
+    standings_by(riders, &ByRoad::new(riders), i)
+}
+
+/// [`standings`] from riders in road order: the riders nearest each way and
+/// the furthest ahead, without sorting everyone.
+pub fn standings_by(riders: &[Rider], by: &ByRoad, i: usize) -> Standings {
     let me = &riders[i];
-    let mut ahead = Vec::new();
-    let mut behind = Vec::new();
-    for (k, o) in riders.iter().enumerate() {
-        if k == i {
-            continue;
-        }
-        let d = signed_delta(me.s, o.s);
-        if d >= 0.0 {
-            ahead.push((d, k));
-        } else {
-            behind.push((d, k));
+    let d = |k: usize| signed_delta(me.s, riders[k].s);
+    let (behind, ahead) = by.split(me.s);
+    let ahead = || ahead.iter().copied().filter(|&k| k != i);
+    // Furthest ahead; of riders as far, the highest index.
+    let mut first: Option<(f32, usize)> = None;
+    for k in ahead().rev() {
+        match first {
+            Some((f, _)) if d(k) < f => break,
+            Some((_, top)) if k < top => {}
+            _ => first = Some((d(k), k)),
         }
     }
-    let lines = |mut list: Vec<(f32, usize)>| -> Vec<StandingLine> {
-        list.sort_by(|a, b| a.0.abs().total_cmp(&b.0.abs()).then(a.1.cmp(&b.1)));
-        list.into_iter().map(|(d, k)| line(&riders[k], d)).collect()
-    };
-    let (mut ahead, mut behind) = (lines(ahead), lines(behind));
-    let first = ahead.last().copied().unwrap_or_else(|| line(me, 0.0));
-    ahead.truncate(STANDINGS_EACH_WAY);
-    behind.truncate(STANDINGS_EACH_WAY);
     Standings {
-        first: Some(first),
-        ahead,
-        behind,
+        first: Some(first.map_or_else(|| line(me, 0.0), |(f, k)| line(&riders[k], f))),
+        ahead: nearest(riders, ahead().map(|k| (d(k), k))),
+        behind: nearest(riders, behind.iter().rev().map(|&k| (d(k), k))),
     }
+}
+
+/// The [`STANDINGS_EACH_WAY`] nearest of `list` (distances never shrinking
+/// along it), nearest first; of riders as near, the lower index first.
+fn nearest(riders: &[Rider], list: impl Iterator<Item = (f32, usize)>) -> Vec<StandingLine> {
+    let mut near: Vec<(f32, usize)> = Vec::new();
+    for (d, k) in list {
+        // Riders as near as the last one taken may still go before it.
+        if near.len() >= STANDINGS_EACH_WAY && near.last().is_some_and(|l| d.abs() > l.0.abs()) {
+            break;
+        }
+        near.push((d, k));
+    }
+    near.sort_by(|a, b| a.0.abs().total_cmp(&b.0.abs()).then(a.1.cmp(&b.1)));
+    near.truncate(STANDINGS_EACH_WAY);
+    near.into_iter().map(|(d, k)| line(&riders[k], d)).collect()
 }
 
 /// Seconds to cover `distance` metres at `speed`, or at `top` while slower

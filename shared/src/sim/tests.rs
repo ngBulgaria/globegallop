@@ -1614,3 +1614,135 @@ fn rain_makes_bends_push_harder() {
     assert!(dry < 0.0, "pushed outward (left on a right bend): {dry}");
     assert!(wet < dry * 1.15, "dry {dry}, wet {wet}");
 }
+
+/// Random riders for comparing lookups: bunched and spread out, some on the
+/// same spot, some thrown off (their horse elsewhere) or in the air, far down
+/// the road.
+fn random_roster(seed: u64) -> Sim {
+    let mut rng = crate::rng::Rng::new(seed);
+    let mut sim = straight_sim();
+    let n = rng.range_usize(1, 60);
+    let base = 3_000_000.0 + rng.range(0.0, 1000.0) as f64;
+    for k in 0..n {
+        let s = match rng.range_usize(0, 4) {
+            0 => base + rng.range(0.0, 20.0) as f64,
+            1 => base + rng.range(-400.0, 400.0) as f64,
+            2 if k > 0 => sim.riders[rng.range_usize(0, k - 1)].s,
+            _ => base + rng.range(-50_000.0, 50_000.0) as f64,
+        };
+        sim.add_rider_at(s, rng.range(-ROAD_EDGE, ROAD_EDGE));
+        let r = sim.riders.last_mut().unwrap();
+        r.streak = rng.range_usize(0, 4) as f64;
+        if rng.chance(0.15) {
+            r.knock_off();
+            r.horse_s = r.s + rng.range(-300.0, 300.0) as f64;
+        } else if rng.chance(0.1) {
+            r.airborne = true;
+        }
+    }
+    sim
+}
+
+/// M27 B: gaps, pull, slipstream and standings from riders in road order
+/// are exactly what looking at every pair gives (the code before M27 B).
+#[test]
+fn lookups_in_road_order_match_looking_at_every_pair() {
+    fn gaps(sim: &Sim, i: usize) -> (Option<f32>, Option<f32>) {
+        let me = &sim.riders[i];
+        let (mut ahead, mut behind): (Option<f32>, Option<f32>) = (None, None);
+        for (j, o) in sim.riders.iter().enumerate() {
+            if j == i {
+                continue;
+            }
+            let d = signed_delta(me.s, o.s);
+            if d >= 0.0 {
+                ahead = Some(ahead.map_or(d, |a| a.min(d)));
+            } else {
+                behind = Some(behind.map_or(-d, |b| b.min(-d)));
+            }
+        }
+        (ahead, behind)
+    }
+    fn wake(sim: &Sim, i: usize) -> u8 {
+        let me = &sim.riders[i];
+        if !me.is_grounded_rider() {
+            return 0;
+        }
+        let mut best = 0.0f32;
+        for (j, o) in sim.riders.iter().enumerate() {
+            if j == i || !o.is_grounded_rider() {
+                continue;
+            }
+            let ds = signed_delta(me.s, o.s);
+            let dx = (o.x - me.x).abs();
+            let along = if ds <= WAKE_NEAR || ds >= WAKE_MAX {
+                0.0
+            } else if ds < WAKE_FULL_FROM {
+                (ds - WAKE_NEAR) / (WAKE_FULL_FROM - WAKE_NEAR)
+            } else if ds <= WAKE_FULL_TO {
+                1.0
+            } else {
+                (WAKE_MAX - ds) / (WAKE_MAX - WAKE_FULL_TO)
+            };
+            let side = if dx <= WAKE_CORE {
+                1.0
+            } else if dx >= WAKE_HALF_WIDTH {
+                0.0
+            } else {
+                (WAKE_HALF_WIDTH - dx) / (WAKE_HALF_WIDTH - WAKE_CORE)
+            };
+            best = best.max(along * side);
+        }
+        (best * 255.0).round() as u8
+    }
+    fn standings(riders: &[Rider], i: usize) -> crate::standings::Standings {
+        use crate::standings::{STANDINGS_EACH_WAY, StandingLine, Standings};
+        let line = |r: &Rider, ds: f32| StandingLine {
+            id: r.id,
+            progress_km: (r.odometer / 1000.0) as f32,
+            ds,
+            mounted: r.is_mounted(),
+        };
+        let me = &riders[i];
+        let mut ahead = Vec::new();
+        let mut behind = Vec::new();
+        for (k, o) in riders.iter().enumerate() {
+            if k == i {
+                continue;
+            }
+            let d = signed_delta(me.s, o.s);
+            if d >= 0.0 {
+                ahead.push((d, k));
+            } else {
+                behind.push((d, k));
+            }
+        }
+        let lines = |mut list: Vec<(f32, usize)>| -> Vec<StandingLine> {
+            list.sort_by(|a, b| a.0.abs().total_cmp(&b.0.abs()).then(a.1.cmp(&b.1)));
+            list.into_iter().map(|(d, k)| line(&riders[k], d)).collect()
+        };
+        let (mut ahead, mut behind) = (lines(ahead), lines(behind));
+        let first = ahead.last().copied().unwrap_or_else(|| line(me, 0.0));
+        ahead.truncate(STANDINGS_EACH_WAY);
+        behind.truncate(STANDINGS_EACH_WAY);
+        Standings {
+            first: Some(first),
+            ahead,
+            behind,
+        }
+    }
+
+    for seed in 0..300 {
+        let sim = random_roster(seed);
+        let by = sim.by_road();
+        for i in 0..sim.riders.len() {
+            assert_eq!(sim.gaps_by(&by, i), gaps(&sim, i), "seed {seed} rider {i}");
+            assert_eq!(sim.wake_by(&by, i), wake(&sim, i), "seed {seed} rider {i}");
+            assert_eq!(
+                crate::standings::standings_by(&sim.riders, &by, i),
+                standings(&sim.riders, i),
+                "seed {seed} rider {i}"
+            );
+        }
+    }
+}

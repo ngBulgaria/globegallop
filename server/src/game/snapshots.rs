@@ -4,10 +4,11 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use gallop_shared::bot::Bot;
+use gallop_shared::by_road::ByRoad;
 use gallop_shared::protocol::{INTEREST_RADIUS, RiderInfo, RiderView, Snapshot, Standings};
 use gallop_shared::race::RaceView;
 use gallop_shared::sim::{Event, Sim};
-use gallop_shared::standings::standings;
+use gallop_shared::standings::standings_by;
 use gallop_shared::world::signed_delta;
 
 use super::GameServer;
@@ -19,6 +20,10 @@ pub(crate) struct View<'a> {
     bots: &'a BTreeMap<u32, Bot>,
     /// Each rider's view is built once and copied to everyone who sees it.
     views: Vec<RiderView>,
+    /// The riders in road order, so each snapshot looks only at those near.
+    by_road: ByRoad,
+    /// Riders whose horse is somewhere else (seen where either one is).
+    apart: Vec<usize>,
     events: &'a [Event],
     players: u16,
     race: Option<&'a RaceView>,
@@ -37,6 +42,10 @@ impl<'a> View<'a> {
             names,
             bots,
             views: sim.riders.iter().map(RiderView::from).collect(),
+            by_road: sim.by_road(),
+            apart: (0..sim.riders.len())
+                .filter(|&i| sim.riders[i].horse_s != sim.riders[i].s)
+                .collect(),
             events,
             players: players.min(u16::MAX as usize) as u16,
             race: None,
@@ -65,13 +74,22 @@ impl<'a> View<'a> {
         let sim = self.sim;
         let me = &sim.riders[i];
         let id = me.id;
-        let (gap_ahead, gap_behind) = sim.gaps(i);
+        let (gap_ahead, gap_behind) = sim.gaps_by(&self.by_road, i);
         let near = |s: f64| signed_delta(me.s, s).abs() <= INTEREST_RADIUS;
-        let riders: Vec<RiderView> = self
-            .views
+        // Riders near, and those whose horse may be; in roster order.
+        let mut seen: Vec<usize> = self
+            .by_road
+            .within(me.s, -INTEREST_RADIUS, INTEREST_RADIUS)
             .iter()
-            .filter(|v| v.id != id && (near(v.s) || near(v.horse_s)))
+            .chain(&self.apart)
             .copied()
+            .collect();
+        seen.sort_unstable();
+        seen.dedup();
+        let riders: Vec<RiderView> = seen
+            .into_iter()
+            .map(|k| self.views[k])
+            .filter(|v| v.id != id && (near(v.s) || near(v.horse_s)))
             .collect();
         let events = self
             .events
@@ -89,7 +107,7 @@ impl<'a> View<'a> {
         let entities = sim.entities.iter().filter(|e| near(e.s)).copied().collect();
         let standings = match self.race {
             Some(_) => Standings::default(),
-            None => standings(&sim.riders, i),
+            None => standings_by(&sim.riders, &self.by_road, i),
         };
         let mut names = Vec::new();
         let followed = spectator.then_some(id);
@@ -116,7 +134,7 @@ impl<'a> View<'a> {
         Snapshot {
             tick: sim.tick,
             ack_seq: ack,
-            around: sim.surroundings(i),
+            around: sim.surroundings_by(&self.by_road, i),
             you: me.clone(),
             riders,
             events,
@@ -173,6 +191,43 @@ impl GameServer {
 #[cfg(test)]
 mod tests {
     use super::super::test_util::*;
+    use super::View;
+    use gallop_shared::protocol::{INTEREST_RADIUS, RiderView};
+    use gallop_shared::rng::Rng;
+    use gallop_shared::world::signed_delta;
+    use std::collections::{BTreeMap, BTreeSet};
+
+    /// M27 B: the riders in a snapshot are those a look at every rider
+    /// finds (rider or horse within the interest radius), in roster order.
+    #[test]
+    fn snapshots_hold_the_riders_a_full_look_finds() {
+        let mut g = game(0);
+        let mut rng = Rng::new(5);
+        for k in 0..80 {
+            let id = g
+                .sim
+                .add_rider_at(1_000_000.0 + rng.range(-900.0, 900.0) as f64, 0.0);
+            if k % 7 == 0 {
+                let r = g.sim.riders.iter_mut().find(|r| r.id == id).unwrap();
+                r.knock_off();
+                r.horse_s = r.s + rng.range(-600.0, 600.0) as f64;
+            }
+        }
+        let (names, bots) = (BTreeMap::new(), BTreeMap::new());
+        let view = View::new(&g.sim, &names, &bots, &[], 0);
+        for (i, me) in g.sim.riders.iter().enumerate() {
+            let near = |s: f64| signed_delta(me.s, s).abs() <= INTEREST_RADIUS;
+            let full: Vec<RiderView> = g
+                .sim
+                .riders
+                .iter()
+                .map(RiderView::from)
+                .filter(|v| v.id != me.id && (near(v.s) || near(v.horse_s)))
+                .collect();
+            let snap = view.snapshot(i, 0, &mut BTreeSet::new(), false);
+            assert_eq!(snap.riders, full, "rider {i}");
+        }
+    }
 
     #[test]
     fn snapshots_carry_standings_and_mark_bots() {

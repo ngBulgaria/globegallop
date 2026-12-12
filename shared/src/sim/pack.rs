@@ -2,6 +2,7 @@
 //! ahead and the slipstream (wake).
 
 use super::Sim;
+use crate::by_road::ByRoad;
 use crate::herds::{Herd, herds};
 use crate::rider::Surroundings;
 use crate::tuning::*;
@@ -61,30 +62,40 @@ impl Sim {
         }
     }
 
+    /// The riders in road order as they stand now (for the `_by` lookups,
+    /// when many riders are asked about at once).
+    pub fn by_road(&self) -> ByRoad {
+        ByRoad::new(&self.riders)
+    }
+
     /// Distances to the nearest other rider ahead of and behind rider `i`,
     /// or `None` when there's nobody that way.
     pub fn gaps(&self, i: usize) -> (Option<f32>, Option<f32>) {
-        let me = &self.riders[i];
-        let (mut ahead, mut behind): (Option<f32>, Option<f32>) = (None, None);
-        for (j, o) in self.riders.iter().enumerate() {
-            if j == i {
-                continue;
-            }
-            let d = signed_delta(me.s, o.s);
-            if d >= 0.0 {
-                ahead = Some(ahead.map_or(d, |a| a.min(d)));
-            } else {
-                behind = Some(behind.map_or(-d, |b| b.min(-d)));
-            }
-        }
-        (ahead, behind)
+        self.gaps_by(&self.by_road(), i)
+    }
+
+    /// [`Sim::gaps`] from riders in road order: the first one at or ahead
+    /// of us (not us) and the last one behind.
+    pub fn gaps_by(&self, by: &ByRoad, i: usize) -> (Option<f32>, Option<f32>) {
+        let me = self.riders[i].s;
+        let (behind, ahead) = by.split(me);
+        let d = |j: usize| signed_delta(me, self.riders[j].s);
+        (
+            ahead.iter().find(|&&j| j != i).map(|&j| d(j)),
+            behind.last().map(|&j| -d(j)),
+        )
     }
 
     /// Pull and slipstream for rider `i` (see [`Surroundings`]).
     pub fn surroundings(&self, i: usize) -> Surroundings {
+        self.surroundings_by(&self.by_road(), i)
+    }
+
+    /// [`Sim::surroundings`] from riders in road order.
+    pub fn surroundings_by(&self, by: &ByRoad, i: usize) -> Surroundings {
         Surroundings {
-            pull: self.pull(i),
-            wake: self.wake(i),
+            pull: self.pull_by(by, i),
+            wake: self.wake_by(by, i),
         }
     }
 
@@ -93,7 +104,12 @@ impl Sim {
     /// (in a race `1 + RACE_PULL_MAX`).
     /// Only riders ahead pull (riders behind get their own pull toward us).
     pub fn pull(&self, i: usize) -> f32 {
-        let Some(ahead) = self.gaps(i).0 else {
+        self.pull_by(&self.by_road(), i)
+    }
+
+    /// [`Sim::pull`] from riders in road order.
+    pub fn pull_by(&self, by: &ByRoad, i: usize) -> f32 {
+        let Some(ahead) = self.gaps_by(by, i).0 else {
             return 1.0;
         };
         if ahead <= PULL_START {
@@ -110,12 +126,19 @@ impl Sim {
     /// [`WAKE_HALF_WIDTH`] sideways and at [`WAKE_NEAR`] / [`WAKE_MAX`]);
     /// the best rider ahead counts, wakes don't add up.
     pub fn wake(&self, i: usize) -> u8 {
+        self.wake_by(&self.by_road(), i)
+    }
+
+    /// [`Sim::wake`] from riders in road order: only those from
+    /// [`WAKE_NEAR`] to [`WAKE_MAX`] ahead can tow.
+    pub fn wake_by(&self, by: &ByRoad, i: usize) -> u8 {
         let me = &self.riders[i];
         if !me.is_grounded_rider() {
             return 0;
         }
         let mut best = 0.0f32;
-        for (j, o) in self.riders.iter().enumerate() {
+        for &j in by.within(me.s, WAKE_NEAR, WAKE_MAX) {
+            let o = &self.riders[j];
             if j == i || !o.is_grounded_rider() {
                 continue;
             }

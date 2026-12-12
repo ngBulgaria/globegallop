@@ -6,6 +6,7 @@
 
 pub mod billboards;
 pub mod bot;
+pub mod by_road;
 pub mod hazards;
 pub mod herds;
 pub mod magic;
