@@ -1,0 +1,9 @@
+# The Rust everything is built and checked with: rustup picks it up here, on GitHub and in
+# Docker alike, so a new Rust release can't break the checks of unchanged code. Moving to a new
+# Rust is a change of its own: this line and the `rust:` image in the Dockerfile together (check.sh
+# makes sure they agree), then ./check.sh.
+[toolchain]
+channel = "1.100.1"
+components = ["clippy", "rustfmt"]
+targets = ["wasm32-unknown-unknown"]
+profile = "minimal"

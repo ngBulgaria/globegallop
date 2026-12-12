@@ -15,7 +15,7 @@ pub enum Spell {
     Shield,
     /// The next kick reaches twice as far and breaks shields.
     Thunder,
-    /// Full stamina and a short speed burst.
+    /// A short speed burst.
     Wind,
     /// Drops a vine behind you; the first rider over it stumbles.
     Vine,

@@ -3,7 +3,7 @@
 #   formatting, both clippy runs, the Rust tests, backups and deploy.sh, the WASM build, a syntax
 #   check of every client script, the client's Node tests, and `cargo audit` when installed.
 #   ./check.sh          stops at the first failing step and names it
-# Needs: rustup stable + wasm32-unknown-unknown, wasm-pack, Node 22+, and Docker
+# Needs: rustup (it installs the Rust of rust-toolchain.toml), wasm-pack, Node 22+, and Docker
 # for a throwaway Postgres (or TEST_DATABASE_URL, a Postgres the tests may make databases in; skips the backup tests).
 # Optional: cargo-audit (`cargo install cargo-audit --locked`), for known advisories.
 set -euo pipefail
@@ -52,6 +52,16 @@ test_backups() {
   return 1
 }
 
+# rust-toolchain.toml and the Dockerfile's `rust:` image name the same Rust.
+rust_pinned() {
+  local toolchain image
+  toolchain="$(sed -n 's/^channel = "\(.*\)"$/\1/p' rust-toolchain.toml)"
+  image="$(sed -n 's/^FROM rust:\([0-9.]*\)-.*/\1/p' Dockerfile)"
+  [ -n "$toolchain" ] && [ "$toolchain" = "$image" ] && return 0
+  echo "rust-toolchain.toml has Rust '$toolchain', the Dockerfile's image '$image': make them the same" >&2
+  return 1
+}
+
 node_check() {
   local f
   for f in client/*.js client/js/*.js; do
@@ -59,6 +69,7 @@ node_check() {
   done
 }
 
+step "Rust version (rust-toolchain.toml = Dockerfile)" rust_pinned
 step "format (cargo fmt --check)" cargo fmt --all -- --check
 step "clippy (workspace)" cargo clippy --workspace --all-targets -- -D warnings
 step "clippy (shared, wasm)" cargo clippy -p gallop-shared --features wasm --target wasm32-unknown-unknown -- -D warnings

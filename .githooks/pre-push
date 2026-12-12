@@ -8,7 +8,7 @@ set -euo pipefail
 
 # Files that stay on this machine, whatever .gitignore says.
 files='(^|/)(\.env(\..*)?|[^/]*\.(md|dump|db|sqlite|pem|key|p12|pfx|log)|id_(rsa|ed25519)[^/]*)$|^(docs|backups|target|client/pkg|\.claude)/'
-allowed='(^|/)\.env\.example$'
+allowed='(^|/)\.env\.example$|^README\.md$'
 # What secrets look like: private keys, well-known tokens, a setting with a value (NAME_PASSWORD=...),
 # and a quoted value given to something called a password, secret, token or key.
 tokens='-----BEGIN [A-Z ]*PRIVATE KEY|(^|[^A-Za-z0-9_])((ghp|gho|ghs|github_pat|glpat|xox[abp])[_-][A-Za-z0-9_-]{16,}|re_[A-Za-z0-9]{6,}_?[A-Za-z0-9]{12,}|sk-[A-Za-z0-9_-]{20,}|AKIA[0-9A-Z]{16})|(PASSWORD|SECRET|TOKEN|API_?KEY)=[A-Za-z0-9+/_-]{12,}'
