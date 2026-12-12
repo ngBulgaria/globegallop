@@ -20,6 +20,7 @@ import {
   setDetail,
 } from "./models.js";
 import { AutoQuality, ratiosFor } from "./quality.js";
+import { LEAN_RATE, SIDE_RATE, SPEED_FOV, SPEED_FOV_RATE, bendLean, ease, speedWiden } from "./camera.js";
 import { WIND_CALM, WIND_RAIN, swaying, tuftGeometry, tuftMaterial, tuftMesh, waterMaterial, wind } from "./nature.js";
 
 const DRAW_AHEAD = 1000; // m of road drawn ahead
@@ -235,7 +236,7 @@ export class Renderer {
     this.gl.setSize(w, h, false);
     this.camera.aspect = w / h;
     this.baseFov = w / h < 1.2 ? FOV_PORTRAIT : FOV;
-    this.setFov(this.baseFov + SLINGSHOT_FOV * this.fovKickAmount());
+    this.setFov(this.wantedFov());
     // Names and points stay readable, however blurry the world behind them.
     this.overlay.resize(w, h, Math.min(full, Math.max(1, ratio)));
     this.stale = true;
@@ -251,6 +252,12 @@ export class Renderer {
     this.camera.fov = fov;
     this.camera.updateProjectionMatrix();
     this.tanHalf = Math.tan((fov * Math.PI) / 360);
+  }
+
+  /// The view's angle now: wider for a moment after a slingshot, and a
+  /// little wider at speed (camera.js).
+  wantedFov() {
+    return this.baseFov + SLINGSHOT_FOV * this.fovKickAmount() + SPEED_FOV * (this.wide ?? 0);
   }
 
   /// A slingshot: the view widens for a moment.
@@ -337,12 +344,13 @@ export class Renderer {
     this.bounty = view.bounty;
     this.animate(view.riders, frameDt);
     const now = performance.now() / 1000;
-    if (this.fovKick > 0) {
-      this.fovKick = Math.max(0, this.fovKick - frameDt);
-      this.setFov(this.baseFov + SLINGSHOT_FOV * this.fovKickAmount());
-    }
+    this.fovKick = Math.max(0, (this.fovKick ?? 0) - frameDt);
+    this.wide = ease(this.wide ?? 0, me.mounted ? speedWiden(me.speed, this.world.topSpeed) : 0, SPEED_FOV_RATE, frameDt);
+    const fov = this.wantedFov();
+    if (Math.abs(fov - camera.fov) > 0.01) this.setFov(fov);
 
-    // Camera: behind and above me, a little gait bob, a shake when hit.
+    // Camera: behind and above me, following me sideways a moment late,
+    // leaning into bends (camera.js), a little gait bob, a shake when hit.
     const camU = me.s - CAMERA_BACK;
     if (this.lastCamU !== null && Math.abs(camU - this.lastCamU) > 50) this.camY = null; // respawned
     this.lastCamU = camU;
@@ -354,7 +362,16 @@ export class Renderer {
     const bob = me.mounted ? [0.01, 0.03, 0.05, 0.07][me.gait] * Math.sin(myAnim.phase * 2) : 0;
     this.shake = Math.max(0, this.shake - frameDt);
     const jolt = this.shake / SHAKE_TIME;
-    const P = track.place(camU, me.x * CAMERA_FOLLOW, 0, this.p);
+    const side = me.x * CAMERA_FOLLOW;
+    const lean = bendLean(track.curveAt(camU + CAMERA_BACK), me.mounted ? me.speed : 0);
+    if (this.camY === null) {
+      this.camX = side;
+      this.lean = lean;
+    } else {
+      this.camX = ease(this.camX, side, SIDE_RATE, frameDt);
+      this.lean = ease(this.lean, lean, LEAN_RATE, frameDt);
+    }
+    const P = track.place(camU, this.camX, 0, this.p);
     const origin = { x: P.x, z: P.z };
     const camTarget = P.y + CAMERA_HEIGHT + me.height * CAMERA_JUMP_FOLLOW;
     const meU = camU + CAMERA_BACK;
@@ -370,6 +387,7 @@ export class Renderer {
     }
     camera.position.set((Math.random() - 0.5) * 0.4 * jolt, this.camY + bob + (Math.random() - 0.5) * 0.25 * jolt, 0);
     camera.lookAt(T.x - origin.x, this.lookY, T.z - origin.z);
+    camera.rotateZ(-this.lean); // rolling right is turning about the view clockwise
     camera.updateMatrixWorld();
     this.origin = origin;
     this.camU = camU;

@@ -462,6 +462,12 @@ export class Track {
     return a + (p.heights[i + 1] - a) * t;
   }
 
+  /// The road's curvature at s (1/m; positive: turning right).
+  curveAt(s) {
+    const { p, i } = this.locate(s);
+    return p.curves[i];
+  }
+
   /// Road slope (rise per metre) at s, blended from one 5 m segment's to the
   /// next's between their middles (M24 C): for tilting what stands on the
   /// road, which would otherwise jump at every segment.
