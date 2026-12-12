@@ -86,6 +86,8 @@ pub struct Stampede {
     pub side: f32,
     /// Covers two thirds of the road (else half).
     pub wide: bool,
+    /// How close before it a mounted rider sets it off.
+    pub trigger: f32,
 }
 
 impl Stampede {
@@ -246,8 +248,8 @@ pub fn generate_hazards(seed: u64, chunk: &Chunk, obstacles: &[Obstacle]) -> Haz
 
 /// Herds of cattle on a chunk, one every [`STAMPEDE_SPACING_MIN`]-
 /// [`STAMPEDE_SPACING_MAX`] metres, where the whole stretch they run down
-/// (and a little more) stays on the chunk, past its start and clear of
-/// cliffs and broken bridges. Their own random stream: nothing else moves.
+/// (and a little more, and 108 m after them) stays on the chunk, past its
+/// start and clear of cliffs and broken bridges. Their own random stream: nothing else moves.
 fn generate_stampedes(seed: u64, chunk: &Chunk, bridges: &[Bridge]) -> Vec<Stampede> {
     let mut rng = Rng::new(seed ^ 0x57A3_9EDE);
     let run = (STAMPEDE_SPEED * (STAMPEDE_RUN_TIME + STAMPEDE_LEAVE_TIME)) as f64;
@@ -262,12 +264,16 @@ fn generate_stampedes(seed: u64, chunk: &Chunk, bridges: &[Bridge]) -> Vec<Stamp
     let mut out = Vec::new();
     let mut s = start + run + 20.0 + rng.range(0.0, STAMPEDE_SPACING_MIN) as f64;
     while s < end {
-        if free(s - run - 20.0, s + (STAMPEDE_DEPTH + 20.0) as f64) {
+        // Room after it too: a rider lining up for a bridge's beam or
+        // holding the line for a cliff can't ride around a herd.
+        let after = (STAMPEDE_DEPTH + BRIDGE_CLEAR_BEFORE + 20.0) as f64;
+        if free(s - run - 20.0, s + after) {
             out.push(Stampede {
                 id: 0, // set by the chunk
                 s,
                 side: if rng.chance(0.5) { -1.0 } else { 1.0 },
                 wide: rng.chance(STAMPEDE_WIDE_CHANCE),
+                trigger: rng.range(STAMPEDE_TRIGGER_MIN, STAMPEDE_TRIGGER_MAX),
             });
             s += rng.range(STAMPEDE_SPACING_MIN, STAMPEDE_SPACING_MAX) as f64;
         } else {
@@ -288,6 +294,7 @@ mod tests {
             s: 0.0,
             side,
             wide,
+            trigger: 80.0,
         };
         let (lo, hi) = stampede_band(herd(1.0, false).x());
         assert_eq!((lo, hi), (0.0, ROAD_EDGE));

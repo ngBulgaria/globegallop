@@ -24,8 +24,8 @@ use crate::tuning::{
     BOT_BEND_LOOK, BOT_BEND_STEER, BOT_BONUS_LOOK, BOT_CAST_CHANCE, BOT_DRAFT_LOOK, BOT_HERD_LOOK,
     BOT_HOLD_AT_MOST, BOT_LAPSE_PER_S, BOT_LAPSE_S, BOT_OBSTACLE_LOOK, BOT_SKILL_EASY,
     BOT_SKILL_HARD, BOT_SKILL_MEDIUM, BOT_SLING_AT, BOT_WANDER, CANTER_SPEED, CURVE_DRIFT,
-    GALLOP_SPEED, JUMP_AIRTIME, MUD_SLIP_SPEED, RAIN_DRIFT, RAIN_GRIP, STAMPEDE_SPEED,
-    STOMP_HALF_WIDTH, TROT_SPEED,
+    GALLOP_SPEED, JUMP_AIRTIME, MUD_SLIP_SPEED, RAIN_DRIFT, RAIN_GRIP, ROCKFALL_SPREAD,
+    STAMPEDE_SPEED, STOMP_HALF_WIDTH, TROT_SPEED,
 };
 use crate::world::{ROAD_HALF_WIDTH, signed_delta};
 
@@ -44,6 +44,8 @@ const PASS_GAP: f32 = 1.8;
 /// obstacles sideways.
 const LANE_LIMIT: f32 = 5.5;
 const OBSTACLE_MARGIN: f32 = 0.5;
+/// Kept from a charging herd on top of [`OBSTACLE_MARGIN`].
+const HERD_MARGIN: f32 = 0.8;
 /// Cliffs this close ahead are ridden straight at canter or faster.
 const CLIFF_LOOK_AHEAD: f32 = 45.0;
 /// With a rider in kick reach, a bot kicks with this chance per second,
@@ -504,7 +506,9 @@ fn things_ahead(sim: &Sim, me: usize, look: f32, herd_look: f32) -> Vec<Thing> {
         }
         let (lo, hi, reach) = hazard_extent(e);
         let d = signed_delta(r.s, e.s);
-        if d - reach < look {
+        // A rockfall's boulders are seen all at once, not one by one as
+        // they come within `look` (a gap that seems open may not be).
+        if d - reach < look + ROCKFALL_SPREAD {
             near.push(Thing {
                 mud: false,
                 herd: false,
@@ -525,13 +529,14 @@ fn things_ahead(sim: &Sim, me: usize, look: f32, herd_look: f32) -> Vec<Thing> {
         let closing = r.speed.max(1.0) / (r.speed.max(1.0) + STAMPEDE_SPEED);
         let (d, end) = (signed_delta(r.s, front), signed_delta(r.s, back));
         if d / (r.speed.max(1.0) + STAMPEDE_SPEED) < herd_look {
+            // A wider berth than a rock's: a bend can push us in.
             near.push(Thing {
                 mud: false,
                 herd: true,
                 start: d * closing,
                 end,
-                lo,
-                hi,
+                lo: lo - HERD_MARGIN,
+                hi: hi + HERD_MARGIN,
             });
         }
     }
@@ -560,13 +565,32 @@ fn free_line(r: &Rider, near: &[Thing], target_x: f32) -> f32 {
         blocked_by(&|t: &Thing| t.start < within && (with_mud || !t.mud))
     };
     let usable = |&(a, b): &(f32, f32)| b - a >= 1.0;
-    // A herd outranks the rest: with no way past everything, get out of
-    // its way (and jump a rock there, ride through mud).
+    let within = r.speed * 0.8 + 4.0;
     let mut free_all = spans(f32::INFINITY, true);
-    if !free_all.iter().any(usable) && near.iter().any(|t| t.herd) {
-        free_all = blocked_by(&|t: &Thing| t.herd);
+    let mut free_soon = spans(within, true);
+    // A herd outranks the rest: with no way past everything, get out of
+    // its way, and to get there ride through mud, then past rocks (jumping
+    // one in the way).
+    if near.iter().any(|t| t.herd) {
+        if !free_all.iter().any(usable) {
+            free_all = blocked_by(&|t: &Thing| t.herd);
+        }
+        let reaches = |soon: &[(f32, f32)]| {
+            soon.iter()
+                .filter(|&&(a, b)| (a..=b).contains(&r.x))
+                .any(|&(a, b)| {
+                    free_all
+                        .iter()
+                        .any(|&(lo, hi)| usable(&(lo.max(a), hi.min(b))))
+                })
+        };
+        if !reaches(&free_soon) {
+            free_soon = spans(within, false);
+        }
+        if !reaches(&free_soon) {
+            free_soon = blocked_by(&|t: &Thing| t.herd && t.start < within);
+        }
     }
-    let free_soon = spans(r.speed * 0.8 + 4.0, true);
     // What we reach within a third of a second: never steer across that
     // (mud we can ride through, and whatever is in our own line is what
     // we're getting out of).

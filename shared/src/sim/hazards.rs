@@ -101,7 +101,7 @@ impl Sim {
         self.step_stampedes(events);
     }
 
-    /// Herds a mounted rider came within [`STAMPEDE_TRIGGER`] of (and not
+    /// Herds a mounted rider came within trigger distance of (and not
     /// running or re-arming) start charging down the road.
     fn set_off_stampedes(&mut self) {
         let mut herds: Vec<_> = self
@@ -110,9 +110,12 @@ impl Sim {
             .filter(|r| r.is_mounted())
             .flat_map(|r| {
                 self.world
-                    .stampedes_near(r.s, STAMPEDE_TRIGGER)
+                    .stampedes_near(r.s, STAMPEDE_TRIGGER_MAX)
                     .into_iter()
-                    .filter(move |h| signed_delta(r.s, h.s) > 0.0)
+                    .filter(move |h| {
+                        let d = signed_delta(r.s, h.s);
+                        d > 0.0 && d <= h.trigger
+                    })
             })
             .filter(|h| !self.hazard_timers.contains_key(&h.id))
             .collect();

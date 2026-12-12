@@ -1346,6 +1346,7 @@ fn herd(s: f64, side: f32, wide: bool) -> crate::hazards::Hazards {
             s,
             side,
             wide,
+            trigger: 160.0,
         }],
         ..Default::default()
     }

@@ -88,7 +88,6 @@ export function announceRegion(s) {
 // ---- Hazards ---------------------------------------------------------------
 
 const RAIN_FADE = 60; // m: rain comes and goes over this distance
-const BRIDGE_WARN = 140; // m: "broken bridge ahead" this far before the hole
 
 /// How hard it rains at s (0-1).
 export function rainAt(s) {
@@ -101,25 +100,14 @@ export function rainAt(s) {
   return best;
 }
 
-/// Banners on riding into rain and coming up to a broken bridge.
+/// A banner on riding into rain. (Broken bridges and stampedes come with
+/// none: user, 2026-12-12, "makes it too easy".)
 let wasRaining = false;
-let warnedBridge = null;
 export function announceHazards(s) {
   const riding = app.started && !app.watchMode;
   const wet = rainAt(s) >= 1;
   if (wet && !wasRaining && riding) showFlash("Rain! Brake for the bends", 2.0);
   wasRaining = wet;
-  for (const b of app.world.road.between("bridges", s - 300, s + 300)) {
-    const d = b.s - s;
-    if (d < 0 || d >= BRIDGE_WARN) {
-      // Past it (or not near yet): warn again next time it comes up, as
-      // after a fall into it and a fresh horse just before it.
-      if (warnedBridge === b.s) warnedBridge = null;
-    } else if (warnedBridge !== b.s && riding) {
-      warnedBridge = b.s;
-      showFlash("Broken bridge! Beam or jump", 2.0);
-    }
-  }
 }
 
 /// Hazards seen coming down: a creak as a tree starts to fall, a crash as
@@ -144,31 +132,19 @@ export function hazardSounds(entities, me) {
   for (const id of hazardSeen.keys()) if (!live.has(id)) hazardSeen.delete(id);
 }
 
-/// Herds of cattle charging at you (M23): a banner naming the free side as
-/// one comes at you within `HERD_WARN` m (once per herd), and a drumming
-/// rumble with the odd bellow while one runs within hearing.
+/// Herds of cattle charging (M23): a drumming rumble with the odd bellow
+/// every `HERD_DRUM` s while one runs within hearing (no banner).
 const ENTITY_STAMPEDE = 4;
-const HERD_WARN = 220;
 const HERD_DRUM = 1.1; // s between drumming sounds
-const herdsWarned = new Set(); // entity ids
 let drumAt = 0;
 function stampedes(entities, me) {
   const now = performance.now() / 1000;
-  const riding = app.started && !app.watchMode && me.mounted;
-  const live = new Set();
   let nearest = null;
   for (const e of entities) {
     if (e.kind !== ENTITY_STAMPEDE || e.phase !== 0) continue;
-    live.add(e.id);
     const d = e.s - me.s;
     if (d > -18 && (!nearest || Math.abs(d) < Math.abs(nearest.s - me.s))) nearest = e;
-    if (riding && d > 0 && d < HERD_WARN && !herdsWarned.has(e.id)) {
-      herdsWarned.add(e.id);
-      showFlash(`Stampede! Keep ${e.x > 0 ? "left" : "right"}`, 2.2);
-      app.sound.play("stampede");
-    }
   }
-  for (const id of herdsWarned) if (!live.has(id)) herdsWarned.delete(id);
   if (nearest && now - drumAt > HERD_DRUM) {
     drumAt = now;
     app.sound.play("stampede", { id: -1, s: Math.max(nearest.s, me.s), x: nearest.x }, me);

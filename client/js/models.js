@@ -437,11 +437,9 @@ export function createCow(k) {
   return skinned(COW, COW_COATS[i], `cow${i}`, HORSE_BONES);
 }
 
-/// Poses cattle like a riderless horse (o as for `poseHorse`); `graze`
-/// (0-1) lowers the head to the grass.
+/// Poses cattle like a riderless horse (o as for `poseHorse`).
 export function poseCow(mesh, o) {
   poseHorse(mesh, { ...o, riderless: true });
-  if (o.graze) mesh.userData.bones[B.neck].rotation.x -= 0.75 * o.graze;
 }
 
 function reset(mesh) {

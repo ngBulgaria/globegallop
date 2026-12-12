@@ -58,16 +58,14 @@ const ENTITY_TREE = 1;
 const ENTITY_BOULDER = 2;
 const ENTITY_ROCKET = 3;
 const ENTITY_STAMPEDE = 4;
-// Herds of cattle (M23): grazing ones are drawn this far ahead (the server
-// sends running ones within 200 m too); rows along the road and the room
-// each head takes across; how long they take to swing onto the road; how
-// far beyond the edge they graze.
-const HERD_DRAW = 200;
+// Herds of cattle (M23): only drawn once they charge, out of nowhere (user,
+// 2026-12-12); rows along the road and the room each head takes across;
+// how long they take to swing onto the road, from how far beside it.
 const HERD_ROWS = 5;
 const HERD_ROW_GAP = 3.3;
 const HERD_COL_GAP = 2.1;
 const HERD_ENTER = 1.2;
-const HERD_VERGE = 3;
+const HERD_FROM = 14;
 const PHASE_GONE = 2;
 /// Fire Rocket flight speed (m/s), as `ROCKET_SPEED` in shared/src/tuning.rs:
 /// rockets are moved on by it between the 20 Hz updates.
@@ -364,8 +362,8 @@ export class Renderer {
     const road = this.track.road;
     this.ramps = road.between("obstacles", camU - 40, camU + 120).filter((o) => o.kind === 3);
     this.sites = road.between("sites", camU - 100, camU + TREE_DRAW + 100);
-    // A running herd is up to ~270 m short of its spot.
-    this.herdSpots = road.between("stampedes", camU - 100, camU + HERD_DRAW + 300);
+    // A running herd in view (200 m) is up to ~270 m short of its spot.
+    this.herdSpots = road.between("stampedes", camU - 100, camU + 500);
   }
 
   /// Where road position s, x m sideways and `up` m above the road lands,
@@ -644,19 +642,17 @@ export class Renderer {
     dropMeshes(this.scene, this.trees, shown);
   }
 
-  /// Herds of cattle: grazing beside the road at their spot, then (once a
-  /// rider sets them off: a stampede entity names the herd as its owner)
-  /// swinging onto their part of the road and charging down it against the
-  /// riders in a cloud of dust, then off the road again; gone while the
-  /// spot re-arms.
+  /// Herds of cattle: nowhere to be seen until a rider sets one off (a
+  /// stampede entity names the herd as its owner), then rushing in from
+  /// beside the road onto their part of it and charging down it against the
+  /// riders in a cloud of dust, then off the road again.
   drawStampedes(entities, now) {
     const running = new Map(); // herd id -> its entity
     for (const e of entities) if (e.kind === ENTITY_STAMPEDE) running.set(e.owner, e);
     const shown = new Set();
     for (const spot of this.herdSpots) {
       const e = running.get(spot.id);
-      if (e?.phase === PHASE_GONE) continue;
-      if (!e && (spot.s - this.camU < -60 || spot.s - this.camU > HERD_DRAW)) continue;
+      if (!e || e.phase === PHASE_GONE) continue;
       shown.add(spot.id);
       this.drawHerd(spot, e, this.herdOf(spot), now);
     }
@@ -684,7 +680,7 @@ export class Renderer {
         const mesh = createCow(h >>> 3);
         this.scene.add(mesh);
         cows.push({ mesh, r, c, dx: (u(5) - 0.5) * 0.8, ds: (u(12) - 0.5) * 1.4, phase: (h % 628) / 100,
-          rate: 0.9 + u(9) * 0.2, yaw: (u(15) - 0.5) * 2 });
+          rate: 0.9 + u(9) * 0.2 });
       }
     }
     herd = { cows, cols, lo, hi, lastS: null, at: 0, dustAt: 0 };
@@ -701,38 +697,31 @@ export class Renderer {
     return [Math.min(inner, outer), Math.max(inner, outer)];
   }
 
-  /// One herd: grazing (no entity), or running / leaving the road (`e`).
+  /// One herd, running or leaving the road (`e`, its entity).
   drawHerd(spot, e, herd, now) {
     const side = Math.sign(spot.x) || 1;
     const edge = this.track.edge;
-    let front = spot.s;
-    let onRoad = 0; // 0 grazing on the verge, 1 across its part of the road
-    let elapsed = 0;
-    if (e) {
-      // Moved on between updates at the herd's speed (like rockets).
-      if (e.s !== herd.lastS) Object.assign(herd, { lastS: e.s, at: now });
-      front = e.s - this.herdSpeed * Math.min(now - herd.at, 0.1);
-      elapsed = this.herdRun + this.herdLeave + this.herdRearm - e.ttl;
-      const smooth = (u) => { const v = Math.max(0, Math.min(1, u)); return v * v * (3 - 2 * v); };
-      onRoad = smooth(elapsed / HERD_ENTER) * (1 - smooth((elapsed - this.herdRun) / this.herdLeave));
-    }
+    // Moved on between updates at the herd's speed (like rockets).
+    if (e.s !== herd.lastS) Object.assign(herd, { lastS: e.s, at: now });
+    const front = e.s - this.herdSpeed * Math.min(now - herd.at, 0.1);
+    const elapsed = this.herdRun + this.herdLeave + this.herdRearm - e.ttl;
+    const smooth = (u) => { const v = Math.max(0, Math.min(1, u)); return v * v * (3 - 2 * v); };
+    // 0 beside the road, 1 across its part of it.
+    const onRoad = smooth(elapsed / HERD_ENTER) * (1 - smooth((elapsed - this.herdRun) / this.herdLeave));
     for (const cow of herd.cows) {
       const s = front + 1 + cow.r * HERD_ROW_GAP + cow.ds;
       const onX = herd.lo + ((cow.c + 0.5) * (herd.hi - herd.lo)) / herd.cols + cow.dx;
-      const offX = side * (edge + HERD_VERGE + cow.c * 1.6) + cow.dx;
+      const offX = side * (edge + HERD_FROM + cow.c * 1.6) + cow.dx;
       const x = offX + (onX - offX) * onRoad;
       setDetail(cow.mesh, s - this.camU);
-      if (e) {
-        this.placeObject(cow.mesh, s, x, 0, Math.PI);
-        poseCow(cow.mesh, { phase: cow.phase + elapsed * Math.PI * 2 * 1.9 * cow.rate, gait: 3, speed: this.herdSpeed, time: now });
-      } else {
-        this.placeObject(cow.mesh, s, x, 0, Math.PI + cow.yaw);
-        poseCow(cow.mesh, { phase: cow.phase, gait: 0, speed: 0, time: now, graze: 0.6 + 0.4 * Math.sin(now * 0.7 + cow.phase) });
-      }
+      // Turned toward the road while rushing onto it (or off it).
+      const turn = (onRoad > 0 && onRoad < 1 ? 0.6 : 0) * -side * (elapsed < this.herdRun ? 1 : -1);
+      this.placeObject(cow.mesh, s, x, 0, Math.PI + turn);
+      poseCow(cow.mesh, { phase: cow.phase + elapsed * Math.PI * 2 * 1.9 * cow.rate, gait: 3, speed: this.herdSpeed, time: now });
       this.blob(s, x, 0.6, 1.0);
     }
     // Dust kicked up behind a running herd.
-    if (e && herd.cows.length && now - herd.dustAt > 0.06 && Math.abs(front - this.camU) < 160) {
+    if (herd.cows.length && now - herd.dustAt > 0.06 && Math.abs(front - this.camU) < 160) {
       herd.dustAt = now;
       const cow = herd.cows[Math.floor(Math.random() * herd.cows.length)];
       const x = herd.lo + ((cow.c + 0.5) * (herd.hi - herd.lo)) / herd.cols;

@@ -250,12 +250,13 @@ pub const BOT_SKILL_HARD: (f32, f32) = (0.8, 1.0);
 
 // ---- Magic -------------------------------------------------------------------
 
-/// A row of 4 orbs across the road (3 until Dec 2026) about every this
-/// many metres (± jitter)…
-/// (was 400 m; 50% more orbs, user decision, Dec 2026)
-pub const ORB_ROW_SPACING: f32 = 267.0;
-pub const ORB_ROW_JITTER: f32 = 50.0;
-/// …at these sideways offsets.
+/// A row of 1-4 orbs across the road (user, 2026-12-12: "random 1 2 3 or
+/// 4 not always 4 and 50% more"; was always 4, and 3 before that) about
+/// every this many metres (± jitter)…
+/// (was 400 m, then 267 m: 50% more rows each time, user decisions, Dec 2026)
+pub const ORB_ROW_SPACING: f32 = 178.0;
+pub const ORB_ROW_JITTER: f32 = 44.0;
+/// …in as many of these sideways lanes, picked at random.
 pub const ORB_LANES: [f32; 4] = [-4.5, -1.5, 1.5, 4.5];
 /// Riding this close to an orb (along and sideways) picks it up.
 pub const ORB_RADIUS: f32 = 1.0;
@@ -467,11 +468,14 @@ pub const GAP_RESPAWN_DELAY: f32 = 1.5;
 pub const STAMPEDE_SPACING_MIN: f32 = 700.0;
 pub const STAMPEDE_SPACING_MAX: f32 = 1100.0;
 pub const STAMPEDE_WIDE_CHANCE: f32 = 0.5;
-/// The first mounted rider this close before the herd sets it off: it
-/// charges down the road against the riders at `STAMPEDE_SPEED` for
-/// `STAMPEDE_RUN_TIME`, then leaves the road over `STAMPEDE_LEAVE_TIME`
-/// (harmless then), and the spot re-arms `STAMPEDE_REARM_TIME` later.
-pub const STAMPEDE_TRIGGER: f32 = 160.0;
+/// The first mounted rider this close before the herd (per herd, metres;
+/// user: "must come out of nowhere and you have to react fast", was 160)
+/// sets it off: it charges down the road against the riders at
+/// `STAMPEDE_SPEED` for `STAMPEDE_RUN_TIME`, then leaves the road over
+/// `STAMPEDE_LEAVE_TIME` (harmless then), and the spot re-arms
+/// `STAMPEDE_REARM_TIME` later.
+pub const STAMPEDE_TRIGGER_MIN: f32 = 60.0;
+pub const STAMPEDE_TRIGGER_MAX: f32 = 110.0;
 pub const STAMPEDE_SPEED: f32 = 10.0;
 pub const STAMPEDE_RUN_TIME: f32 = 25.0;
 pub const STAMPEDE_LEAVE_TIME: f32 = 2.0;
