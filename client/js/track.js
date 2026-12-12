@@ -248,17 +248,23 @@ export const FOREST = 3;
 // light), and how much snow the mountains around wear (0-1). Flat ground gets
 // the same light everywhere (FLAT_LIGHT: sun × SUN_UP + sky), as it did with
 // one light for all, so the palettes keep their colours; the split between
-// sun and sky decides how shaded the sides of things are.
-export const SUN_UP = 0.62; // the sun's height: the up part of its direction (sky.js SUN)
+// sun and sky decides how shaded the sides of things are. The golden sun
+// (M26 C): lower (sky.js SUN), so it is stronger to light flat ground as much,
+// and each region's sun colour GOLDEN of the way to GOLD.
+export const SUN_UP = Math.sin((25 * Math.PI) / 180); // the up part of the sun's direction (sky.js SUN)
 export const FLAT_LIGHT = 3.36;
+const GOLD = [255, 196, 128];
+const GOLDEN = 0.35;
+const light = (sun, sky, snowCaps) => ({ sun: mix(sun, GOLD, GOLDEN).map(Math.round),
+  sunStrength: (FLAT_LIGHT - sky) / SUN_UP, sky, snowCaps });
 export const LIGHTS = [
-  { sun: [255, 240, 212], sunStrength: 3.0, sky: 1.5, snowCaps: 0.35 }, // steppe
-  { sun: [255, 228, 184], sunStrength: 3.3, sky: 1.31, snowCaps: 0 }, // desert: warm and bright
-  { sun: [226, 236, 255], sunStrength: 2.6, sky: 1.75, snowCaps: 1 }, // snow: cool blue
-  { sun: [255, 238, 206], sunStrength: 2.7, sky: 1.69, snowCaps: 0.3 }, // forest: soft, more shade
-  { sun: [230, 236, 255], sunStrength: 2.8, sky: 1.62, snowCaps: 0.2 }, // tech city: cooler
-  { sun: [255, 230, 192], sunStrength: 3.0, sky: 1.5, snowCaps: 0.3 }, // old city: golden
-  { sun: [255, 234, 198], sunStrength: 3.0, sky: 1.5, snowCaps: 0.35 }, // village: golden
+  light([255, 240, 212], 1.7, 0.35), // steppe
+  light([255, 228, 184], 1.5, 0), // desert: warm and bright
+  light([226, 236, 255], 1.95, 1), // snow: cool blue
+  light([255, 238, 206], 1.9, 0.3), // forest: soft, more shade
+  light([230, 236, 255], 1.8, 0.2), // tech city: cooler
+  light([255, 230, 192], 1.7, 0.3), // old city
+  light([255, 234, 198], 1.7, 0.35), // village
 ];
 
 /// The light `t` (0-1) of the way from region light a to b.

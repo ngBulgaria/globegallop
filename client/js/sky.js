@@ -1,17 +1,23 @@
-// Everything far away, built once and carried along with the camera: a
-// gradient sky dome with a sun, drifting clouds, two rings of mountains, and
-// a wide plain below the valley so the horizon is never empty. The lights
-// live here too, so the sun stays where the sky shows it, and the air (the
-// fog every material draws through, `installAir`).
+// Everything far away, built once and carried along with the camera: a sky
+// dome lit by the sun, drifting clouds, two rings of mountains, and a wide
+// plain below the valley so the horizon is never empty. The lights live here
+// too, so the sun stays where the sky shows it, the air (the fog every
+// material draws through, `installAir`) and the clouds' shadows on the land
+// (`clouded`).
 
 import * as THREE from "../vendor/three/three.module.js";
 import { hash01, mix } from "./track.js";
 
 // The sun's direction. The world never turns (the floating origin only moves
-// it), so this is the same in the world and in the sky's own frame.
-export const SUN = new THREE.Vector3(-0.45, 0.62, -0.64).normalize();
+// it), so this is the same in the world and in the sky's own frame. A golden
+// late-afternoon sun (M26 C, the user's choice): SUN_HEIGHT up (track.js
+// SUN_UP is its sine), from the same side as before.
+const SUN_HEIGHT = (25 * Math.PI) / 180;
+const SUN_FROM = new THREE.Vector2(-0.45, -0.64).normalize();
+export const SUN = new THREE.Vector3(SUN_FROM.x * Math.cos(SUN_HEIGHT), Math.sin(SUN_HEIGHT),
+  SUN_FROM.y * Math.cos(SUN_HEIGHT));
 /// Which way shadows fall on the ground (x, z; length 1), and how far they
-/// reach per metre of height (the sun is about 38° up).
+/// reach per metre of height (about 2.1 m with the sun 25° up).
 export const SHADOW_DIR = [-SUN.x / Math.hypot(SUN.x, SUN.z), -SUN.z / Math.hypot(SUN.x, SUN.z)];
 export const SHADOW_REACH = Math.hypot(SUN.x, SUN.z) / SUN.y;
 const CLOUDS = 16;
@@ -23,7 +29,20 @@ const CAMERA_UP = 5; // m the camera rides above the road (render.js CAMERA_HEIG
 const AIR_LOW = 10;
 const AIR_TOP = 120;
 const AIR_HIGH = 1.5;
-const AIR_SUN = 4; // how narrow the warm glow toward the sun is (a power)
+const AIR_SUN = 3; // how narrow the warm glow toward the sun is (a power)
+// Cloud shadows (M26 C; Medium and High): a tiling noise CLOUD_TILE m across
+// (cloudNoise, CLOUD_SIZE² texels) drifts with the wind at CLOUD_WIND m/s
+// (x, z); where it is over CLOUD_FROM the sun fades, to CLOUD_SHADE less of
+// it at CLOUD_TO and over.
+const CLOUD_TILE = 1200;
+const CLOUD_SIZE = 128;
+const CLOUD_WIND = [3.2, 2.4];
+export const CLOUD_FROM = 0.58; // about a third of the land in some shade
+export const CLOUD_TO = 0.65; // about a sixth in full shade
+const CLOUD_SHADE = 0.5;
+// The shade's sky light (the hemisphere's colour): this much white in the
+// sky's top colour; less is bluer shade.
+const SHADE_WHITE = 0.4;
 
 /// Replaces three.js's fog with ours, for every material compiled from now
 /// on: by real distance (not depth, so it doesn't shift as the camera turns
@@ -55,9 +74,86 @@ export function installAir() {
 	fogFactor = pow( fogFactor, mix( 1.0, ${f(AIR_HIGH)}, smoothstep( ${f(AIR_LOW)}, ${f(AIR_TOP)}, vFogRel.y + ${f(CAMERA_UP)} ) ) );
 	vec2 fogAcross = vFogRel.xz / max( length( vFogRel.xz ), 0.001 );
 	float fogSun = pow( max( dot( fogAcross, vec2( ${f(sun.x)}, ${f(sun.y)} ) ), 0.0 ), ${f(AIR_SUN)} );
-	vec3 fogGlow = min( fogColor * vec3( 1.1, 1.04, 0.92 ) + vec3( 0.05, 0.035, 0.01 ), vec3( 1.0 ) );
+	vec3 fogGlow = min( fogColor * vec3( 1.12, 1.0, 0.84 ) + vec3( 0.07, 0.035, 0.0 ), vec3( 1.0 ) );
 	gl_FragColor.rgb = mix( gl_FragColor.rgb, mix( fogColor, fogGlow, fogSun ), fogFactor );
 #endif`;
+}
+
+/// What the clouds' shadows need in a shader (clouded): the noise and where
+/// it lies now (Sky.moveCloudShadows).
+export const cloudShadows = { map: { value: null }, shift: { value: new THREE.Vector2() } };
+
+/// Lets the clouds' shadows fall on what `material` draws when its define
+/// USE_CLOUDS is set (setClouds): less sun under them, the sky light stays.
+/// Keeps the material's own changes to its shader.
+export function clouded(material) {
+  const before = material.onBeforeCompile;
+  const key = material.customProgramCacheKey();
+  const f = (v) => v.toFixed(4);
+  material.onBeforeCompile = (shader, renderer) => {
+    before.call(material, shader, renderer);
+    shader.uniforms.cloudMap = cloudShadows.map;
+    shader.uniforms.cloudShift = cloudShadows.shift;
+    shader.vertexShader = shader.vertexShader
+      .replace("#include <common>", "#include <common>\n#ifdef USE_CLOUDS\nvarying vec2 vCloudAt;\n#endif")
+      .replace("#include <project_vertex>", `#include <project_vertex>
+#ifdef USE_CLOUDS
+vCloudAt = cameraPosition.xz + ( mvPosition.xyz * mat3( viewMatrix ) ).xz;
+#endif`);
+    shader.fragmentShader = shader.fragmentShader
+      .replace("#include <common>", `#include <common>
+#ifdef USE_CLOUDS
+varying vec2 vCloudAt;
+uniform sampler2D cloudMap;
+uniform vec2 cloudShift;
+#endif`)
+      .replace("#include <lights_fragment_end>", `#include <lights_fragment_end>
+#ifdef USE_CLOUDS
+float cloud = texture2D( cloudMap, ( vCloudAt + cloudShift ) * ${f(1 / CLOUD_TILE)} ).r;
+reflectedLight.directDiffuse *= 1.0 - ${f(CLOUD_SHADE)} * smoothstep( ${f(CLOUD_FROM)}, ${f(CLOUD_TO)}, cloud );
+#endif`);
+  };
+  material.customProgramCacheKey = () => `${key}|clouds`;
+  return material;
+}
+
+/// Turns the clouds' shadows on or off on these clouded materials (their
+/// shaders are built again once).
+export function setClouds(materials, on) {
+  for (const m of materials) {
+    if (Boolean(m.defines?.USE_CLOUDS !== undefined) === on) continue;
+    m.defines = { ...m.defines };
+    if (on) m.defines.USE_CLOUDS = "";
+    else delete m.defines.USE_CLOUDS;
+    m.needsUpdate = true;
+  }
+}
+
+/// Soft, tiling cloud cover (0-255 a texel, size × size): value noise in
+/// three sizes, the same on both edges so the land sees no seam.
+export function cloudNoise(size) {
+  const out = new Uint8Array(size * size);
+  const corner = (i, j, cells, salt) => hash01(((i % cells) * cells + (j % cells)) * 7 + salt);
+  const smooth = (t) => t * t * (3 - 2 * t);
+  const noise = (u, v, cells, salt) => {
+    const i = Math.floor(u);
+    const j = Math.floor(v);
+    const a = smooth(u - i);
+    const b = smooth(v - j);
+    const top = corner(i, j, cells, salt) * (1 - a) + corner(i + 1, j, cells, salt) * a;
+    const bottom = corner(i, j + 1, cells, salt) * (1 - a) + corner(i + 1, j + 1, cells, salt) * a;
+    return top * (1 - b) + bottom * b;
+  };
+  for (let y = 0; y < size; y++) {
+    for (let x = 0; x < size; x++) {
+      let n = 0;
+      for (const [cells, weight, salt] of [[4, 0.55, 911], [8, 0.3, 1733], [16, 0.15, 2591]]) {
+        n += weight * noise((x / size) * cells, (y / size) * cells, cells, salt);
+      }
+      out[y * size + x] = Math.round(n * 255);
+    }
+  }
+  return out;
 }
 
 export class Sky {
@@ -79,6 +175,10 @@ export class Sky {
           gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0);
           gl_Position.z = gl_Position.w; // on the far plane
         }`,
+      // A sky lit by the sun (M26 C), in the region's colours: deeper blue
+      // overhead, paler low down, a warm glow along the horizon under the sun
+      // and a cooler, dimmer one opposite; then the disc, its halo and a
+      // wide haze round it.
       fragmentShader: `
         uniform vec3 top;
         uniform vec3 horizon;
@@ -87,10 +187,15 @@ export class Sky {
         varying vec3 vDir;
         void main() {
           vec3 d = normalize(vDir);
-          vec3 c = mix(horizon, top, pow(max(d.y, 0.0), 0.5));
+          float up = max(d.y, 0.0);
+          vec3 c = mix(horizon, top, pow(up, 0.5));
+          c = mix(c, top * vec3(0.75, 0.85, 1.0), smoothstep(0.3, 1.0, up) * 0.6);
+          float low = pow(1.0 - up, 3.0);
+          float toward = dot(normalize(d.xz + vec2(1e-5)), normalize(sun.xz));
+          c = mix(c, c * 0.55 + sunColor * vec3(0.62, 0.45, 0.25), low * pow(max(toward, 0.0), 3.0) * 0.6);
+          c *= 1.0 - 0.1 * low * max(-toward, 0.0);
           float s = max(dot(d, sun), 0.0);
-          // The disc, a halo round it and a wide, soft glow.
-          c += sunColor * (pow(s, 600.0) * 3.0 + pow(s, 60.0) * 0.3 + pow(s, 8.0) * 0.2 + s * s * 0.05);
+          c += sunColor * (pow(s, 900.0) * 4.0 + pow(s, 80.0) * 0.35 + pow(s, 10.0) * 0.25 + pow(s, 3.0) * 0.08);
           gl_FragColor = vec4(c, 1.0);
           #include <tonemapping_fragment>
           #include <colorspace_fragment>
@@ -126,6 +231,11 @@ export class Sky {
       });
     }
     this.drift(0);
+    const map = new THREE.DataTexture(cloudNoise(CLOUD_SIZE), CLOUD_SIZE, CLOUD_SIZE, THREE.RedFormat);
+    Object.assign(map, { wrapS: THREE.RepeatWrapping, wrapT: THREE.RepeatWrapping, magFilter: THREE.LinearFilter,
+      minFilter: THREE.LinearMipmapLinearFilter, generateMipmaps: true, needsUpdate: true });
+    cloudShadows.map.value = map;
+    this.cloudTime = 0;
 
     // The wide plain far below the valley walls.
     this.plain = new THREE.Mesh(new THREE.CircleGeometry(3000, 48).rotateX(-Math.PI / 2),
@@ -208,9 +318,18 @@ export class Sky {
       const z = Math.sin(c.angle);
       c.sprite.position.set(x * c.dist, c.height, z * c.dist);
       const toward = x * sunX + z * sunZ; // -1 (away from the sun) to 1
-      const tint = toward > 0 ? mix(base, [255, 246, 226], toward * 0.7) : mix(base, [208, 216, 230], -toward * 0.5);
+      const tint = toward > 0 ? mix(base, [255, 228, 186], toward * 0.75) : mix(base, [200, 210, 228], -toward * 0.5);
       c.sprite.material.color.setRGB(tint[0] / 255, tint[1] / 255, tint[2] / 255, THREE.SRGBColorSpace);
     }
+  }
+
+  /// Moves the clouds' shadows on by `dt` seconds, for a camera whose origin
+  /// is at `origin` (x, z) in the world (the noise stays put on the land).
+  moveCloudShadows(origin, dt) {
+    this.cloudTime += dt;
+    const wrap = (v) => ((v % CLOUD_TILE) + CLOUD_TILE) % CLOUD_TILE;
+    cloudShadows.shift.value.set(wrap(origin.x - CLOUD_WIND[0] * this.cloudTime),
+      wrap(origin.z - CLOUD_WIND[1] * this.cloudTime));
   }
 
   /// Follows the camera at (x, y, z); `yaw` is how far the loop's copies
@@ -241,7 +360,7 @@ export class Sky {
     this.cloudBase = mix([255, 255, 255], p.skyHorizon, 0.25);
     this.drift(0);
     set(fog.color, p.fog);
-    set(this.hemi.color, mix(p.skyTop, [255, 255, 255], 0.55));
+    set(this.hemi.color, mix(p.skyTop, [255, 255, 255], SHADE_WHITE));
     set(this.hemi.groundColor, mix(p.grassA, [120, 110, 100], 0.4));
     this.hemi.intensity = light.sky;
     set(this.sun.color, light.sun);

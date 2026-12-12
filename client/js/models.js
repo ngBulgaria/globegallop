@@ -393,7 +393,9 @@ const colorsOf = (look) => ({ ...look, sock: look.socks ? SOCK : look.dark });
 /// A soft rim of light round horses, riders and cattle (M24 C), so they stand
 /// out from the ground behind them: render.js sets its colour by region.
 export const rim = { color: { value: new THREE.Color(0.3, 0.3, 0.3) } };
-const material = new THREE.MeshLambertMaterial({ vertexColors: true });
+/// The one material of every horse, rider and cow (render.js lets the clouds'
+/// shadows fall on it).
+export const material = new THREE.MeshLambertMaterial({ vertexColors: true });
 material.onBeforeCompile = (shader) => {
   shader.uniforms.rimColor = rim.color;
   shader.fragmentShader = shader.fragmentShader

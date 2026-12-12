@@ -25,11 +25,15 @@ export const SHADOWS_ALL = 2;
 /// tufts: grass tufts and flowers beside the road; dust: how much hoof dust
 /// (share of the most); drawAhead: m of road drawn ahead (the fog ends there);
 /// shadows: who casts real ones, into a shadow map of shadowMap² texels
-/// covering shadowRange m either way round a point ahead of the player.
+/// covering shadowRange m either way round a point ahead of the player;
+/// clouds: the clouds' shadows drift over the land.
 export const LOOKS = [
-  { name: "Low", tufts: false, dust: 0.5, drawAhead: 700, shadows: SHADOWS_NONE, shadowMap: 0, shadowRange: 0 },
-  { name: "Medium", tufts: true, dust: 1, drawAhead: 1000, shadows: SHADOWS_RIDERS, shadowMap: 1024, shadowRange: 35 },
-  { name: "High", tufts: true, dust: 1, drawAhead: 1000, shadows: SHADOWS_ALL, shadowMap: 2048, shadowRange: 50 },
+  { name: "Low", tufts: false, dust: 0.5, drawAhead: 700, shadows: SHADOWS_NONE, shadowMap: 0, shadowRange: 0,
+    clouds: false },
+  { name: "Medium", tufts: true, dust: 1, drawAhead: 1000, shadows: SHADOWS_RIDERS, shadowMap: 1024, shadowRange: 35,
+    clouds: true },
+  { name: "High", tufts: true, dust: 1, drawAhead: 1000, shadows: SHADOWS_ALL, shadowMap: 2048, shadowRange: 50,
+    clouds: true },
 ];
 
 /// Moves `at` (a point: x, y, z) across the sun's rays to the nearest

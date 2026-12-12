@@ -13,11 +13,12 @@ import { FOREST, SNOW, Track, WATER_DOWN, hash, mix } from "./track.js";
 import { Chunks } from "./chunks.js";
 import { BillboardArt } from "./billboards.js";
 import { MeshBuilder, OBJECTS, RAMP } from "./scenery.js";
-import { SHADOW_DIR, SHADOW_REACH, SUN, Sky, installAir } from "./sky.js";
+import { SHADOW_DIR, SHADOW_REACH, SUN, Sky, clouded, installAir, setClouds } from "./sky.js";
 import { FX_SHIELD, FX_SLINGSHOT, FX_STUMBLE, FX_THUNDER, FX_THUNDER_KICK, FX_WIND, Overlay, WAKE } from "./overlay.js";
 import {
   Parts, buildModels, createCow, createHorse, createPerson, lookFor, paint, poseCow, poseHorse, posePerson, rim,
   setDetail,
+  material as bodies,
 } from "./models.js";
 import { AutoQuality, ratiosFor } from "./quality.js";
 import { LOOKS, SHADOWS_ALL, SHADOWS_RIDERS, ladder, snapToTexels, startLevel } from "./graphics.js";
@@ -97,7 +98,11 @@ const SHADE = 0.75;
 const SHADOW_SOFT = 2.5;
 const SHADOW_BIAS = -0.0004;
 const SHADOW_NORMAL_BIAS = 0.04;
-const CAST_FROM = 1.0; // m from the horse to the middle of its cast shadow
+// The blob a horse casts away from the sun where no real shadow falls: its
+// middle and half its length this many metres per SHADOW_REACH (how far
+// shadows reach per metre of height) away from the horse.
+const CAST_FROM = 0.75;
+const CAST_LENGTH = 0.7;
 const RIM = 0.3; // strength of the rim light round riders (models.js rim), by the sky's colour
 // Hoof dust (M24 C) from horses at a canter or gallop near the camera: how
 // much by region kind (as PALETTES; 0: a paved road raises none), coloured
@@ -144,6 +149,11 @@ export class Renderer {
     // your milestone.
     this.billboards = new BillboardArt(Math.min(8, this.gl.capabilities.getMaxAnisotropy()));
     this.materials = makeMaterials(this.gl, this.billboards.texture);
+    // The clouds' shadows fall on the land, what stands on it and who rides
+    // there (M26 C; by graphics level).
+    const m = this.materials;
+    this.clouded = [m.terrain, m.road, m.decal, m.water, m.scenery, m.tufts, bodies];
+    for (const material of this.clouded) clouded(material);
     this.statics = new THREE.Group();
     this.scene.add(this.statics);
     this.overlay = new Overlay(canvas);
@@ -288,6 +298,7 @@ export class Renderer {
     this.scene.fog.far = look.drawAhead;
     this.chunks.showTufts = look.tufts;
     this.chunks.castShadows = look.shadows >= SHADOWS_ALL;
+    setClouds(this.clouded, look.clouds);
     // Turning the sun's shadow on or off rebuilds the materials (once).
     const sun = this.sky.sun;
     sun.castShadow = look.shadows > 0;
@@ -477,6 +488,7 @@ export class Renderer {
     this.sky.update(0, this.camY, 0, 0, track.lowest, track.paletteAt(meU), this.scene.fog);
     this.sky.drift(frameDt);
     this.placeSun(meU);
+    this.sky.moveCloudShadows(origin, frameDt);
     const pal = track.paletteAt(meU);
     if (pal !== this.rimPalette) {
       this.rimPalette = pal;
@@ -562,8 +574,9 @@ export class Renderer {
     const across = SHADOW_DIR[0] * Math.cos(th) + SHADOW_DIR[1] * Math.sin(th);
     this.blob(s + along * SHADOW_NUDGE, x + across * SHADOW_NUDGE, 0.55 * shrink, 1.25 * shrink, yaw);
     if (this.inShadowMap(s)) return; // the sun casts a real one
-    const reach = CAST_FROM + height * SHADOW_REACH;
-    this.blob(s + along * reach, x + across * reach, 0.42 * shrink, 1.0, -Math.atan2(across, along));
+    const reach = (CAST_FROM + height) * SHADOW_REACH;
+    this.blob(s + along * reach, x + across * reach, 0.42 * shrink, CAST_LENGTH * SHADOW_REACH,
+      -Math.atan2(across, along));
   }
 
   /// Hoof dust behind horses at a canter or gallop near the player (see DUST).
