@@ -10,7 +10,7 @@
 
 import * as THREE from "../vendor/three/three.module.js";
 import { FOREST, SNOW, Track, WATER_DOWN, hash, mix } from "./track.js";
-import { Chunks, shadeFoot } from "./chunks.js";
+import { BUILD_NOW, Chunks, shadeFoot } from "./chunks.js";
 import { Dust } from "./dust.js";
 import { Glow } from "./glow.js";
 import { BillboardArt } from "./billboards.js";
@@ -240,8 +240,7 @@ export class Renderer {
     for (const herd of this.herds?.values() ?? []) for (const cow of herd.cows) this.scene.remove(cow.mesh);
     this.herds?.clear();
     // Covered until it is built (see `uncover`), not popping up bit by bit.
-    this.covered = true;
-    this.canvas.classList.remove("ready");
+    this.cover(false);
     this.world = world;
     this.track = new Track(world);
     [this.fallTime, this.downTime, this.rearmTime, this.treeLength] = world.hazardNumbers ?? [1.4, 12, 25, 10];
@@ -260,10 +259,20 @@ export class Renderer {
     this.camY = null;
   }
 
-  /// Fades the new world in once everything is there as far as `built` m
-  /// ahead: the whole view behind the menu, the closer part on a ride.
+  /// Hides the picture at once while what is near is built (`jump`: we
+  /// jumped to a spot with nothing built, M25 D1; else a new world).
+  cover(jump) {
+    this.covered = true;
+    this.jumped = jump;
+    this.canvas.classList.remove("ready");
+  }
+
+  /// Fades the picture in once everything is there as far as `built` m
+  /// ahead: for a new world the whole view behind the menu, the closer part
+  /// on a ride; after a jump what would otherwise be built at once.
   uncover(built, playing) {
-    if (!this.covered || built < (playing ? SHOW_FROM : this.look.drawAhead)) return;
+    const needed = this.jumped ? BUILD_NOW : playing ? SHOW_FROM : this.look.drawAhead;
+    if (!this.covered || built < needed) return;
     this.covered = false;
     this.canvas.classList.add("ready");
   }
@@ -496,6 +505,10 @@ export class Renderer {
     this.origin = origin;
     this.camU = camU;
 
+    // A jump to where nothing is built (a respawn far away, someone else
+    // to watch): covered for a moment while the near chunks are built over a
+    // few frames, not all in one.
+    if (!this.covered && this.chunks.missing(camU)) this.cover(true);
     const built = this.chunks.update(camU, DRAW_BEHIND, this.look.drawAhead, origin, this.covered);
     this.uncover(built, view.playing);
     this.sky.update(0, this.camY, 0, 0, track.lowest, track.paletteAt(meU), this.scene.fog, track.treesAt(meU));

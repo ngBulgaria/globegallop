@@ -25,7 +25,7 @@ export const CHUNK_SEGS = 20;
 /// coming (so it reads on the way up to it), radians.
 const BOARD = { w: 9, h: 4.5, lift: 3, turn: 0.45 };
 const MAX_CHUNKS = 48;
-const BUILD_NOW = 160; // m: chunks closer than this are built at once
+export const BUILD_NOW = 160; // m: chunks closer than this are built at once (unless the picture is covered)
 const BUILD_SOON = 500; // m: chunks closer than this get more time a frame
 const BUILD_MS = 3; // time a frame for building far chunks, ms...
 const BUILD_SOON_MS = 10; // ...for closer ones, and until the first view is complete...
@@ -220,10 +220,18 @@ export class Chunks {
     return out;
   }
 
+  /// Is the chunk under road position `camU` missing (a jump far away:
+  /// a respawn, someone else to watch)?
+  missing(camU) {
+    return this.track.epoch !== this.epoch || !this.chunks.has(Math.floor(camU / this.span));
+  }
+
   /// Shows the chunks between `back` m behind and `ahead` m in front of
   /// road position `camU`, placed relative to `origin` (x, z). `covered`:
-  /// the picture isn't shown yet, so building may take longer. Returns how far
-  /// ahead everything is there (m; Infinity: all of it).
+  /// the picture isn't shown yet, so building may take longer, and the
+  /// chunks near the camera are built bit by bit too, nearest first (M25 D1),
+  /// not all in one frame. Returns how far ahead everything is there (m;
+  /// Infinity: all of it).
   update(camU, back, ahead, origin, covered = false) {
     const { track, span } = this;
     if (track.epoch !== this.epoch) {
@@ -232,18 +240,18 @@ export class Chunks {
       this.epoch = track.epoch;
     }
     for (const chunk of this.chunks.values()) chunk.group.visible = false;
-    let pending = null;
-    let pendingDist = Infinity;
+    const pending = []; // missing chunks: { c, rank }
+    let built = Infinity;
     for (let c = Math.floor((camU - back) / span); c <= Math.floor((camU + ahead) / span); c++) {
       const dist = Math.max(0, c * span - camU);
       let chunk = this.chunks.get(c);
       if (!chunk) {
         // Build what is close right away; farther chunks bit by bit.
-        if (dist > BUILD_NOW) {
-          if (dist < pendingDist) {
-            pending = c;
-            pendingDist = dist;
-          }
+        if (dist > BUILD_NOW || covered) {
+          built = Math.min(built, dist);
+          // Nearest first: the one under the camera, then by how far ahead
+          // or behind.
+          pending.push({ c, rank: c * span > camU ? dist : camU - (c + 1) * span });
           continue;
         }
         chunk = this.build(c);
@@ -256,15 +264,27 @@ export class Chunks {
       if (chunk.tufts) chunk.tufts.visible = this.showTufts && c * span < camU + TUFT_GONE;
       for (const mesh of chunk.casters ?? []) mesh.castShadow = this.castShadows;
     }
-    if (pending === null) this.filled = true;
-    else if (covered) this.work(pending, BUILD_COVERED_MS);
-    else this.work(pending, !this.filled || pendingDist < BUILD_SOON ? BUILD_SOON_MS : BUILD_MS);
+    if (!pending.length) this.filled = true;
+    else this.workOn(pending, covered ? BUILD_COVERED_MS : !this.filled || built < BUILD_SOON ? BUILD_SOON_MS : BUILD_MS);
     this.evict();
     const here = track.road.indexOf(camU);
     for (const k of this.idx.keys()) {
       if (Math.abs(k - here) > 3) this.idx.delete(k);
     }
-    return pendingDist;
+    return built;
+  }
+
+  /// Builds the missing chunks (`pending`: { c, rank }), nearest first,
+  /// for about `ms` milliseconds in all. The one begun earlier goes first
+  /// while it is still wanted, so its work isn't lost.
+  workOn(pending, ms) {
+    pending.sort((a, b) => a.rank - b.rank);
+    const begun = pending.findIndex((p) => p.c === this.job?.c);
+    if (begun > 0) pending.unshift(...pending.splice(begun, 1));
+    const until = performance.now() + ms;
+    for (const { c } of pending) {
+      if (!this.work(c, until - performance.now()) || performance.now() >= until) return;
+    }
   }
 
   show(chunk, origin) {
@@ -307,16 +327,18 @@ export class Chunks {
     return this.chunks.get(c);
   }
 
-  /// Builds on chunk c for about `ms` milliseconds.
+  /// Builds on chunk c for about `ms` milliseconds; returns whether it is
+  /// done.
   work(c, ms) {
     if (this.job?.c !== c) this.job = { c, steps: this.buildSteps(c) };
     const until = performance.now() + ms;
     do {
       if (this.job.steps.next().done) {
         this.job = null;
-        return;
+        return true;
       }
     } while (performance.now() < until);
+    return false;
   }
 
   /// Builds chunk c, pausing (`yield`) between small pieces of work.

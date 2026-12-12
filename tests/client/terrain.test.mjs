@@ -73,15 +73,36 @@ test("only far out, inside bends, is the ground drawn together", () => {
 });
 
 test("the world tells how far ahead it is built, until all of it is", () => {
+  for (const covered of [false, true]) {
+    const { track, chunks } = build(worldWith(tightCurves()));
+    track.focus(300);
+    const built = [];
+    do built.push(chunks.update(300, 40, 1000, { x: 0, z: 0 }, covered));
+    while (built.at(-1) !== Infinity && built.length < 500);
+    // In view, what is near is there at once; covered, it may come bit by bit.
+    if (!covered) assert.ok(built[0] > 160 && built[0] < 1000, `at first up to ${built[0]} m`);
+    assert.equal(built.at(-1), Infinity);
+    assert.deepEqual(built, built.toSorted((a, b) => a - b));
+    for (let c = 2; c <= 13; c++) assert.ok(chunks.chunks.get(c).group.visible, `chunk ${c}`);
+  }
+});
+
+test("after a jump, covered, the chunk under the camera comes first and the rest nearest first", () => {
   const { track, chunks } = build(worldWith(tightCurves()));
   track.focus(300);
-  const built = [];
-  do built.push(chunks.update(300, 40, 1000, { x: 0, z: 0 }, true));
-  while (built.at(-1) !== Infinity && built.length < 500);
-  assert.ok(built[0] > 160 && built[0] < 1000, `at first up to ${built[0]} m`);
-  assert.equal(built.at(-1), Infinity);
-  assert.deepEqual(built, built.toSorted((a, b) => a - b));
-  for (let c = 2; c <= 13; c++) assert.ok(chunks.chunks.get(c).group.visible, `chunk ${c}`);
+  assert.equal(chunks.missing(300), true);
+  const order = [];
+  for (let frame = 0; frame < 500 && order.length < 14; frame++) {
+    chunks.update(300, 40, 1000, { x: 0, z: 0 }, true);
+    for (const c of chunks.chunks.keys()) if (!order.includes(c)) order.push(c);
+  }
+  assert.equal(chunks.missing(300), false);
+  const span = chunks.span;
+  const here = Math.floor(300 / span);
+  assert.equal(order[0], here);
+  // Ahead, nearer before farther.
+  const ahead = order.filter((c) => c > here);
+  assert.deepEqual(ahead, ahead.toSorted((a, b) => a - b));
 });
 
 test("far chunks are built bit by bit and come out the same", () => {
