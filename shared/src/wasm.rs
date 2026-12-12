@@ -779,6 +779,15 @@ impl Game {
         }
     }
 
+    /// How far in the past other riders are drawn at `now_ms` (ms; more on a
+    /// shaky line; 0 offline). For `?debug`.
+    pub fn others_behind_ms(&self, now_ms: f64) -> f64 {
+        match &self.backend {
+            Backend::Offline { .. } => 0.0,
+            Backend::Online(net) => net.delay_ticks(now_ms) * net.dt as f64 * 1000.0,
+        }
+    }
+
     // Constants for the client -----------------------------------------------
 
     #[wasm_bindgen(getter)]
