@@ -49,6 +49,9 @@ pub(crate) struct RaceRun {
     /// The table as of the last tick, and what happened in it.
     view: RaceView,
     events: Vec<Event>,
+    /// This tick's events that count for the players' tallies, until
+    /// [`RaceRun::count`].
+    to_count: Vec<Event>,
     /// Everyone is due the table.
     table_due: bool,
     /// Ticks since the race was over.
@@ -104,6 +107,7 @@ impl RaceRun {
                 .map(|e| (e.id, Player::new(e.account, e.address)))
                 .collect(),
             events: Vec::new(),
+            to_count: Vec::new(),
             table_due: true,
             over_for: 0,
         }
@@ -189,9 +193,10 @@ impl RaceRun {
         }
     }
 
-    /// One tick. Knock-offs and falls count up to a rider's finish, in the
-    /// same `log` as on the endless road.
-    pub(crate) fn tick(&mut self, log: &mut UnseatLog) {
+    /// The race moves on a tick: inputs, bots, the sim, the table. It
+    /// touches nothing outside this race, so races can step side by side
+    /// ([`step_all`]).
+    pub(crate) fn step(&mut self) {
         let sim = &self.sim;
         let (inputs, claims): (Vec<_>, Vec<_>) = (sim.riders.iter().enumerate())
             .map(|(i, r)| {
@@ -208,11 +213,10 @@ impl RaceRun {
         let (done, riding): (Vec<u32>, Vec<u32>) = ids.partition(|&id| self.race.has_finished(id));
         self.events = self.race.step(&mut self.sim, &inputs, &claims);
 
-        let counted: Vec<Event> = (self.events.iter())
+        self.to_count = (self.events.iter())
             .filter(|e| !done.iter().any(|&id| e.involves(id)))
             .copied()
             .collect();
-        log.count(&counted, &mut self.players);
         for id in riding {
             if let (Some(metres), Some(r)) = (self.progress.get_mut(&id), self.sim.rider(id)) {
                 *metres = r.odometer;
@@ -229,6 +233,13 @@ impl RaceRun {
             || standing(&view) != standing(&self.view);
         self.over_for += view.over as u64;
         self.view = view;
+    }
+
+    /// The knock-offs and falls of the last [`RaceRun::step`] go into the
+    /// players' tallies. `log` is shared by every road, so this goes race
+    /// after race, in the same order every time.
+    pub(crate) fn count(&mut self, log: &mut UnseatLog) {
+        log.count(&std::mem::take(&mut self.to_count), &mut self.players);
     }
 
     /// Sends every connected player their snapshot of this tick with
@@ -261,8 +272,32 @@ impl RaceRun {
     }
 }
 
+/// Steps each race a tick (M27 E); with more than one and `threads` above
+/// one, side by side on up to `threads` threads. Each race touches only
+/// itself, so the result is the same as stepping them one after the other.
+pub(crate) fn step_all(runs: &mut [&mut RaceRun], threads: usize) {
+    if threads < 2 || runs.len() < 2 {
+        runs.iter_mut().for_each(|r| r.step());
+        return;
+    }
+    let per = runs.len().div_ceil(threads);
+    // A race that panics ends the scope with the same panic, as before.
+    std::thread::scope(|scope| {
+        for some in runs.chunks_mut(per) {
+            scope.spawn(move || some.iter_mut().for_each(|r| r.step()));
+        }
+    });
+}
+
 #[cfg(test)]
 impl RaceRun {
+    /// One tick. Knock-offs and falls count up to a rider's finish, in the
+    /// same `log` as on the endless road.
+    pub(crate) fn tick(&mut self, log: &mut UnseatLog) {
+        self.step();
+        self.count(log);
+    }
+
     /// What a bot would do in rider `id`'s place.
     pub(crate) fn bot_input(&self, id: u32, bot: &mut Bot) -> Option<Input> {
         Some(bot.think(&self.sim, self.sim.index_of(id)?))
@@ -296,6 +331,54 @@ mod tests {
         };
         let entries = vec![entry(11, Some(ada)), entry(12, None)];
         RaceRun::new(RaceRules::new(1, 3), 5, RATE, entries, bots, BotLevel::Easy)
+    }
+
+    /// M27 E: races stepped side by side end up as stepped one after the
+    /// other: the same snapshots, tallies and progress.
+    #[test]
+    fn races_side_by_side_go_as_one_after_the_other() {
+        let races = || -> Vec<RaceRun> {
+            (0..5)
+                .map(|k| {
+                    let ada = SavedAccount {
+                        id: 5 + k as i64,
+                        progress_m: 0.0,
+                        tally: Tally::default(),
+                        place: None,
+                    };
+                    let entries = vec![entry(11, Some(ada)), entry(12, None)];
+                    let rules = RaceRules::new(2, 3);
+                    RaceRun::new(rules, 40 + k, RATE, entries, 4, BotLevel::Hard)
+                })
+                .collect()
+        };
+        let ride = |threads: usize| -> String {
+            let mut runs = races();
+            let mut log = UnseatLog::new(RATE);
+            let mut sent = String::new();
+            for _ in 0..40 * RATE {
+                let mut all: Vec<&mut RaceRun> = runs.iter_mut().collect();
+                step_all(&mut all, threads);
+                for r in &mut runs {
+                    r.count(&mut log);
+                    r.snapshots(|id, snap| {
+                        sent += &format!("{id} {snap:?}\n");
+                        true
+                    });
+                }
+            }
+            for r in &runs {
+                let tallies: Vec<_> = r.players.values().map(|p| p.tally).collect();
+                sent += &format!("{tallies:?} {:?}\n", r.progress);
+            }
+            sent
+        };
+        let one_by_one = ride(1);
+        assert!(
+            one_by_one.contains("Unseat"),
+            "the riders kick each other off"
+        );
+        assert!(one_by_one == ride(3), "races on threads went otherwise");
     }
 
     fn secs(r: &mut RaceRun, s: f32) -> BTreeMap<u32, Vec<Snapshot>> {

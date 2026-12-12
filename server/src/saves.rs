@@ -36,27 +36,41 @@ impl SaveQueue {
         lock(&self.waiting).clone()
     }
 
-    /// Stores everything waiting. What fails stays for the next time.
+    /// Stores everything waiting, all in one go (M27 C). Should the
+    /// database refuse that, one by one, so one bad save doesn't hold back
+    /// the others. What fails stays for the next time.
     pub async fn store(&self, accounts: &Accounts, now: i64) {
         let _one = self.storing.lock().await;
-        for (id, save) in self.waiting() {
+        let waiting: Vec<Save> = self.waiting().into_values().collect();
+        match accounts.save_progress_all(&waiting, now).await {
+            Ok(_) => return self.stored(&waiting),
+            Err(e @ sqlx::Error::Database(_)) => warn!("saving progress together: {e}"),
+            Err(e) => return self.try_again(e),
+        }
+        for save in waiting {
             match accounts.save_progress(&save, now).await {
-                Ok(_) => {
-                    let mut waiting = lock(&self.waiting);
-                    // Unless newer numbers came in meanwhile.
-                    if waiting.get(&id) == Some(&save) {
-                        waiting.remove(&id);
-                    }
-                }
+                Ok(_) => self.stored(&[save]),
                 // The database refused this one: the others may be fine.
                 Err(e @ sqlx::Error::Database(_)) => warn!("saving progress: {e}"),
-                Err(e) => {
-                    let waiting = lock(&self.waiting).len();
-                    warn!(waiting, "saving progress, will try again: {e}");
-                    return;
-                }
+                Err(e) => return self.try_again(e),
             }
         }
+    }
+
+    /// These are in the database: no longer waiting, unless newer numbers
+    /// came in meanwhile.
+    fn stored(&self, saves: &[Save]) {
+        let mut waiting = lock(&self.waiting);
+        for save in saves {
+            if waiting.get(&save.account) == Some(save) {
+                waiting.remove(&save.account);
+            }
+        }
+    }
+
+    fn try_again(&self, e: sqlx::Error) {
+        let waiting = lock(&self.waiting).len();
+        warn!(waiting, "saving progress, will try again: {e}");
     }
 }
 

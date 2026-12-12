@@ -191,8 +191,9 @@ impl Sim {
         // 1. Where kicks pressed this tick would go, pull and slipstream, all
         //    from positions before anyone moves.
         let aims = self.kick_aims(inputs, claims);
+        let by_road = self.by_road();
         let around: Vec<Surroundings> = (0..self.riders.len())
-            .map(|i| self.surroundings(i))
+            .map(|i| self.surroundings_by(&by_road, i))
             .collect();
         let before: Vec<f64> = self.riders.iter().map(|r| r.s).collect();
 

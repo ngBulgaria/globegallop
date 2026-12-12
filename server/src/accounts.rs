@@ -8,6 +8,8 @@
 //! database is away nobody signed in may turn into a guest, and no locked
 //! name may look free.
 
+use std::collections::BTreeMap;
+
 use gallop_shared::names::{clean_name, name_key};
 use hmac::{Hmac, KeyInit, Mac};
 use serde::{Deserialize, Serialize};
@@ -486,41 +488,84 @@ impl Accounts {
     /// a race does). What is new since the last save
     /// also counts for the week and month of `now`. False if there is no such account.
     pub async fn save_progress(&self, save: &Save, now: i64) -> Result<bool> {
+        Ok(self.save_progress_all(&[*save], now).await? == 1)
+    }
+
+    /// [`Accounts::save_progress`] for many accounts at once (M27 C), each at
+    /// most once: one transaction of four statements, however many there
+    /// are. Returns how many were saved (saves for accounts that are gone
+    /// are skipped).
+    pub async fn save_progress_all(&self, saves: &[Save], now: i64) -> Result<usize> {
+        if saves.is_empty() {
+            return Ok(0);
+        }
+        let ids: Vec<i64> = saves.iter().map(|s| s.account).collect();
         let mut tx = self.db.begin().await?;
-        // Holds the account's row, so what is new is counted once even when
-        // two saves come together.
-        let before: Option<(f64, i64, i64)> = sqlx::query_as(
-            "SELECT progress_m, unseats, falls FROM accounts WHERE id = $1 FOR UPDATE",
+        // Holds the accounts' rows (in id order, so two batches can't wait
+        // for each other), so what is new is counted once even when two
+        // saves come together.
+        let before: Vec<(i64, f64, i64, i64)> = sqlx::query_as(
+            "SELECT id, progress_m, unseats, falls FROM accounts
+             WHERE id = ANY($1) ORDER BY id FOR UPDATE",
         )
-        .bind(save.account)
-        .fetch_optional(&mut *tx)
+        .bind(&ids)
+        .fetch_all(&mut *tx)
         .await?;
-        let Some((old_m, old_unseats, old_falls)) = before else {
-            return Ok(false);
-        };
-        let (unseats, falls) = (save.tally.unseats as i64, save.tally.falls as i64);
+        let before: BTreeMap<i64, (f64, i64, i64)> = before
+            .into_iter()
+            .map(|(id, m, unseats, falls)| (id, (m, unseats, falls)))
+            .collect();
+        let saves: Vec<&Save> = saves
+            .iter()
+            .filter(|s| before.contains_key(&s.account))
+            .collect();
+        let column = |f: fn(&Save) -> i64| saves.iter().map(|s| f(s)).collect::<Vec<i64>>();
+        let (ids, unseats, falls) = (
+            column(|s| s.account),
+            column(|s| s.tally.unseats as i64),
+            column(|s| s.tally.falls as i64),
+        );
+        let progress: Vec<f64> = saves.iter().map(|s| s.progress_m).collect();
+        let places: Vec<Option<f32>> = saves.iter().map(|s| s.place).collect();
         sqlx::query(
-            "UPDATE accounts SET progress_m = greatest(progress_m, $2),
-                 unseats = greatest(unseats, $3), falls = greatest(falls, $4),
-                 place_share = coalesce($5, place_share)
-             WHERE id = $1",
+            "UPDATE accounts AS a SET progress_m = greatest(a.progress_m, s.progress_m),
+                 unseats = greatest(a.unseats, s.unseats), falls = greatest(a.falls, s.falls),
+                 place_share = coalesce(s.place, a.place_share)
+             FROM unnest($1::bigint[], $2::float8[], $3::bigint[], $4::bigint[], $5::real[])
+                 AS s(id, progress_m, unseats, falls, place)
+             WHERE a.id = s.id",
         )
-        .bind(save.account)
-        .bind(save.progress_m)
-        .bind(unseats)
-        .bind(falls)
-        .bind(save.place)
+        .bind(&ids)
+        .bind(&progress)
+        .bind(&unseats)
+        .bind(&falls)
+        .bind(&places)
         .execute(&mut *tx)
         .await?;
-        let new_m = (save.progress_m - old_m).max(0.0);
-        let new_unseats = (unseats - old_unseats).max(0);
-        let new_falls = (falls - old_falls).max(0);
-        if new_m > 0.0 || new_unseats > 0 || new_falls > 0 {
+        // What is new since the numbers saved before.
+        let mut new = (Vec::new(), Vec::new(), Vec::new(), Vec::new());
+        for (k, &id) in ids.iter().enumerate() {
+            let (old_m, old_unseats, old_falls) = before[&id];
+            let m = (progress[k] - old_m).max(0.0);
+            let (u, f) = (
+                (unseats[k] - old_unseats).max(0),
+                (falls[k] - old_falls).max(0),
+            );
+            if m > 0.0 || u > 0 || f > 0 {
+                new.0.push(id);
+                new.1.push(m);
+                new.2.push(u);
+                new.3.push(f);
+            }
+        }
+        if !new.0.is_empty() {
             for span in SPANS {
                 sqlx::query(AssertSqlSafe(format!(
                     "INSERT INTO periods AS p
                          (span, started_on, account_id, progress_m, unseats, falls)
-                     VALUES ('{span}', {}, $2, $3, $4, $5)
+                     SELECT '{span}', {}, n.id, n.progress_m, n.unseats, n.falls
+                     FROM unnest($2::bigint[], $3::float8[], $4::bigint[], $5::bigint[])
+                         AS n(id, progress_m, unseats, falls)
                      ON CONFLICT (span, started_on, account_id) DO UPDATE SET
                          progress_m = p.progress_m + excluded.progress_m,
                          unseats = p.unseats + excluded.unseats,
@@ -528,16 +573,16 @@ impl Accounts {
                     started_on(span)
                 )))
                 .bind(now)
-                .bind(save.account)
-                .bind(new_m)
-                .bind(new_unseats)
-                .bind(new_falls)
+                .bind(&new.0)
+                .bind(&new.1)
+                .bind(&new.2)
+                .bind(&new.3)
                 .execute(&mut *tx)
                 .await?;
             }
         }
         tx.commit().await?;
-        Ok(true)
+        Ok(ids.len())
     }
 
     /// How many accounts there are and how far they have ridden together.
@@ -1355,6 +1400,73 @@ mod tests {
             let row = &board.unwrap().rows[0];
             assert_eq!((row.progress_m, row.unseats), (2_000.0, 20), "{period:?}");
         }
+    }
+
+    /// Everything in the accounts and their weeks and months, as text.
+    async fn numbers(a: &Accounts) -> String {
+        sqlx::query_scalar(
+            "SELECT (SELECT string_agg(format('%s %s %s %s %s', id, progress_m, unseats, falls,
+                         place_share), '|' ORDER BY id) FROM accounts)
+                 || ' / ' ||
+                 (SELECT string_agg(format('%s %s %s %s %s %s', span, started_on, account_id,
+                         progress_m, unseats, falls), '|' ORDER BY span, started_on, account_id)
+                  FROM periods)",
+        )
+        .fetch_one(&a.db)
+        .await
+        .unwrap()
+    }
+
+    /// M27 C: saving many accounts at once leaves the same numbers as saving
+    /// them one by one, a week later too; accounts that are gone are skipped.
+    #[tokio::test]
+    async fn many_saved_at_once_count_as_one_by_one() {
+        let (together, alone) = (accounts().await, accounts().await);
+        let mut ids = Vec::new();
+        for k in 0..12 {
+            let email = format!("rider{k}@example.org");
+            let id = sign_in(&together, &email, T).await.account.id;
+            assert_eq!(sign_in(&alone, &email, T).await.account.id, id);
+            ids.push(id);
+        }
+        let round = |r: u32| -> Vec<Save> {
+            ids.iter()
+                .enumerate()
+                // Some don't move, one goes back (a stale save), one is gone.
+                .filter(|&(k, _)| !(k as u32 + r).is_multiple_of(5))
+                .map(|(k, &id)| Save {
+                    account: id,
+                    progress_m: 100.0 * ((k as u32 + 1) * r) as f64
+                        - if k == 3 { 500.0 } else { 0.0 },
+                    tally: Tally {
+                        unseats: r * k as u32 % 4,
+                        falls: r,
+                    },
+                    place: (k % 3 != 0).then_some(k as f32 / 12.0),
+                })
+                .chain([Save {
+                    account: 999_999,
+                    progress_m: 5.0,
+                    tally: Tally::default(),
+                    place: None,
+                }])
+                .collect()
+        };
+        for (r, now) in [
+            (1, december(6)),
+            (2, december(6)),
+            (3, december(9)),
+            (4, december(40)),
+        ] {
+            let saves = round(r);
+            let saved = together.save_progress_all(&saves, now).await.unwrap();
+            assert_eq!(saved, saves.len() - 1, "the gone account is skipped");
+            for save in &saves {
+                alone.save_progress(save, now).await.unwrap();
+            }
+            assert_eq!(numbers(&together).await, numbers(&alone).await, "round {r}");
+        }
+        assert!(numbers(&together).await.contains("month"));
     }
 
     #[tokio::test]

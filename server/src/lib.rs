@@ -17,6 +17,7 @@ pub mod race_run;
 pub mod request;
 pub mod rooms;
 pub mod saves;
+pub mod serve;
 pub mod stats;
 pub mod sw;
 #[doc(hidden)]

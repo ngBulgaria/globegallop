@@ -22,7 +22,7 @@ use gallop_shared::protocol::{
     Mode, NoRoom, RoomAction, RoomView, RoomWelcome, ServerMsg, SessionToken, WatchPick,
 };
 use gallop_shared::rider::Input;
-use gallop_shared::room::{CODE_CHARS, CODE_LEN, MemberView, RoomSettings, clean_code};
+use gallop_shared::room::{CODE_CHARS, CODE_LEN, MemberView, Racing, RoomSettings, clean_code};
 use gallop_shared::tuning::RACE_RIDERS_MAX;
 use serde_json::json;
 
@@ -30,7 +30,7 @@ use crate::config::Config;
 use crate::game::{Save, SavedAccount, UnseatLog};
 use crate::handover::{HandedMember, HandedRoom};
 use crate::limits::Block;
-use crate::race_run::{Entry, RaceRun};
+use crate::race_run::{Entry, RaceRun, step_all};
 
 /// Seconds a finished race stays to be looked at by those who haven't gone
 /// back to the room.
@@ -191,11 +191,11 @@ impl Room {
         }
     }
 
-    /// One tick of the race.
-    fn ride(&mut self, log: &mut UnseatLog, saves: &mut Vec<Save>) {
+    /// One tick of the race, once it has stepped (`before`: how far it was
+    /// before that).
+    fn ride(&mut self, before: Option<Racing>, log: &mut UnseatLog, saves: &mut Vec<Save>) {
         let Some(run) = &mut self.run else { return };
-        let before = run.racing();
-        run.tick(log);
+        run.count(log);
         let (now, over_for) = (run.racing(), run.over_for());
         if now != before {
             self.changed(); // the leader's lap, or the race is over
@@ -249,6 +249,8 @@ pub struct Rooms {
     out: Vec<(u64, NoRoom)>,
     /// The server is about to update: no race starts.
     updating: bool,
+    /// Threads the races step on side by side: as many as there are cores.
+    threads: usize,
 }
 
 impl Rooms {
@@ -265,6 +267,7 @@ impl Rooms {
             saves: Vec::new(),
             out: Vec::new(),
             updating: false,
+            threads: std::thread::available_parallelism().map_or(1, |n| n.get()),
         }
     }
 
@@ -594,10 +597,19 @@ impl Rooms {
         self.tick += 1;
         let (tick, grace) = (self.tick, self.grace_ticks);
         let save = tick.is_multiple_of(self.save_every);
+        // The races step, side by side if there are several (M27 E); then,
+        // room after room, what they change beyond themselves.
+        let mut runs: Vec<&mut RaceRun> = (self.rooms.values_mut())
+            .filter_map(|r| r.run.as_mut())
+            .collect();
+        let mut before: Vec<Option<Racing>> = runs.iter().map(|r| r.racing()).collect();
+        step_all(&mut runs, self.threads);
+        before.reverse();
         for room in self.rooms.values_mut() {
             if room.run.is_some() {
                 room.touched = tick;
-                room.ride(log, &mut self.saves);
+                let before = before.pop().expect("every race stepped above");
+                room.ride(before, log, &mut self.saves);
                 if save {
                     room.save(None, &mut self.saves);
                 }

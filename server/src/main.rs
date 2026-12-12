@@ -6,7 +6,6 @@ use std::time::Duration;
 
 use axum::Router;
 use axum::routing::get;
-use axum::serve::ListenerExt;
 use gallop_server::accounts::Accounts;
 use gallop_server::auth::Auth;
 use gallop_server::config::Config;
@@ -66,29 +65,23 @@ async fn main() {
     let addr = SocketAddr::from(([0, 0, 0, 0], config.port));
     let listener = tokio::net::TcpListener::bind(addr)
         .await
-        .unwrap_or_else(|e| panic!("cannot bind {addr}: {e}"))
-        // Snapshots go out as they are made; by default the system holds
-        // small ones back until the last one's arrival is confirmed.
-        .tap_io(|stream| {
-            if let Err(e) = stream.set_nodelay(true) {
-                tracing::debug!("cannot set TCP_NODELAY: {e}");
-            }
-        });
+        .unwrap_or_else(|e| panic!("cannot bind {addr}: {e}"));
     info!("listening on http://{addr}");
 
     let running = game.clone();
-    let server = axum::serve(
+    let server = gallop_server::serve::serve(
         listener,
-        app.into_make_service_with_connect_info::<SocketAddr>(),
-    )
-    .with_graceful_shutdown(async move {
-        // Docker stops it with SIGTERM (an update): races on may finish
-        // first. Ctrl+C (development) hands over at once.
-        let wait_for_races = shutdown_signal().await;
-        game.hand_over(wait_for_races).await;
-    });
+        app,
+        Duration::from_secs(config.header_timeout_s.into()),
+        async move {
+            // Docker stops it with SIGTERM (an update): races on may finish
+            // first. Ctrl+C (development) hands over at once.
+            let wait_for_races = shutdown_signal().await;
+            game.hand_over(wait_for_races).await;
+        },
+    );
     tokio::select! {
-        ended = server.into_future() => ended.expect("server error"),
+        () = server => {}
         // Nobody could play on, and pages would still load: end, so that
         // Docker starts the server again.
         () = running.crashed() => {
