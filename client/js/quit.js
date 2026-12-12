@@ -28,8 +28,6 @@ export function leaveGame() {
   leaveOnline();
   endGame();
   goHome();
-  // An update that waited for the ride to end.
-  if (!$("update-ready").hidden) location.reload();
 }
 
 /// The game's screen makes way for the menu, on the page that was open.

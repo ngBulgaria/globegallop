@@ -4,10 +4,13 @@
 //   const FILES = {...};    the game's files, relative to this script, and the
 //                           SHA-256 of each
 //
-// Every game file comes from one cache per version, so the page, JS, WASM
-// and three.js always match, and the game starts with no network (then it
-// rides offline with bots, as it does whenever the server can't be
-// reached). Everything else (the game connection, /healthz, sign-in, the
+// Online, the game's files come from the server (the browser asks whether
+// each is still the same), so a page always opens on the newest version and
+// never has to reload into it (user, 2026-12-12). The worker keeps every
+// game file in one cache per version, so the page, JS, WASM and three.js
+// match when there is no network: then they come from the cache and the
+// game rides offline with bots, as it does whenever the server can't be
+// reached. Everything else (the game connection, /healthz, sign-in, the
 // connection test page) goes straight to the network and is never cached.
 // The cache holds only the game's own files: nothing personal.
 
@@ -69,7 +72,17 @@ self.addEventListener("fetch", (event) => {
   let key = url.href;
   if (request.mode === "navigate" && key === BASE) key = INDEX;
   if (!URLS.has(key)) return; // not a game file: the network, as usual
-  event.respondWith(
-    caches.open(CACHE).then(async (cache) => (await cache.match(key)) ?? fetch(request)),
-  );
+  event.respondWith(newestFirst(request, key));
 });
+
+/// The server's file, or with no network (or no good answer) this
+/// version's copy.
+async function newestFirst(request, key) {
+  let response;
+  try {
+    response = await fetch(request);
+    if (response.ok) return response;
+  } catch {}
+  const cached = await (await caches.open(CACHE)).match(key);
+  return cached ?? response ?? Response.error();
+}

@@ -1,21 +1,19 @@
 // New versions and installing (M12). The service worker (client/sw.js,
-// served as /sw.js) keeps the game's files so it starts with no network and
-// updates in one piece. A new version taking over reloads the lobby at
-// once; while riding or in a race room, a button offers it. Android browsers offer an install
-// prompt we open from the lobby; iPhone Safari has none, so a hint says how.
+// served as /sw.js) keeps the game's files so it starts with no network;
+// online the page loads the newest files, so it never reloads by itself
+// (user, 2026-12-12; a new version taking over used to reload the lobby).
+// Android browsers offer an install prompt we open from the lobby; iPhone
+// Safari has none, so a hint says how.
 
 import { app, $, KEYS, installed } from "./app.js";
 import { load, save } from "./storage.js";
 import { inRoom } from "./room.js";
 
-let swRegistration = null; // the service worker, once registered
-let reloadingForUpdate = false; // UpdateRequired: reload as soon as the new version is in
 
 /// The server runs a newer version: reload to get it. Returns false (and
 /// doesn't reload) if we reloaded for this less than a minute ago, since
 /// the browser evidently served the old files again: looping would lock the
-/// player out. With the service worker, the new version is fetched into its
-/// cache before reloading.
+/// player out.
 export function updateRequired() {
   let last = 0;
   try {
@@ -36,15 +34,7 @@ export function updateRequired() {
   document.body.classList.remove("playing");
   $("start").hidden = false;
   $("start-msg").textContent = "A new version is available. Reloading…";
-  reloadingForUpdate = true;
-  if (swRegistration) {
-    // Fetch the new version into the cache first: the reload follows when
-    // it takes over (controllerchange), or after 10 s anyway.
-    swRegistration.update().catch(() => {});
-    setTimeout(() => location.reload(), 10_000);
-  } else {
-    setTimeout(() => location.reload(), 1500);
-  }
+  setTimeout(() => location.reload(), 1500);
   return true;
 }
 
@@ -53,24 +43,10 @@ export function setupUpdates() {
   setupInstall();
 }
 
+/// A new worker installs and takes over in the background; the page,
+/// loaded from the server, is already that version.
 function setupServiceWorker() {
-  if ("serviceWorker" in navigator) {
-    let controlled = Boolean(navigator.serviceWorker.controller);
-    navigator.serviceWorker
-      .register("sw.js")
-      .then((r) => (swRegistration = r))
-      .catch(() => {});
-    navigator.serviceWorker.addEventListener("controllerchange", () => {
-      // The first worker taking over is this very version: nothing to do.
-      if (!controlled) {
-        controlled = true;
-        return;
-      }
-      if ((!app.started && !inRoom()) || reloadingForUpdate) location.reload();
-      else $("update-ready").hidden = false;
-    });
-  }
-  $("update-ready").addEventListener("click", () => location.reload());
+  if ("serviceWorker" in navigator) navigator.serviceWorker.register("sw.js").catch(() => {});
 }
 
 /// The install button (Android) and the iPhone hint (hidden with ✕, remembered).

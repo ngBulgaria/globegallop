@@ -28,10 +28,12 @@ function makeCaches() {
 }
 
 /// Runs the worker of a version with these `files`; `serve(file, mode)` is
-/// what its downloads get. Returns what was asked for, and how to open a file.
+/// what the server answers. Returns what was asked for, and how a page
+/// opens a file (`offline`: with no network).
 async function install(caches, version, files, serve) {
   const asked = [];
   const handlers = {};
+  let online = true;
   const self = {
     location: `${BASE}sw.js`,
     addEventListener: (type, fn) => (handlers[type] = fn),
@@ -39,6 +41,7 @@ async function install(caches, version, files, serve) {
     clients: { claim: async () => {} },
   };
   const fetch = async (request, { cache } = {}) => {
+    if (!online) throw new TypeError("Failed to fetch");
     const file = (request.url ?? request).slice(BASE.length);
     asked.push(`${file} ${cache}`);
     const text = serve(file, cache);
@@ -54,7 +57,8 @@ async function install(caches, version, files, serve) {
   };
   await run("install");
   await run("activate");
-  const open = async (file) => {
+  const open = async (file, { offline = false } = {}) => {
+    online = !offline;
     let answer;
     const request = { method: "GET", mode: "no-cors", url: BASE + file };
     handlers.fetch({ request, respondWith: (promise) => (answer = promise) });
@@ -73,7 +77,7 @@ test("an update downloads only the files that changed", async () => {
   const V2 = { ...V1, "js/main.js": "main 2", "js/new.js": "new" };
   const second = await install(caches, "v2", V2, (file) => V2[file]);
   assert.deepEqual(second.asked.sort(), ["js/main.js no-cache", "js/new.js no-cache"]);
-  for (const [file, text] of Object.entries(V2)) assert.equal(await second.open(file), text);
+  for (const [file, text] of Object.entries(V2)) assert.equal(await second.open(file, { offline: true }), text);
   assert.deepEqual(await caches.keys(), ["gallop-v2"], "the old version is gone");
 });
 
@@ -81,7 +85,20 @@ test("an old copy in the browser's own cache is not used", async () => {
   const caches = makeCaches();
   const serve = (file, mode) => (file === "js/main.js" && mode !== "reload" ? "main 0" : V1[file]);
   const worker = await install(caches, "v1", V1, serve);
-  assert.equal(await worker.open("js/main.js"), "main 1");
+  assert.equal(await worker.open("js/main.js", { offline: true }), "main 1");
+});
+
+test("online a page gets the server's newest files, offline this version's", async () => {
+  const caches = makeCaches();
+  let served = V1;
+  const worker = await install(caches, "v1", V1, (file) => served[file]);
+  // A new version on the server, its worker not installed yet.
+  served = { ...V1, "js/main.js": "main 2" };
+  assert.equal(await worker.open("js/main.js"), "main 2");
+  assert.equal(await worker.open("js/main.js", { offline: true }), "main 1");
+  // A file the server can't give comes from the cache.
+  served = {};
+  assert.equal(await worker.open("index.html"), "page");
 });
 
 test("a version that can't be had whole is not installed", async () => {
