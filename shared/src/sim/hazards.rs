@@ -1,8 +1,9 @@
 //! Falling trees and rockfall: hazard sites going off, their trees and boulders falling,
-//! crushing, and lying on the road.
+//! crushing, and lying on the road. Cattle stampedes (M23): herds set off, charging down
+//! the road against the riders and throwing off whoever they meet.
 
 use super::{Event, Sim};
-use crate::hazards::HazardKind;
+use crate::hazards::{HazardKind, stampede_band};
 use crate::magic::{Entity, EntityKind};
 use crate::obstacles::widest_gap;
 use crate::tuning::*;
@@ -51,6 +52,41 @@ pub fn hazard_extent(e: &Entity) -> (f32, f32, f32) {
     }
 }
 
+/// Where a herd of cattle is in its life.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum StampedePhase {
+    /// Charging down the road: whoever it meets is thrown off.
+    Running,
+    /// Turning off the road, harmless.
+    Leaving,
+    /// Off the road, the spot re-arming (the entity stays so clients don't
+    /// draw the herd grazing at its spot meanwhile).
+    Gone,
+}
+
+/// The phase of a stampede entity, from its `ttl`.
+pub fn stampede_phase(e: &Entity) -> StampedePhase {
+    if e.ttl > STAMPEDE_LEAVE_TIME + STAMPEDE_REARM_TIME {
+        StampedePhase::Running
+    } else if e.ttl > STAMPEDE_REARM_TIME {
+        StampedePhase::Leaving
+    } else {
+        StampedePhase::Gone
+    }
+}
+
+/// The ground a running herd covers: sideways range (with half a horse's
+/// margin) and from its front to its back along the road.
+pub fn stampede_extent(e: &Entity) -> (f32, f32, f64, f64) {
+    let (lo, hi) = stampede_band(e.x);
+    (
+        lo - STAMPEDE_HIT_MARGIN,
+        hi + STAMPEDE_HIT_MARGIN,
+        e.s,
+        e.s + STAMPEDE_DEPTH as f64,
+    )
+}
+
 impl Sim {
     /// Hazard sites re-arm, go off when a mounted rider comes within their
     /// trigger distance (a tree, or boulders spread so a line stays free),
@@ -61,6 +97,79 @@ impl Sim {
     pub(super) fn step_hazards(&mut self, before: &[f64], events: &mut Vec<Event>) {
         self.set_off_hazard_sites();
         self.step_hazard_entities(before, events);
+        self.set_off_stampedes();
+        self.step_stampedes(events);
+    }
+
+    /// Herds a mounted rider came within trigger distance of (and not
+    /// running or re-arming) start charging down the road.
+    fn set_off_stampedes(&mut self) {
+        let mut herds: Vec<_> = self
+            .riders
+            .iter()
+            .filter(|r| r.is_mounted())
+            .flat_map(|r| {
+                self.world
+                    .stampedes_near(r.s, STAMPEDE_TRIGGER_MAX)
+                    .into_iter()
+                    .filter(move |h| {
+                        let d = signed_delta(r.s, h.s);
+                        d > 0.0 && d <= h.trigger
+                    })
+            })
+            .filter(|h| !self.hazard_timers.contains_key(&h.id))
+            .collect();
+        herds.sort_by_key(|h| h.id);
+        herds.dedup_by_key(|h| h.id);
+        for herd in herds {
+            let ttl = STAMPEDE_RUN_TIME + STAMPEDE_LEAVE_TIME + STAMPEDE_REARM_TIME;
+            self.hazard_timers.insert(herd.id, ttl);
+            self.entities.push(Entity {
+                id: self.next_entity_id,
+                kind: EntityKind::Stampede,
+                s: herd.s,
+                x: herd.x(),
+                ttl,
+                owner: herd.id,
+            });
+            self.next_entity_id = self.next_entity_id.wrapping_add(1);
+        }
+    }
+
+    /// Herds charge on (and off the road at the end); a running herd throws
+    /// off every mounted rider inside it, on the ground or in the air (it
+    /// can't be jumped).
+    fn step_stampedes(&mut self, events: &mut Vec<Event>) {
+        let dt = self.dt;
+        let riders = &mut self.riders;
+        self.entities.retain_mut(|e| {
+            if e.kind != EntityKind::Stampede {
+                return true;
+            }
+            e.ttl -= dt;
+            if e.ttl <= 0.0 {
+                return false;
+            }
+            let phase = stampede_phase(e);
+            if phase != StampedePhase::Gone {
+                e.s -= (STAMPEDE_SPEED * dt) as f64;
+            }
+            if phase != StampedePhase::Running {
+                return true;
+            }
+            let (lo, hi, front, back) = stampede_extent(e);
+            for r in riders.iter_mut() {
+                if r.is_mounted() && (lo..=hi).contains(&r.x) && (front..=back).contains(&r.s) {
+                    r.trampled_by_herd();
+                    events.push(Event::HazardHit {
+                        rider: r.id,
+                        hazard: HazardKind::Stampede,
+                        thrown: true,
+                    });
+                }
+            }
+            true
+        });
     }
 
     /// Sites re-arm; armed sites a mounted rider came within trigger
@@ -125,6 +234,8 @@ impl Sim {
                         self.entities.push(e);
                     }
                 }
+                // Herds are not sites (see `set_off_stampedes`).
+                HazardKind::Stampede => {}
             }
         }
     }

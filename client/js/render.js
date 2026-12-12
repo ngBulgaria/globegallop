@@ -16,7 +16,7 @@ import { MeshBuilder, OBJECTS, RAMP } from "./scenery.js";
 import { Sky } from "./sky.js";
 import { FX_SHIELD, FX_SLINGSHOT, FX_STUMBLE, FX_THUNDER, FX_THUNDER_KICK, FX_WIND, Overlay, WAKE } from "./overlay.js";
 import {
-  Parts, buildModels, createHorse, createPerson, lookFor, paint, poseHorse, posePerson, setDetail,
+  Parts, buildModels, createCow, createHorse, createPerson, lookFor, paint, poseCow, poseHorse, posePerson, setDetail,
 } from "./models.js";
 import { AutoQuality, ratiosFor } from "./quality.js";
 
@@ -57,6 +57,16 @@ const BOULDER_FROM = 9; // m beyond the road edge, on the site's side
 const ENTITY_TREE = 1;
 const ENTITY_BOULDER = 2;
 const ENTITY_ROCKET = 3;
+const ENTITY_STAMPEDE = 4;
+// Herds of cattle (M23): only drawn once they charge, out of nowhere (user,
+// 2026-12-12); rows along the road and the room each head takes across;
+// how long they take to swing onto the road, from how far beside it.
+const HERD_ROWS = 5;
+const HERD_ROW_GAP = 3.3;
+const HERD_COL_GAP = 2.1;
+const HERD_ENTER = 1.2;
+const HERD_FROM = 14;
+const PHASE_GONE = 2;
 /// Fire Rocket flight speed (m/s), as `ROCKET_SPEED` in shared/src/tuning.rs:
 /// rockets are moved on by it between the 20 Hz updates.
 const ROCKET_SPEED = 60;
@@ -72,7 +82,8 @@ const COARSE_POINTER = matchMedia("(pointer: coarse)");
 export class Renderer {
   /// world: { segLen, halfWidth, rumbleWidth, kickWindup, kickDuration,
   ///          kickZone, topSpeed, hazardNumbers ([fall, down, re-arm, tree
-  ///          length, deck]), road (RoadData: the static world near you) }
+  ///          length, deck]), stampedeNumbers ([speed, depth, run, leave,
+  ///          re-arm]), road (RoadData: the static world near you) }
   constructor(canvas, world) {
     this.canvas = canvas;
     this.stale = true; // the canvas was cleared (a new size): draw now, whatever else
@@ -110,6 +121,7 @@ export class Renderer {
     this.vines = [];
     this.trees = new Map(); // hazard site id -> tree mesh
     this.boulders = new Map(); // entity id -> boulder mesh
+    this.herds = new Map(); // herd id -> { cows, lastS, at, dustAt }
 
     this.meshes = new Map(); // rider id -> { key, horse, person }
     this.m = new THREE.Matrix4();
@@ -146,15 +158,19 @@ export class Renderer {
     }
     this.trees?.clear();
     this.boulders?.clear();
+    for (const herd of this.herds?.values() ?? []) for (const cow of herd.cows) this.scene.remove(cow.mesh);
+    this.herds?.clear();
     // Covered until it is built (see `uncover`), not popping up bit by bit.
     this.covered = true;
     this.canvas.classList.remove("ready");
     this.world = world;
     this.track = new Track(world);
     [this.fallTime, this.downTime, this.rearmTime, this.treeLength] = world.hazardNumbers ?? [1.4, 12, 25, 10];
+    [this.herdSpeed, , this.herdRun, this.herdLeave, this.herdRearm] = world.stampedeNumbers ?? [10, 18, 25, 2, 30];
     this.chunks = new Chunks(this.track, world, this.materials, this.statics);
     this.ramps = [];
     this.sites = [];
+    this.herdSpots = [];
     this.anim = new Map(); // rider id -> animation state
     this.overlay.particles = [];
     this.shake = 0;
@@ -332,6 +348,7 @@ export class Renderer {
     this.drawOrbs(view.orbs ?? [], now);
     this.drawVines(view.entities ?? []);
     this.drawHazards(view.entities ?? []);
+    this.drawStampedes(view.entities ?? [], now);
     this.drawRockets(view.entities ?? [], now);
     this.blobs.count = this.blobCount;
     this.blobs.instanceMatrix.needsUpdate = true;
@@ -345,6 +362,8 @@ export class Renderer {
     const road = this.track.road;
     this.ramps = road.between("obstacles", camU - 40, camU + 120).filter((o) => o.kind === 3);
     this.sites = road.between("sites", camU - 100, camU + TREE_DRAW + 100);
+    // A running herd in view (200 m) is up to ~270 m short of its spot.
+    this.herdSpots = road.between("stampedes", camU - 100, camU + 500);
   }
 
   /// Where road position s, x m sideways and `up` m above the road lands,
@@ -623,6 +642,93 @@ export class Renderer {
     dropMeshes(this.scene, this.trees, shown);
   }
 
+  /// Herds of cattle: nowhere to be seen until a rider sets one off (a
+  /// stampede entity names the herd as its owner), then rushing in from
+  /// beside the road onto their part of it and charging down it against the
+  /// riders in a cloud of dust, then off the road again.
+  drawStampedes(entities, now) {
+    const running = new Map(); // herd id -> its entity
+    for (const e of entities) if (e.kind === ENTITY_STAMPEDE) running.set(e.owner, e);
+    const shown = new Set();
+    for (const spot of this.herdSpots) {
+      const e = running.get(spot.id);
+      if (!e || e.phase === PHASE_GONE) continue;
+      shown.add(spot.id);
+      this.drawHerd(spot, e, this.herdOf(spot), now);
+    }
+    for (const [id, herd] of this.herds) {
+      if (shown.has(id)) continue;
+      for (const cow of herd.cows) this.scene.remove(cow.mesh);
+      this.herds.delete(id);
+    }
+  }
+
+  /// The cattle of the herd at `spot`, made the first time it is seen:
+  /// rows and columns across its part of the road, a few gaps, each head
+  /// with its own coat, stride and place.
+  herdOf(spot) {
+    let herd = this.herds.get(spot.id);
+    if (herd) return herd;
+    const [lo, hi] = this.herdBand(spot.x);
+    const cols = Math.max(2, Math.round((hi - lo) / HERD_COL_GAP));
+    const cows = [];
+    for (let r = 0; r < HERD_ROWS; r++) {
+      for (let c = 0; c < cols; c++) {
+        const h = hash(spot.id * 131 + r * 17 + c);
+        if (h % 5 === 0) continue;
+        const u = (shift) => ((h >>> shift) % 100) / 100;
+        const mesh = createCow(h >>> 3);
+        this.scene.add(mesh);
+        cows.push({ mesh, r, c, dx: (u(5) - 0.5) * 0.8, ds: (u(12) - 0.5) * 1.4, phase: (h % 628) / 100,
+          rate: 0.9 + u(9) * 0.2 });
+      }
+    }
+    herd = { cows, cols, lo, hi, lastS: null, at: 0, dustAt: 0 };
+    this.herds.set(spot.id, herd);
+    return herd;
+  }
+
+  /// The sideways range a running herd centred at x covers, as
+  /// `hazards::stampede_band`: from its side's edge in to |x| past the centre.
+  herdBand(x) {
+    const side = Math.sign(x) || 1;
+    const inner = x - (this.world.halfWidth - Math.abs(x)) * side;
+    const outer = this.track.edge * side;
+    return [Math.min(inner, outer), Math.max(inner, outer)];
+  }
+
+  /// One herd, running or leaving the road (`e`, its entity).
+  drawHerd(spot, e, herd, now) {
+    const side = Math.sign(spot.x) || 1;
+    const edge = this.track.edge;
+    // Moved on between updates at the herd's speed (like rockets).
+    if (e.s !== herd.lastS) Object.assign(herd, { lastS: e.s, at: now });
+    const front = e.s - this.herdSpeed * Math.min(now - herd.at, 0.1);
+    const elapsed = this.herdRun + this.herdLeave + this.herdRearm - e.ttl;
+    const smooth = (u) => { const v = Math.max(0, Math.min(1, u)); return v * v * (3 - 2 * v); };
+    // 0 beside the road, 1 across its part of it.
+    const onRoad = smooth(elapsed / HERD_ENTER) * (1 - smooth((elapsed - this.herdRun) / this.herdLeave));
+    for (const cow of herd.cows) {
+      const s = front + 1 + cow.r * HERD_ROW_GAP + cow.ds;
+      const onX = herd.lo + ((cow.c + 0.5) * (herd.hi - herd.lo)) / herd.cols + cow.dx;
+      const offX = side * (edge + HERD_FROM + cow.c * 1.6) + cow.dx;
+      const x = offX + (onX - offX) * onRoad;
+      setDetail(cow.mesh, s - this.camU);
+      // Turned toward the road while rushing onto it (or off it).
+      const turn = (onRoad > 0 && onRoad < 1 ? 0.6 : 0) * -side * (elapsed < this.herdRun ? 1 : -1);
+      this.placeObject(cow.mesh, s, x, 0, Math.PI + turn);
+      poseCow(cow.mesh, { phase: cow.phase + elapsed * Math.PI * 2 * 1.9 * cow.rate, gait: 3, speed: this.herdSpeed, time: now });
+      this.blob(s, x, 0.6, 1.0);
+    }
+    // Dust kicked up behind a running herd.
+    if (herd.cows.length && now - herd.dustAt > 0.06 && Math.abs(front - this.camU) < 160) {
+      herd.dustAt = now;
+      const cow = herd.cows[Math.floor(Math.random() * herd.cows.length)];
+      const x = herd.lo + ((cow.c + 0.5) * (herd.hi - herd.lo)) / herd.cols;
+      this.overlay.add({ type: "puff", s: front + 2 + cow.r * HERD_ROW_GAP, x: x * onRoad + (1 - onRoad) * side * edge, life: 0.9, size: 1.5 });
+    }
+  }
+
   /// A tree for a hazard site, standing upright at the origin, in the
   /// region's kind and colours (the trunk is as long as the fallen tree).
   treeMesh(site) {
@@ -647,13 +753,12 @@ export class Renderer {
       const bounty = r.mounted && this.bounty?.id === r.id;
       const stunned = !r.mounted && !r.running && !this.anim.get(r.id)?.spin;
       const named = r.id !== this.myId && view.nameOf;
-      const aimed = r.mounted && view.rocketTarget === r.id;
-      if (!fx && !bounty && !stunned && !named && !aimed) continue;
+      if (!fx && !bounty && !stunned && !named) continue;
       const at = this.project(r.s, r.x, r.mounted ? r.height : 0);
       if (!at) continue;
       const { sx, sy, scale } = at;
       const tag = named ? Math.min(1, (NAME_GONE - at.depth) / (NAME_GONE - NAME_FULL)) : 0;
-      if (!fx && !bounty && !stunned && !aimed && tag <= 0) continue;
+      if (!fx && !bounty && !stunned && tag <= 0) continue;
       items.push({
         depth: at.depth,
         draw: () => {
@@ -667,7 +772,6 @@ export class Renderer {
           if (fx & FX_SHIELD) overlay.shield(sx, sy, scale, now);
           if (bounty) overlay.bountyMark(sx, sy, scale, this.bounty.value);
           if (stunned) overlay.stars(sx, sy, scale, this.anim.get(r.id).phase);
-          if (aimed) overlay.reticle(sx, sy, scale, now);
         },
       });
     }

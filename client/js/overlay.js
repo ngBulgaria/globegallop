@@ -272,27 +272,6 @@ export class Overlay {
     ctx.restore();
   }
 
-  /// A red target ring over the rider a held Fire Rocket would go at.
-  reticle(sx, sy, scale, now) {
-    const { ctx } = this;
-    const y = sy - 1.4 * scale;
-    const r = 1.1 * scale * (1 + Math.sin(now * 8) * 0.05);
-    ctx.save();
-    ctx.strokeStyle = "rgba(255, 70, 40, 0.9)";
-    ctx.lineWidth = Math.max(2, 0.08 * scale);
-    ctx.beginPath();
-    ctx.arc(sx, y, r, 0, Math.PI * 2);
-    ctx.stroke();
-    for (let k = 0; k < 4; k++) {
-      const a = now * 1.5 + (k * Math.PI) / 2;
-      ctx.beginPath();
-      ctx.moveTo(sx + Math.cos(a) * r * 0.7, y + Math.sin(a) * r * 0.7);
-      ctx.lineTo(sx + Math.cos(a) * r * 1.3, y + Math.sin(a) * r * 1.3);
-      ctx.stroke();
-    }
-    ctx.restore();
-  }
-
   /// Little stars circling a stunned rider's head.
   stars(sx, sy, scale, phase) {
     const { ctx } = this;

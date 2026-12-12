@@ -471,12 +471,24 @@ impl Rider {
     /// Thrown by a Thunder Kick: knocked off and stunned for
     /// [`THUNDER_FALL_STUN`]; the respawn clock gets the extra time too.
     pub fn thunder_knock_off(&mut self) {
+        self.knock_off_stunned(THUNDER_FALL_STUN);
+    }
+
+    /// Thrown by a herd of cattle: stunned for [`STAMPEDE_FALL_STUN`],
+    /// until the herd has gone over (so it doesn't throw you again).
+    pub fn trampled_by_herd(&mut self) {
+        self.knock_off_stunned(STAMPEDE_FALL_STUN);
+    }
+
+    /// Knocked off and stunned for `stun` seconds instead of
+    /// [`FALL_STUN`]; the respawn clock gets the extra time too.
+    fn knock_off_stunned(&mut self, stun: f32) {
         if !self.is_mounted() {
             return;
         }
         self.knock_off();
-        self.stun = THUNDER_FALL_STUN;
-        self.down_time = FALL_STUN - THUNDER_FALL_STUN;
+        self.stun = stun;
+        self.down_time = FALL_STUN - stun;
     }
 
     /// Raises the target speed by `power` (0.15 = +15%) for `time` seconds;

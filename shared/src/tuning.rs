@@ -221,6 +221,9 @@ pub const BOT_BEND_LOOK: (f32, f32) = (0.5, 1.0);
 /// How far ahead it looks for rocks, mud, trees and boulders, in seconds at
 /// its speed (plus 6 m).
 pub const BOT_OBSTACLE_LOOK: (f32, f32) = (0.7, 1.2);
+/// How long before meeting a charging herd of cattle it starts riding
+/// around it, seconds (M23).
+pub const BOT_HERD_LOOK: (f32, f32) = (1.8, 4.0);
 /// How far it wanders off the line it wants, metres either way.
 pub const BOT_WANDER: (f32, f32) = (1.2, 0.0);
 /// It tucks in behind riders up to this far ahead (metres)…
@@ -247,12 +250,13 @@ pub const BOT_SKILL_HARD: (f32, f32) = (0.8, 1.0);
 
 // ---- Magic -------------------------------------------------------------------
 
-/// A row of 4 orbs across the road (3 until Dec 2026) about every this
-/// many metres (± jitter)…
-/// (was 400 m; 50% more orbs, user decision, Dec 2026)
-pub const ORB_ROW_SPACING: f32 = 267.0;
-pub const ORB_ROW_JITTER: f32 = 50.0;
-/// …at these sideways offsets.
+/// A row of 1-4 orbs across the road (user, 2026-12-12: "random 1 2 3 or
+/// 4 not always 4 and 50% more"; was always 4, and 3 before that) about
+/// every this many metres (± jitter)…
+/// (was 400 m, then 267 m: 50% more rows each time, user decisions, Dec 2026)
+pub const ORB_ROW_SPACING: f32 = 178.0;
+pub const ORB_ROW_JITTER: f32 = 44.0;
+/// …in as many of these sideways lanes, picked at random.
 pub const ORB_LANES: [f32; 4] = [-4.5, -1.5, 1.5, 4.5];
 /// Riding this close to an orb (along and sideways) picks it up.
 pub const ORB_RADIUS: f32 = 1.0;
@@ -455,6 +459,37 @@ pub const BRIDGE_DECK: f32 = 12.0;
 pub const BRIDGE_CLEAR_BEFORE: f32 = 70.0;
 pub const BRIDGE_CLEAR_AFTER: f32 = 30.0;
 pub const GAP_RESPAWN_DELAY: f32 = 1.5;
+
+// ---- Cattle stampedes (M23) ------------------------------------------------------
+
+/// A herd of cattle grazes beside the road every `STAMPEDE_SPACING_*`
+/// metres (user: "often, every 1 km"), on one side, and covers half or two
+/// thirds of the road (`STAMPEDE_WIDE_CHANCE`: two thirds) once it runs.
+pub const STAMPEDE_SPACING_MIN: f32 = 700.0;
+pub const STAMPEDE_SPACING_MAX: f32 = 1100.0;
+pub const STAMPEDE_WIDE_CHANCE: f32 = 0.5;
+/// The first mounted rider this close before the herd (per herd, metres;
+/// user: "must come out of nowhere and you have to react fast", was 160)
+/// sets it off: it charges down the road against the riders at
+/// `STAMPEDE_SPEED` for `STAMPEDE_RUN_TIME`, then leaves the road over
+/// `STAMPEDE_LEAVE_TIME` (harmless then), and the spot re-arms
+/// `STAMPEDE_REARM_TIME` later.
+pub const STAMPEDE_TRIGGER_MIN: f32 = 60.0;
+pub const STAMPEDE_TRIGGER_MAX: f32 = 110.0;
+pub const STAMPEDE_SPEED: f32 = 10.0;
+pub const STAMPEDE_RUN_TIME: f32 = 25.0;
+pub const STAMPEDE_LEAVE_TIME: f32 = 2.0;
+pub const STAMPEDE_REARM_TIME: f32 = 30.0;
+/// The herd is this deep along the road. A mounted rider inside it (on the
+/// ground or in the air: it can't be jumped) is thrown off.
+pub const STAMPEDE_DEPTH: f32 = 18.0;
+/// Sideways, a rider within this of the herd's band is hit (half a horse).
+pub const STAMPEDE_HIT_MARGIN: f32 = 0.4;
+/// A rider thrown by a herd lies stunned this long (instead of
+/// [`FALL_STUN`]): the herd has gone over by then.
+pub const STAMPEDE_FALL_STUN: f32 = 2.5;
+/// Nobody gets a fresh horse in the path of a charging herd this close.
+pub const SPAWN_HERD_CLEAR: f32 = 150.0;
 
 // ---- Races (M19) ----------------------------------------------------------------
 

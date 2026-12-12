@@ -1,7 +1,8 @@
 //! Hazards (M15 C), placed from the world seed: trees and rockfall sites
 //! beside the road that go off as riders come near (see `sim.rs` for what
-//! happens then), rain stretches where bends push harder, and broken
-//! bridges with a hole to jump or a narrow beam to ride (see `rider.rs`).
+//! happens then), rain stretches where bends push harder, broken
+//! bridges with a hole to jump or a narrow beam to ride (see `rider.rs`),
+//! and herds of cattle that stampede down the road against the riders (M23).
 
 use serde::{Deserialize, Serialize};
 
@@ -17,6 +18,8 @@ pub enum HazardKind {
     Tree,
     /// Boulders tumbling down onto a stretch of road.
     Rockfall,
+    /// A herd of cattle charging down the road (M23).
+    Stampede,
 }
 
 /// Where a tree stands or rocks come down, and how close a rider must come
@@ -71,6 +74,39 @@ impl Bridge {
     }
 }
 
+/// Where a herd of cattle grazes beside the road (on `side`), ready to
+/// stampede down it against the riders.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Stampede {
+    /// Unique along the road, like a hazard site's.
+    pub id: u32,
+    /// Where the herd's front starts running from.
+    pub s: f64,
+    /// -1 left, +1 right: the side of the road the herd runs on.
+    pub side: f32,
+    /// Covers two thirds of the road (else half).
+    pub wide: bool,
+    /// How close before it a mounted rider sets it off.
+    pub trigger: f32,
+}
+
+impl Stampede {
+    /// The middle of the road the running herd covers (an entity's `x`).
+    pub fn x(&self) -> f32 {
+        let width = if self.wide { 2.0 / 3.0 } else { 0.5 } * 2.0 * ROAD_HALF_WIDTH;
+        self.side * (ROAD_HALF_WIDTH - width * 0.5)
+    }
+}
+
+/// The sideways range a running herd centred at `x` on the road covers:
+/// from its side's road edge (rumble strip included) to as far in again
+/// as it is from the centre line.
+pub fn stampede_band(x: f32) -> (f32, f32) {
+    let inner = x - (ROAD_HALF_WIDTH - x.abs()) * x.signum();
+    let outer = ROAD_EDGE * x.signum();
+    (inner.min(outer), inner.max(outer))
+}
+
 /// A stretch of road where it rains.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Rain {
@@ -83,6 +119,7 @@ pub struct Hazards {
     pub sites: Vec<HazardSite>,
     pub bridges: Vec<Bridge>,
     pub rain: Vec<Rain>,
+    pub stampedes: Vec<Stampede>,
 }
 
 /// Places hazards for `seed` on a chunk whose road, cliffs, orbs and rocks
@@ -173,8 +210,8 @@ pub fn generate_hazards(seed: u64, chunk: &Chunk, obstacles: &[Obstacle]) -> Haz
                 trigger: rng.range(HAZARD_TRIGGER_MIN, HAZARD_TRIGGER_MAX),
             });
             s += match kind {
-                HazardKind::Tree => rng.range(TREE_SPACING_MIN, TREE_SPACING_MAX),
                 HazardKind::Rockfall => rng.range(ROCKFALL_SPACING_MIN, ROCKFALL_SPACING_MAX),
+                _ => rng.range(TREE_SPACING_MIN, TREE_SPACING_MAX),
             } as f64;
         } else {
             s += 15.0;
@@ -200,16 +237,73 @@ pub fn generate_hazards(seed: u64, chunk: &Chunk, obstacles: &[Obstacle]) -> Haz
         }
     }
 
+    let stampedes = generate_stampedes(seed, chunk, &bridges);
     Hazards {
         sites,
         bridges,
         rain,
+        stampedes,
     }
+}
+
+/// Herds of cattle on a chunk, one every [`STAMPEDE_SPACING_MIN`]-
+/// [`STAMPEDE_SPACING_MAX`] metres, where the whole stretch they run down
+/// (and a little more, and 108 m after them) stays on the chunk, past its
+/// start and clear of cliffs and broken bridges. Their own random stream: nothing else moves.
+fn generate_stampedes(seed: u64, chunk: &Chunk, bridges: &[Bridge]) -> Vec<Stampede> {
+    let mut rng = Rng::new(seed ^ 0x57A3_9EDE);
+    let run = (STAMPEDE_SPEED * (STAMPEDE_RUN_TIME + STAMPEDE_LEAVE_TIME)) as f64;
+    let (start, end) = (chunk.start + START_CLEAR as f64, chunk.end());
+    let mut forbidden: Vec<(f64, f64)> = bridges.iter().map(|b| b.deck()).collect();
+    for c in &chunk.cliffs {
+        forbidden.push((c.s - 20.0, c.s + 20.0));
+    }
+    let free = |from: f64, to: f64| {
+        from >= start && to < end && forbidden.iter().all(|&(lo, hi)| to < lo || from > hi)
+    };
+    let mut out = Vec::new();
+    let mut s = start + run + 20.0 + rng.range(0.0, STAMPEDE_SPACING_MIN) as f64;
+    while s < end {
+        // Room after it too: a rider lining up for a bridge's beam or
+        // holding the line for a cliff can't ride around a herd.
+        let after = (STAMPEDE_DEPTH + BRIDGE_CLEAR_BEFORE + 20.0) as f64;
+        if free(s - run - 20.0, s + after) {
+            out.push(Stampede {
+                id: 0, // set by the chunk
+                s,
+                side: if rng.chance(0.5) { -1.0 } else { 1.0 },
+                wide: rng.chance(STAMPEDE_WIDE_CHANCE),
+                trigger: rng.range(STAMPEDE_TRIGGER_MIN, STAMPEDE_TRIGGER_MAX),
+            });
+            s += rng.range(STAMPEDE_SPACING_MIN, STAMPEDE_SPACING_MAX) as f64;
+        } else {
+            s += 20.0;
+        }
+    }
+    out
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_herd_covers_half_or_two_thirds_of_the_road_from_its_side() {
+        let herd = |side, wide| Stampede {
+            id: 0,
+            s: 0.0,
+            side,
+            wide,
+            trigger: 80.0,
+        };
+        let (lo, hi) = stampede_band(herd(1.0, false).x());
+        assert_eq!((lo, hi), (0.0, ROAD_EDGE));
+        let (lo, hi) = stampede_band(herd(-1.0, true).x());
+        assert!((hi - (-ROAD_HALF_WIDTH + 2.0 * ROAD_HALF_WIDTH * 2.0 / 3.0)).abs() < 1e-5);
+        assert_eq!(lo, -ROAD_EDGE);
+        // A free line of a third of the road (4.7 m) stays on the other side.
+        assert!(ROAD_HALF_WIDTH - hi > 4.6);
+    }
 
     #[test]
     fn hazards_are_deterministic_and_keep_their_distance() {
@@ -261,6 +355,21 @@ mod tests {
                         assert!((site.s - b.s).abs() > 30.0, "seed {seed}");
                     }
                 }
+                for herd in &h.stampedes {
+                    ids.push(herd.id);
+                    let run = (STAMPEDE_SPEED * (STAMPEDE_RUN_TIME + STAMPEDE_LEAVE_TIME)) as f64;
+                    assert!(
+                        herd.s - run >= c.start,
+                        "seed {seed}: herd runs off its chunk"
+                    );
+                    for b in &h.bridges {
+                        let (lo, hi) = b.deck();
+                        assert!(
+                            hi < herd.s - run || lo > herd.s,
+                            "seed {seed}: herd over a bridge"
+                        );
+                    }
+                }
                 for r in &h.rain {
                     let mut k = r.s;
                     while k < r.s + r.length as f64 {
@@ -277,6 +386,12 @@ mod tests {
             assert!(sites >= 15, "seed {seed}: {sites} sites");
             assert!(rain >= 2, "seed {seed}: {rain} rain");
             assert!(trees > 0 && trees < sites, "seed {seed}: {trees} trees");
+            let herds: usize = (0..7)
+                .map(|k| Chunk::generate(seed, k).hazards.stampedes.len())
+                .sum();
+            // About one a kilometre (21 km, though a herd never runs over a
+            // chunk's start, a bridge or a cliff).
+            assert!((12..=30).contains(&herds), "seed {seed}: {herds} herds");
             let mut unique = ids.clone();
             unique.sort();
             unique.dedup();

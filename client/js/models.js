@@ -298,6 +298,50 @@ function horseShape(detail) {
   return p.shape();
 }
 
+/// Cattle (M23) on the horse's bones (no rider): a deep barrel, short thick
+/// neck, broad head with horns, a thin tail with a tuft. Colour names: coat,
+/// light, dark, patch.
+function cowShape(detail) {
+  const p = new Parts(detail);
+  const [coat, light, dark, patch] = ["coat", "light", "dark", "patch"];
+  p.ellipsoid([0, 1.18, 0.02], [0.43, 0.42, 0.88], B.body, dark, coat);
+  p.ellipsoid([0, 1.22, -0.6], [0.38, 0.44, 0.4], B.body, dark, coat);
+  p.ellipsoid([0, 1.24, 0.62], [0.4, 0.4, 0.38], B.body, dark, light);
+  // Patches on the flanks and back (the coat's own colour on plain cattle).
+  p.ellipsoid([0.3, 1.25, -0.1], [0.16, 0.26, 0.32], B.body, patch);
+  p.ellipsoid([-0.31, 1.18, 0.3], [0.15, 0.22, 0.28], B.body, patch);
+  p.ellipsoid([0.05, 1.57, 0.35], [0.22, 0.08, 0.22], B.body, patch);
+  // Neck, dewlap, head, muzzle, horns and ears.
+  p.limb([0, 1.28, -0.78], [0, 1.32, -1.02], 0.3, 0.22, B.neck, coat, light);
+  p.ellipsoid([0, 0.98, -0.88], [0.1, 0.18, 0.16], B.neck, dark);
+  p.ellipsoid([0, 1.24, -1.2], [0.17, 0.2, 0.28], B.neck, coat, light, [-0.5, 0, 0]);
+  p.ellipsoid([0, 1.08, -1.38], [0.15, 0.12, 0.12], B.neck, "#d8b7a0");
+  for (const side of [-1, 1]) {
+    p.limb([side * 0.12, 1.42, -1.1], [side * 0.3, 1.52, -1.08], 0.045, 0.03, B.neck, "#e8dcc0", "#e8dcc0", 6);
+    p.limb([side * 0.3, 1.52, -1.08], [side * 0.36, 1.64, -1.12], 0.03, 0.008, B.neck, "#3a3028", "#3a3028", 6);
+    p.ellipsoid([side * 0.21, 1.36, -1.02], [0.09, 0.04, 0.06], B.neck, dark);
+  }
+  // Tail with a tuft.
+  p.limb([0, 1.45, 0.95], [0, 0.85, 1.02], 0.035, 0.025, B.tail, coat);
+  p.ellipsoid([0, 0.78, 1.03], [0.06, 0.1, 0.06], B.tail, dark);
+  // Legs: shorter and thicker than a horse's, dark hooves.
+  HORSE_BONES.slice(4, 8).forEach(([, [x, , z]], k) => {
+    const hind = k >= 2;
+    p.limb([x * 1.25, 1.05, z], [x * 1.25, 0.56, z], hind ? 0.15 : 0.13, 0.08, B.upper[k], dark, coat);
+    p.limb([x * 1.25, 0.58, z], [x * 1.25, 0.1, z], 0.075, 0.06, B.lower[k], dark);
+    p.limb([x * 1.25, 0, z - 0.01], [x * 1.25, 0.1, z], 0.085, 0.07, B.lower[k], HOOF, HOOF, 8);
+  });
+  return p.shape();
+}
+
+/// Coats for cattle: brown, black, tan, and white with black patches.
+const COW_COATS = [
+  { coat: "#6b4226", light: "#81553a", dark: "#4a2d1a", patch: "#6b4226" },
+  { coat: "#2a2420", light: "#3a322d", dark: "#171310", patch: "#2a2420" },
+  { coat: "#b07a45", light: "#c68f58", dark: "#7f5530", patch: "#e9e1d2" },
+  { coat: "#e9e3d8", light: "#f6f2ea", dark: "#bdb4a5", patch: "#26211d" },
+];
+
 function personShape(detail) {
   const p = new Parts(detail);
   for (const [side, bone] of [[-1, 3], [1, 4]]) {
@@ -324,8 +368,9 @@ function personShape(detail) {
 /// and painted once per look and level.
 const HORSE = { shape: horseShape, shapes: [], painted: new Map() };
 const PERSON = { shape: personShape, shapes: [], painted: new Map() };
+const COW = { shape: cowShape, shapes: [], painted: new Map() };
 
-/// `model` (HORSE or PERSON) at detail `level` in the colours of `look`,
+/// `model` (HORSE, PERSON or COW) at detail `level` in the colours of `look`,
 /// remembered under `key`.
 function geometryOf(model, level, look, key) {
   const name = `${level}:${key}`;
@@ -340,7 +385,7 @@ function geometryOf(model, level, look, key) {
 
 /// Builds every shape now: each takes longer than a frame has to spare.
 export function buildModels() {
-  for (const model of [HORSE, PERSON]) DETAIL.forEach((d, i) => (model.shapes[i] ??= model.shape(d)));
+  for (const model of [HORSE, PERSON, COW]) DETAIL.forEach((d, i) => (model.shapes[i] ??= model.shape(d)));
 }
 
 /// The colours of a look by the names the shapes use.
@@ -384,6 +429,17 @@ export function createHorse(look) {
 /// A rider on foot (thrown off, running back, lying stunned).
 export function createPerson(look) {
   return skinned(PERSON, look, `${look.outfit}`, PERSON_BONES);
+}
+
+/// One head of cattle in coat `k` (any number: it wraps).
+export function createCow(k) {
+  const i = ((k % COW_COATS.length) + COW_COATS.length) % COW_COATS.length;
+  return skinned(COW, COW_COATS[i], `cow${i}`, HORSE_BONES);
+}
+
+/// Poses cattle like a riderless horse (o as for `poseHorse`).
+export function poseCow(mesh, o) {
+  poseHorse(mesh, { ...o, riderless: true });
 }
 
 function reset(mesh) {

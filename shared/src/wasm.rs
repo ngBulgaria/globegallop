@@ -20,8 +20,8 @@ use crate::protocol::{self, ClientMsg, INTEREST_RADIUS, Mode, RiderView, ServerM
 use crate::race::{Race, RaceRules};
 use crate::rider::{Input, Rider, Surroundings};
 use crate::room::{self, NoRoom, RoomAction, RoomSettings};
-use crate::sim::HazardPhase;
 use crate::sim::{Event, Sim, UnseatHow};
+use crate::sim::{HazardPhase, StampedePhase};
 use crate::standings::{STANDINGS_EACH_WAY, StandingLine, Standings, seconds_away, standings};
 use crate::tuning;
 use crate::watch::{WatchPick, Watcher};
@@ -600,11 +600,34 @@ impl Game {
             .flat_map(|h| {
                 let kind = match h.kind {
                     HazardKind::Tree => 0.0,
-                    HazardKind::Rockfall => 1.0,
+                    // Herds are not sites (see `stampedes`).
+                    HazardKind::Rockfall | HazardKind::Stampede => 1.0,
                 };
                 [h.id as f64, kind, h.s, h.side as f64]
             })
             .collect()
+    }
+
+    /// Herds of cattle grazing from `from` to `to`, 3 numbers each: `[id, s,
+    /// x]` (`x`: the middle of the road the herd covers once it runs; a
+    /// running herd names its id as its owner, see `entities`).
+    pub fn stampedes(&self, from: f64, to: f64) -> Vec<f64> {
+        self.world()
+            .stampedes_near(from, span(from, to))
+            .iter()
+            .flat_map(|h| [h.id as f64, h.s, h.x() as f64])
+            .collect()
+    }
+
+    /// Stampede numbers: `[speed, depth, run time, leave time, re-arm time]`.
+    pub fn stampede_numbers(&self) -> Vec<f32> {
+        vec![
+            tuning::STAMPEDE_SPEED,
+            tuning::STAMPEDE_DEPTH,
+            tuning::STAMPEDE_RUN_TIME,
+            tuning::STAMPEDE_LEAVE_TIME,
+            tuning::STAMPEDE_REARM_TIME,
+        ]
     }
 
     /// Broken bridges touching `from..to`, 4 numbers each: `[s of the hole,
@@ -694,9 +717,10 @@ impl Game {
     }
 
     /// Spell objects and hazards on the road, 7 numbers each: `[kind (0
-    /// vine, 1 tree, 2 boulder, 3 rocket), s, x, ttl, owner (trees and
-    /// boulders: the site's id), phase (0 falling, 1 down, 2 gone; vines
-    /// and rockets 1), id]`.
+    /// vine, 1 tree, 2 boulder, 3 rocket, 4 stampede), s, x, ttl, owner
+    /// (trees and boulders: the site's id; a stampede: the herd's id), phase
+    /// (0 falling, 1 down, 2 gone; a stampede 0 running, 1 leaving the road,
+    /// 2 gone; vines and rockets 1), id]`.
     pub fn entities(&self) -> Vec<f64> {
         let list = match &self.backend {
             Backend::Offline { sim, .. } => &sim.entities[..],
@@ -709,9 +733,15 @@ impl Game {
                     EntityKind::Tree => 1.0,
                     EntityKind::Boulder => 2.0,
                     EntityKind::Rocket => 3.0,
+                    EntityKind::Stampede => 4.0,
                 };
                 let phase = match e.kind {
                     EntityKind::Vine | EntityKind::Rocket => 1.0,
+                    EntityKind::Stampede => match crate::sim::stampede_phase(e) {
+                        StampedePhase::Running => 0.0,
+                        StampedePhase::Leaving => 1.0,
+                        StampedePhase::Gone => 2.0,
+                    },
                     _ => match crate::sim::hazard_phase(e) {
                         HazardPhase::Falling => 0.0,
                         HazardPhase::Down => 1.0,
@@ -924,16 +954,6 @@ impl Game {
     pub fn player_can_jump(&self) -> bool {
         self.player().can_jump()
     }
-    /// The rider (id) a Fire Rocket cast now would go at, 0 for nobody in
-    /// range (online: among the riders as drawn at `now_ms`).
-    pub fn rocket_target(&self, now_ms: f64) -> u32 {
-        match &self.backend {
-            Backend::Offline { sim, .. } => sim
-                .rocket_target(self.focus())
-                .map_or(0, |(j, _)| sim.riders[j].id),
-            Backend::Online(net) => net.predict_rocket_target(now_ms).unwrap_or(0),
-        }
-    }
     /// The held spell's name ("shield", "thunder", "wind", "vine", "rocket"), if any.
     #[wasm_bindgen(getter)]
     pub fn player_spell(&self) -> Option<String> {
@@ -1069,6 +1089,7 @@ fn event_object(e: &Event) -> JsValue {
             let name = match hazard {
                 HazardKind::Tree => "tree",
                 HazardKind::Rockfall => "rockfall",
+                HazardKind::Stampede => "stampede",
             };
             set("hazard", name.into());
             set("thrown", thrown.into());

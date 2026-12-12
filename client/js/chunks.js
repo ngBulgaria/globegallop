@@ -114,17 +114,14 @@ export class Chunks {
       }
     }
     const side = this.world.halfWidth + 1.6;
-    // Warning posts before cliffs and broken bridges.
-    const signsBefore = (s) => {
+    // Warning posts before cliffs (none before broken bridges: user,
+    // 2026-12-12, no warnings for those).
+    for (const { s } of road.cliffs) {
+      push(x.lips, Math.floor((s - 0.01) / segLen), s);
       for (const d of CLIFF_SIGNS) {
         for (const sx of [-side, side]) push(x.signs, chunkOf(s - d), { s: s - d, x: sx });
       }
-    };
-    for (const { s } of road.cliffs) {
-      push(x.lips, Math.floor((s - 0.01) / segLen), s);
-      signsBefore(s);
     }
-    for (const b of road.bridges) signsBefore(b.s - this.track.deck);
     // Rockfall sites: a scree of rocks on the slope they come from.
     for (const site of road.sites) {
       const h = hash(this.lapSegs ? Math.round(this.onLap(site.s)) : site.id);

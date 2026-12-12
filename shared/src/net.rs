@@ -16,7 +16,7 @@
 
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 
-use crate::magic::{Entity, Orb, Spell, rocket_target};
+use crate::magic::{Entity, Orb};
 use crate::protocol::RaceStart;
 use crate::protocol::{ClientMsg, INTEREST_RADIUS, RiderView, Snapshot, Standings, Welcome};
 use crate::race::{RaceView, countdown_ticks};
@@ -209,20 +209,14 @@ impl NetClient {
         } else {
             (self.me.kick_side, None)
         };
-        // A Fire Rocket isn't cast with nobody ahead in range (the server
-        // decides; we predict it from the riders as drawn).
-        let mut predicted = input;
-        if self.me.held == Some(Spell::Rocket) && self.predict_rocket_target(now_ms).is_none() {
-            predicted.buttons &= !Input::MAGIC;
-        }
-        self.pending.push_back((seq, predicted, aim));
+        self.pending.push_back((seq, input, aim));
         if self.pending.len() > MAX_PENDING {
             self.pending.pop_front();
         }
         self.prev_me = self.me.clone();
         if self.has_state && self.runs(self.my_tick() as u64) {
             self.me
-                .step(&predicted, aim, &self.around, &self.world, self.dt);
+                .step(&input, aim, &self.around, &self.world, self.dt);
             self.world.keep_near([self.me.s]);
         }
         ClientMsg::Input {
@@ -259,17 +253,6 @@ impl NetClient {
             .min_by(|a, b| (a.1 * a.1 + a.2 * a.2).total_cmp(&(b.1 * b.1 + b.2 * b.2)))
             .map(|(id, ..)| id);
         (aim, target)
-    }
-
-    /// The rider a Fire Rocket cast at `now_ms` would go at, among the
-    /// others as drawn.
-    pub fn predict_rocket_target(&self, now_ms: f64) -> Option<u32> {
-        let others = self.others_now(now_ms, self.my_tick());
-        let targets = others
-            .iter()
-            .filter(|r| r.mounted && !r.airborne)
-            .map(|r| (r.id, r.s));
-        rocket_target(self.me.s, targets).map(|(id, _)| id)
     }
 
     /// The server tick our predicted rider is at: the newest snapshot plus
@@ -519,7 +502,7 @@ mod tests {
 
     const SEED: u32 = 6;
 
-    /// The test world, without orbs, mud or falling trees and rocks: those
+    /// The test world, without orbs, mud, falling trees and rocks or cattle: those
     /// are decided by the server alone (like being kicked), so they would
     /// break exact matches. Rocks, cliffs, rain and bridges stay: those are
     /// predicted.
@@ -527,6 +510,7 @@ mod tests {
         let mut chunk = (*World::generate(SEED as u64).chunk(0)).clone();
         chunk.orbs.clear();
         chunk.hazards.sites.clear();
+        chunk.hazards.stampedes.clear();
         let rocks = chunk
             .obstacles
             .iter()

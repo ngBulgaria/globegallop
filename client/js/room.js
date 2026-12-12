@@ -216,8 +216,6 @@ export function leaveRoom() {
   leaveFullscreen(); // "Ready" had asked for it
   saveToken(null);
   if (socket) sayGoodbye(socket);
-  // An update that waited for us to leave.
-  if (!$("update-ready").hidden) location.reload();
 }
 
 /// Out of the room for another reason: back on the Race page, which says why.

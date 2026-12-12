@@ -416,6 +416,18 @@ const SOUNDS = {
     a.noise(out, t, { type: "lowpass", freq: 350, freqEnd: 120, gain: 0.7, attack: 0.2, dur: 1.4 });
     for (let k = 0; k < 6; k++) a.tone(out, t + 0.2 + k * 0.17, { freq: 160 + k * 17, freqEnd: 70, gain: 0.3, dur: 0.12 });
   },
+  // Cattle charging: drumming hooves over a low rumble, now and then a bellow.
+  stampede: (a, out, t) => {
+    a.noise(out, t, { type: "lowpass", freq: 240, freqEnd: 170, gain: 0.55, attack: 0.2, dur: 1.3 });
+    for (let k = 0; k < 9; k++) {
+      a.tone(out, t + k * 0.12 + Math.random() * 0.05, { freq: 90 + Math.random() * 35, freqEnd: 48, gain: 0.28, dur: 0.1 });
+    }
+    if (Math.random() < 0.4) {
+      const base = 120 + Math.random() * 30;
+      a.tone(out, t + 0.2, { type: "sawtooth", freq: base, freqEnd: base * 0.8, gain: 0.06, attack: 0.15, dur: 0.9 });
+      a.tone(out, t + 0.2, { type: "triangle", freq: base * 2, freqEnd: base * 1.5, gain: 0.05, attack: 0.15, dur: 0.8 });
+    }
+  },
   splash: (a, out, t) => {
     a.noise(out, t, { freq: 900, freqEnd: 300, q: 0.7, gain: 0.7, attack: 0.01, dur: 0.6 });
     a.noise(out, t + 0.1, { type: "highpass", freq: 2500, gain: 0.3, dur: 0.7 });

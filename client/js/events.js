@@ -11,7 +11,7 @@ import { buzz } from "./controls.js";
 // Hit effects when you are involved.
 const HIT_STOP_MS = 70;
 const VIBRATE_MS = 40;
-// Thrown off by a rock, a tree, a boulder, the road edge or the river (M13 C).
+// Thrown off by a rock, a tree, a boulder, a herd, the road edge or the river (M13 C).
 const THROWN_VIBRATE_MS = 80;
 
 const launchedAt = new Map(); // rider id -> time of their last cliff launch
@@ -211,13 +211,17 @@ const HANDLERS = {
 
   HazardHit(e, c, renderer) {
     const tree = e.hazard === "tree";
+    const herd = e.hazard === "stampede";
     renderer.puff(c.rider(e.rider), e.thrown);
     c.at(e.thrown ? "fall" : "stumble", e.rider);
-    if (e.thrown) c.feed(riderName(e.rider), tree ? " was felled by a tree" : " was caught in a rockfall");
+    if (e.thrown) {
+      const how = herd ? " was trampled by cattle" : tree ? " was felled by a tree" : " was caught in a rockfall";
+      c.feed(riderName(e.rider), how);
+    }
     if (e.rider === c.myId) {
       if (e.thrown) thrown();
       const stumbled = tree ? "Stumbled over the trunk" : "Stumbled on a boulder";
-      showFlash(e.thrown ? (tree ? "Timber!" : "Rockfall!") : stumbled, 1.2);
+      showFlash(e.thrown ? (herd ? "Trampled!" : tree ? "Timber!" : "Rockfall!") : stumbled, 1.2);
     }
   },
 

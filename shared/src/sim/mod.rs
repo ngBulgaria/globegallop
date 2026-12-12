@@ -28,7 +28,9 @@ mod spawn;
 mod tests;
 
 pub use events::{Event, UnseatHow};
-pub use hazards::{HazardPhase, hazard_extent, hazard_phase};
+pub use hazards::{
+    HazardPhase, StampedePhase, hazard_extent, hazard_phase, stampede_extent, stampede_phase,
+};
 pub use kicks::{in_kick_reach, kick_aim};
 use magic::Flight;
 
@@ -182,21 +184,20 @@ impl Sim {
         let mut events = Vec::new();
         self.note_herd_mates();
 
-        // 0. A Fire Rocket is only cast with someone ahead in range (else
-        //    it stays held); whom it goes at is decided now.
+        // 0. Whom a Fire Rocket cast this tick goes at is decided now
+        //    (nobody ahead in range: it flies straight on).
         let rocket_at = self.rocket_aims(inputs);
-        let inputs = self.hold_unaimed_rockets(inputs, &rocket_at);
 
         // 1. Where kicks pressed this tick would go, pull and slipstream, all
         //    from positions before anyone moves.
-        let aims = self.kick_aims(&inputs, claims);
+        let aims = self.kick_aims(inputs, claims);
         let around: Vec<Surroundings> = (0..self.riders.len())
             .map(|i| self.surroundings(i))
             .collect();
         let before: Vec<f64> = self.riders.iter().map(|r| r.s).collect();
 
         // 2. Every rider moves; kicks and jumps start, run and end; spells are cast.
-        let moved = self.move_riders(&inputs, &aims, &around, &mut events);
+        let moved = self.move_riders(inputs, &aims, &around, &mut events);
 
         // 3-6. Kicks land, jumps come down on riders, gallopers trample
         //      fallen riders, mud slips.

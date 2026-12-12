@@ -20,7 +20,7 @@ pub enum Spell {
     /// Drops a vine behind you; the first rider over it stumbles.
     Vine,
     /// Fires a rocket at the nearest rider ahead (see [`rocket_target`]);
-    /// a hit knocks them off.
+    /// a hit knocks them off. With nobody ahead in range it hits nothing.
     Rocket,
 }
 
@@ -58,28 +58,43 @@ pub struct Orb {
 /// Mixed into the seed so orb rows don't share the road's random stream.
 const ORB_SALT: u64 = 0x00DB_50F4_A61C;
 
-/// Where orb row `row` is: about [`ORB_ROW_SPACING`] apart, jittered by its
-/// own random number, so any stretch of the endless road knows its rows
-/// without the ones before.
-fn orb_row(seed: u64, row: u64) -> f64 {
+/// Where orb row `row` is and which lanes ([`ORB_LANES`]) have an orb:
+/// about [`ORB_ROW_SPACING`] apart, jittered, 1-4 orbs in random lanes, all
+/// from the row's own random numbers, so any stretch of the endless road
+/// knows its rows without the ones before.
+fn orb_row(seed: u64, row: u64) -> (f64, [bool; 4]) {
     let mut rng = Rng::new(seed ^ ORB_SALT ^ row.wrapping_mul(0xA24B_AED4_963E_E407));
     let jitter = ORB_ROW_JITTER.min(ORB_ROW_SPACING * 0.25);
-    (row as f64 + 0.5) * ORB_ROW_SPACING as f64 + rng.range(-jitter, jitter) as f64
+    let s = (row as f64 + 0.5) * ORB_ROW_SPACING as f64 + rng.range(-jitter, jitter) as f64;
+    // The first `count` of the lanes shuffled.
+    let count = rng.range_usize(1, ORB_LANES.len());
+    let mut order = [0, 1, 2, 3];
+    for k in (1..order.len()).rev() {
+        order.swap(k, rng.range_usize(0, k));
+    }
+    let mut lanes = [false; 4];
+    for &lane in &order[..count] {
+        lanes[lane] = true;
+    }
+    (s, lanes)
 }
 
-/// The rows of orbs ([`ORB_LANES`]) across the road from `from` to `to` (road
-/// positions), sorted by `s`.
+/// The rows of orbs (1-4 in [`ORB_LANES`]) across the road from `from` to
+/// `to` (road positions), sorted by `s`.
 pub fn generate_orbs(seed: u64, from: f64, to: f64) -> Vec<Orb> {
     let spacing = ORB_ROW_SPACING as f64;
     let first = ((from / spacing).floor() - 1.0).max(0.0) as u64;
     let last = ((to / spacing).ceil() + 1.0).max(0.0) as u64;
     let mut orbs = Vec::new();
     for row in first..=last {
-        let s = orb_row(seed, row);
+        let (s, lanes) = orb_row(seed, row);
         if s < from || s >= to {
             continue;
         }
         for (lane, x) in ORB_LANES.into_iter().enumerate() {
+            if !lanes[lane] {
+                continue;
+            }
             orbs.push(Orb {
                 id: row as u32 * ORB_LANES.len() as u32 + lane as u32,
                 s,
@@ -103,6 +118,12 @@ pub enum EntityKind {
     Boulder,
     /// A Fire Rocket in flight; `owner` fired it.
     Rocket,
+    /// A herd of cattle charging down the road (M23): `s` is its front
+    /// (it runs toward lower `s`), `x` the middle of the road it covers
+    /// (see `hazards::stampede_band`); `ttl` runs through running, leaving
+    /// the road and the spot re-arming (see `sim::stampede_phase`); `owner`
+    /// is the herd's id.
+    Stampede,
 }
 
 /// A spell's object or a hazard on the road (sent to clients within view).
@@ -183,23 +204,37 @@ mod tests {
             generate_orbs(7, 0.0, 20_000.0),
             generate_orbs(8, 0.0, 20_000.0)
         );
+        let mut sizes = [0; 5];
         for seed in 0..50 {
             let orbs = generate_orbs(seed, 0.0, 20_000.0);
-            assert_eq!(orbs.len() % 4, 0);
-            let rows: Vec<f64> = orbs.iter().step_by(4).map(|o| o.s).collect();
+            let mut rows: Vec<(f64, usize)> = Vec::new();
+            for o in &orbs {
+                match rows.last_mut() {
+                    Some((s, n)) if *s == o.s => *n += 1,
+                    _ => rows.push((o.s, 1)),
+                }
+            }
             assert!(
-                (74..=76).contains(&rows.len()),
+                (111..=113).contains(&rows.len()),
                 "seed {seed}: {} rows",
                 rows.len()
             );
+            for &(_, n) in &rows {
+                assert!((1..=4).contains(&n), "seed {seed}: {n} in a row");
+                sizes[n] += 1;
+            }
             for pair in rows.windows(2) {
-                let gap = pair[1] - pair[0];
-                assert!((160.0..=375.0).contains(&gap), "seed {seed}: gap {gap}");
+                let gap = pair[1].0 - pair[0].0;
+                assert!((89.0..=268.0).contains(&gap), "seed {seed}: gap {gap}");
             }
             assert!(
                 orbs.windows(2)
                     .all(|w| w[0].s <= w[1].s && w[0].id < w[1].id)
             );
+        }
+        // 1, 2, 3 and 4 orbs about equally often.
+        for (n, &count) in sizes.iter().enumerate().skip(1) {
+            assert!((1200..=1600).contains(&count), "{count} rows of {n}");
         }
         // Any stretch, however far, gives the same orbs as a longer one around it.
         let far = 5_000_000.0;

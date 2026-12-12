@@ -41,6 +41,7 @@ export function worldOf(g) {
     topSpeed: g.top_speed,
     kickZone: g.kick_zone(),
     hazardNumbers: g.hazard_numbers(),
+    stampedeNumbers: g.stampede_numbers(),
     // A race track: how long a lap is and where its line lies (null: the
     // endless road).
     lap: g.lap_length > 0 ? { length: g.lap_length, line: g.race_line } : null,
@@ -87,7 +88,6 @@ export function announceRegion(s) {
 // ---- Hazards ---------------------------------------------------------------
 
 const RAIN_FADE = 60; // m: rain comes and goes over this distance
-const BRIDGE_WARN = 140; // m: "broken bridge ahead" this far before the hole
 
 /// How hard it rains at s (0-1).
 export function rainAt(s) {
@@ -100,36 +100,27 @@ export function rainAt(s) {
   return best;
 }
 
-/// Banners on riding into rain and coming up to a broken bridge.
+/// A banner on riding into rain. (Broken bridges and stampedes come with
+/// none: user, 2026-12-12, "makes it too easy".)
 let wasRaining = false;
-let warnedBridge = null;
 export function announceHazards(s) {
   const riding = app.started && !app.watchMode;
   const wet = rainAt(s) >= 1;
   if (wet && !wasRaining && riding) showFlash("Rain! Brake for the bends", 2.0);
   wasRaining = wet;
-  for (const b of app.world.road.between("bridges", s - 300, s + 300)) {
-    const d = b.s - s;
-    if (d < 0 || d >= BRIDGE_WARN) {
-      // Past it (or not near yet): warn again next time it comes up, as
-      // after a fall into it and a fresh horse just before it.
-      if (warnedBridge === b.s) warnedBridge = null;
-    } else if (warnedBridge !== b.s && riding) {
-      warnedBridge = b.s;
-      showFlash("Broken bridge! Beam or jump", 2.0);
-    }
-  }
 }
 
 /// Hazards seen coming down: a creak as a tree starts to fall, a crash as
-/// it lands, a rumble as rocks come down (sounds at where they are).
+/// it lands, a rumble as rocks come down (sounds at where they are); herds
+/// of cattle charging (see `stampedes`).
 const hazardSeen = new Map(); // entity id -> phase last seen
 export function hazardSounds(entities, me) {
   const sound = app.sound;
   const sites = app.world.road.between("sites", me.s - 400, me.s + 400);
   const live = new Set();
+  stampedes(entities, me);
   for (const e of entities) {
-    if (e.kind === 0) continue;
+    if (e.kind === 0 || e.kind === ENTITY_STAMPEDE) continue;
     live.add(e.id);
     const before = hazardSeen.get(e.id);
     hazardSeen.set(e.id, e.phase);
@@ -139,4 +130,23 @@ export function hazardSounds(entities, me) {
     if (before === 0 && e.phase === 1) sound.play(e.kind === 1 ? "treeCrash" : "rock", { ...at, x: e.x }, me);
   }
   for (const id of hazardSeen.keys()) if (!live.has(id)) hazardSeen.delete(id);
+}
+
+/// Herds of cattle charging (M23): a drumming rumble with the odd bellow
+/// every `HERD_DRUM` s while one runs within hearing (no banner).
+const ENTITY_STAMPEDE = 4;
+const HERD_DRUM = 1.1; // s between drumming sounds
+let drumAt = 0;
+function stampedes(entities, me) {
+  const now = performance.now() / 1000;
+  let nearest = null;
+  for (const e of entities) {
+    if (e.kind !== ENTITY_STAMPEDE || e.phase !== 0) continue;
+    const d = e.s - me.s;
+    if (d > -18 && (!nearest || Math.abs(d) < Math.abs(nearest.s - me.s))) nearest = e;
+  }
+  if (nearest && now - drumAt > HERD_DRUM) {
+    drumAt = now;
+    app.sound.play("stampede", { id: -1, s: Math.max(nearest.s, me.s), x: nearest.x }, me);
+  }
 }

@@ -1,7 +1,7 @@
 // The static world near you on the endless road (M16 D), fetched from the
 // WASM `Game` one stretch (chunk, 3 km) at a time and cached: segment
 // curvature and heights, rocks / mud / pads / ramps, cliffs, hazard sites,
-// broken bridges, rain, billboards and themed regions. Everything here is
+// herds of cattle, broken bridges, rain, billboards and themed regions. Everything here is
 // fixed for the world seed, so a stretch is fetched once while it is near.
 // Positions are road positions: metres from the start line (plain JS
 // numbers are exact enough for that).
@@ -25,7 +25,8 @@ export class RoadData {
   /// Stretch k (fetched now if needed): { k, start, end, curves, heights
   /// (one more than curves: the next stretch's first), obstacles [{ kind 0
   /// rock / 1 mud / 2 pad / 3 ramp, s, len, xMin, xMax }], cliffs [{ s, drop }],
-  /// sites [{ id, kind 0 tree / 1 rockfall, s, side }], bridges [{ s, len,
+  /// sites [{ id, kind 0 tree / 1 rockfall, s, side }], stampedes [{ id, s,
+  /// x (the middle of the road the herd covers once it runs) }], bridges [{ s, len,
   /// beamMin, beamMax }], rain [{ s, len }], billboards [{ slot, s, x }],
   /// regions [{ index, start, length, kind }] (those overlapping it, 200 m
   /// either side included) }.
@@ -54,6 +55,8 @@ export class RoadData {
       sites: groups(g.hazard_sites(start, end), 4, (a, o) => ({
         id: a[o], kind: a[o + 1], s: a[o + 2], side: a[o + 3],
       })).filter((x) => mine(x.s)),
+      stampedes: groups(g.stampedes(start, end), 3, (a, o) => ({ id: a[o], s: a[o + 1], x: a[o + 2] }))
+        .filter((x) => mine(x.s)),
       bridges: groups(g.bridges(start, end), 4, (a, o) => ({
         s: a[o], len: a[o + 1], beamMin: a[o + 2], beamMax: a[o + 3],
       })).filter((x) => mine(x.s)),
@@ -68,8 +71,8 @@ export class RoadData {
     return c;
   }
 
-  /// Things of one kind (`name`: obstacles, cliffs, sites, bridges, rain,
-  /// billboards) from road position `from` to `to`, from the stretches
+  /// Things of one kind (`name`: obstacles, cliffs, sites, stampedes,
+  /// bridges, rain, billboards) from road position `from` to `to`, from the stretches
   /// they lie in.
   between(name, from, to) {
     const out = [];
