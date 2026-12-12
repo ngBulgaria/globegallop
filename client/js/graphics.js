@@ -15,14 +15,37 @@ export const HIGH = 2;
 /// The Graphics setting's values, as the settings panel lists them.
 export const GRAPHICS = ["auto", "high", "medium", "low"];
 
+/// Who casts real sun shadows (M26 B): nobody (soft blobs only), riders, or
+/// everything near the road (riders, cattle, hazards, scenery, boards).
+export const SHADOWS_NONE = 0;
+export const SHADOWS_RIDERS = 1;
+export const SHADOWS_ALL = 2;
+
 /// What each level draws (later parts of M26 add theirs here):
 /// tufts: grass tufts and flowers beside the road; dust: how much hoof dust
-/// (share of the most); drawAhead: m of road drawn ahead (the fog ends there).
+/// (share of the most); drawAhead: m of road drawn ahead (the fog ends there);
+/// shadows: who casts real ones, into a shadow map of shadowMap² texels
+/// covering shadowRange m either way round a point ahead of the player.
 export const LOOKS = [
-  { name: "Low", tufts: false, dust: 0.5, drawAhead: 700 },
-  { name: "Medium", tufts: true, dust: 1, drawAhead: 1000 },
-  { name: "High", tufts: true, dust: 1, drawAhead: 1000 },
+  { name: "Low", tufts: false, dust: 0.5, drawAhead: 700, shadows: SHADOWS_NONE, shadowMap: 0, shadowRange: 0 },
+  { name: "Medium", tufts: true, dust: 1, drawAhead: 1000, shadows: SHADOWS_RIDERS, shadowMap: 1024, shadowRange: 35 },
+  { name: "High", tufts: true, dust: 1, drawAhead: 1000, shadows: SHADOWS_ALL, shadowMap: 2048, shadowRange: 50 },
 ];
+
+/// Moves `at` (a point: x, y, z) across the sun's rays to the nearest
+/// corner of the shadow map's texel grid (`texel` m), so the shadow map's
+/// texels stay put on the ground as it follows the player and shadow edges
+/// don't shimmer. `u` and `v` are the shadow camera's sideways and up axes
+/// (unit vectors). Changes `at` and returns it.
+export function snapToTexels(at, u, v, texel) {
+  const along = (a) => at.x * a.x + at.y * a.y + at.z * a.z;
+  const du = Math.round(along(u) / texel) * texel - along(u);
+  const dv = Math.round(along(v) / texel) * texel - along(v);
+  at.x += u.x * du + v.x * dv;
+  at.y += u.y * du + v.y * dv;
+  at.z += u.z * du + v.z * dv;
+  return at;
+}
 
 /// The level a setting starts at (`touch`: a touch screen).
 export function startLevel(setting, touch) {

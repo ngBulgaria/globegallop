@@ -50,6 +50,11 @@ const RAIL_STEP = 2.5; // m between railing posts
 // dropping out of sight so nothing shows under the far edge.
 const COLUMNS = [10, 13, 16, 19.5, 24, 30, 38, 48, 62, 80, 104, TERRAIN_EDGE];
 
+// Real sun shadows (M26 B): what they fall on, and what casts them (on High;
+// the graphics level sets Chunks.castShadows).
+const SHADED = ["terrain", "road", "decal", "water", "scenery"];
+const CASTERS = ["scenery", "billboard"];
+
 export class Chunks {
   /// materials: { terrain, road, decal, water, scenery, shadow, billboard, tufts }
   constructor(track, world, materials, parent) {
@@ -69,6 +74,7 @@ export class Chunks {
     this.lapSegs = world.lap ? Math.round(world.lap.length / track.segLen) : 0;
     this.tuftShape = tuftGeometry();
     this.showTufts = true; // the graphics level draws them (graphics.js)
+    this.castShadows = false; // scenery and boards cast real sun shadows (High)
   }
 
   /// The segment where the lap holding segment i starts (0: no laps).
@@ -225,6 +231,7 @@ export class Chunks {
       this.show(chunk, origin);
       // Tufts only near the camera (they grow in before TUFT_GONE m).
       if (chunk.tufts) chunk.tufts.visible = this.showTufts && c * span < camU + TUFT_GONE;
+      for (const mesh of chunk.casters ?? []) mesh.castShadow = this.castShadows;
     }
     if (pending === null) this.filled = true;
     else if (covered) this.work(pending, BUILD_COVERED_MS);
@@ -317,11 +324,16 @@ export class Chunks {
     for (const [name, geo] of Object.entries(geos)) {
       const mesh = new THREE.Mesh(geo, this.materials[name]);
       mesh.matrixAutoUpdate = false;
+      mesh.receiveShadow = SHADED.includes(name);
+      if (CASTERS.includes(name)) (chunk.casters ??= []).push(mesh);
       g.add(mesh);
     }
     yield;
     chunk.tufts = this.buildTufts(i0, i1, chunk);
-    if (chunk.tufts) g.add(chunk.tufts);
+    if (chunk.tufts) {
+      chunk.tufts.receiveShadow = true;
+      g.add(chunk.tufts);
+    }
     chunk.group = g;
     this.parent.add(g);
     this.chunks.set(c, chunk);

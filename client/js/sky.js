@@ -221,8 +221,7 @@ export class Sky {
     this.group.rotation.y = yaw;
     this.dome.position.y = y - (ground - 30);
     this.plain.position.set(x, ground - 30, z);
-    const dir = SUN.clone().applyAxisAngle(new THREE.Vector3(0, 1, 0), yaw);
-    this.sun.position.copy(dir);
+    // The sun light's place (and its shadow's) is the renderer's: placeSun.
     if (pal === this.palette) return;
     this.palette = pal;
     const p = pal.srgb;

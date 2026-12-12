@@ -2,7 +2,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 
-const { GRAPHICS, HIGH, LOOKS, LOW, MEDIUM, ladder, startLevel } = await import(
+const { GRAPHICS, HIGH, LOOKS, LOW, MEDIUM, SHADOWS_ALL, SHADOWS_NONE, ladder, snapToTexels, startLevel } = await import(
   new URL("../../client/js/graphics.js", import.meta.url)
 );
 
@@ -36,4 +36,29 @@ test("Auto on a screen with one sharpness only steps through levels", () => {
 test("a chosen level only ever changes sharpness", () => {
   const steps = ladder("medium", false, 3);
   assert.deepEqual(steps, [{ level: MEDIUM, ratio: 0 }, { level: MEDIUM, ratio: 1 }, { level: MEDIUM, ratio: 2 }]);
+});
+
+test("Low casts no real shadows, High casts the most, sharper and wider", () => {
+  assert.equal(LOOKS[LOW].shadows, SHADOWS_NONE);
+  assert.equal(LOOKS[HIGH].shadows, SHADOWS_ALL);
+  assert.ok(LOOKS[MEDIUM].shadows > SHADOWS_NONE && LOOKS[MEDIUM].shadows < SHADOWS_ALL);
+  assert.ok(LOOKS[HIGH].shadowMap > LOOKS[MEDIUM].shadowMap && LOOKS[HIGH].shadowRange > LOOKS[MEDIUM].shadowRange);
+});
+
+test("the shadow map moves in whole texels across the sun's rays, never along them", () => {
+  const s = Math.SQRT1_2;
+  const u = { x: s, y: 0, z: -s };
+  const v = { x: 0.5, y: s, z: 0.5 }; // unit, at right angles to u
+  const sun = { x: s * s, y: -s, z: s * s }; // at right angles to both
+  const dot = (a, b) => a.x * b.x + a.y * b.y + a.z * b.z;
+  for (const p of [{ x: 12.34, y: 5.6, z: -78.9 }, { x: -3.21, y: 0, z: 4.56 }]) {
+    const before = { ...p };
+    snapToTexels(p, u, v, 0.05);
+    for (const axis of [u, v]) {
+      const t = dot(p, axis) / 0.05;
+      assert.ok(Math.abs(t - Math.round(t)) < 1e-6);
+    }
+    assert.ok(Math.abs(dot(p, sun) - dot(before, sun)) < 1e-9);
+    assert.ok(Math.hypot(p.x - before.x, p.y - before.y, p.z - before.z) <= 0.05);
+  }
 });

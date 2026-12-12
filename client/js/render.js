@@ -13,14 +13,14 @@ import { FOREST, SNOW, Track, WATER_DOWN, hash, mix } from "./track.js";
 import { Chunks } from "./chunks.js";
 import { BillboardArt } from "./billboards.js";
 import { MeshBuilder, OBJECTS, RAMP } from "./scenery.js";
-import { SHADOW_DIR, SHADOW_REACH, Sky, installAir } from "./sky.js";
+import { SHADOW_DIR, SHADOW_REACH, SUN, Sky, installAir } from "./sky.js";
 import { FX_SHIELD, FX_SLINGSHOT, FX_STUMBLE, FX_THUNDER, FX_THUNDER_KICK, FX_WIND, Overlay, WAKE } from "./overlay.js";
 import {
   Parts, buildModels, createCow, createHorse, createPerson, lookFor, paint, poseCow, poseHorse, posePerson, rim,
   setDetail,
 } from "./models.js";
 import { AutoQuality, ratiosFor } from "./quality.js";
-import { LOOKS, ladder, startLevel } from "./graphics.js";
+import { LOOKS, SHADOWS_ALL, SHADOWS_RIDERS, ladder, snapToTexels, startLevel } from "./graphics.js";
 import { LEAN_RATE, SIDE_RATE, SPEED_FOV, SPEED_FOV_RATE, bendLean, ease, speedWiden } from "./camera.js";
 import { WIND_CALM, WIND_RAIN, swaying, tuftGeometry, tuftMaterial, tuftMesh, waterMaterial, wind } from "./nature.js";
 
@@ -86,6 +86,17 @@ const MAX_SHADOWS = 256;
 // and a longer, fainter one cast away from the sun, reaching farther the
 // higher it jumps.
 const SHADOW_NUDGE = 0.3; // m
+// Real sun shadows (M26 B; who casts them by graphics level): the shadow
+// map's middle lies this share of its range ahead of the player; the sun
+// light sits SUN_BACK m up its rays from there; how dark the shade is
+// (1: no sun at all); soft edges this many texels wide; biases against
+// stripes ("acne") on surfaces facing the sun.
+const SHADOW_AHEAD = 0.5;
+const SUN_BACK = 150;
+const SHADE = 0.75;
+const SHADOW_SOFT = 2.5;
+const SHADOW_BIAS = -0.0004;
+const SHADOW_NORMAL_BIAS = 0.04;
 const CAST_FROM = 1.0; // m from the horse to the middle of its cast shadow
 const RIM = 0.3; // strength of the rim light round riders (models.js rim), by the sky's colour
 // Hoof dust (M24 C) from horses at a canter or gallop near the camera: how
@@ -119,6 +130,16 @@ export class Renderer {
     this.camera = new THREE.PerspectiveCamera(FOV, 1, 0.3, 2600);
     this.camera.rotation.order = "YXZ";
     this.sky = new Sky(this.scene);
+    // Real sun shadows (M26 B): the sun light casts them on Medium and High.
+    this.gl.shadowMap.enabled = true;
+    this.gl.shadowMap.type = THREE.PCFShadowMap;
+    const sun = this.sky.sun;
+    this.scene.add(sun.target);
+    Object.assign(sun.shadow, { bias: SHADOW_BIAS, normalBias: SHADOW_NORMAL_BIAS, radius: SHADOW_SOFT, intensity: SHADE });
+    Object.assign(sun.shadow.camera, { near: 1, far: SUN_BACK * 2 });
+    // The shadow camera's sideways and up axes (it looks down the sun's rays).
+    this.sunU = new THREE.Vector3().crossVectors(new THREE.Vector3(0, 1, 0), SUN).normalize();
+    this.sunV = new THREE.Vector3().crossVectors(SUN, this.sunU);
     // What the boards beside the road show (M16 C); hud.js switches it to
     // your milestone.
     this.billboards = new BillboardArt(Math.min(8, this.gl.capabilities.getMaxAnisotropy()));
@@ -206,6 +227,7 @@ export class Renderer {
     [this.herdSpeed, , this.herdRun, this.herdLeave, this.herdRearm] = world.stampedeNumbers ?? [10, 18, 25, 2, 30];
     this.chunks = new Chunks(this.track, world, this.materials, this.statics);
     this.chunks.showTufts = this.look.tufts;
+    this.chunks.castShadows = this.look.shadows >= SHADOWS_ALL;
     this.ramps = [];
     this.sites = [];
     this.herdSpots = [];
@@ -260,10 +282,44 @@ export class Renderer {
 
   /// Draws what graphics level `look` (graphics.js LOOKS) draws.
   setLook(look) {
-    if (look === this.look) return;
+    if (look === this.look && this.lookApplied) return;
     this.look = look;
+    this.lookApplied = true; // the constructor picks a look before it can apply it
     this.scene.fog.far = look.drawAhead;
     this.chunks.showTufts = look.tufts;
+    this.chunks.castShadows = look.shadows >= SHADOWS_ALL;
+    // Turning the sun's shadow on or off rebuilds the materials (once).
+    const sun = this.sky.sun;
+    sun.castShadow = look.shadows > 0;
+    if (!look.shadows) return;
+    const shadow = sun.shadow;
+    if (shadow.mapSize.x !== look.shadowMap) {
+      shadow.map?.dispose();
+      shadow.map = null;
+      shadow.mapSize.set(look.shadowMap, look.shadowMap);
+    }
+    Object.assign(shadow.camera, { left: -look.shadowRange, right: look.shadowRange, top: look.shadowRange,
+      bottom: -look.shadowRange });
+    shadow.camera.updateProjectionMatrix();
+  }
+
+  /// Puts the sun light (and so its shadow map) over the road ahead of the
+  /// player at `meU`, moved in whole texels (graphics.js snapToTexels).
+  placeSun(meU) {
+    const sun = this.sky.sun;
+    const range = this.look.shadowRange;
+    const at = this.track.place(meU + range * SHADOW_AHEAD, 0, 0, {});
+    if (this.look.shadows) snapToTexels(at, this.sunU, this.sunV, (2 * range) / this.look.shadowMap);
+    sun.target.position.set(at.x - this.origin.x, at.y, at.z - this.origin.z);
+    sun.position.copy(sun.target.position).addScaledVector(SUN, SUN_BACK);
+    sun.target.updateMatrixWorld();
+    this.shadowMiddle = meU + range * SHADOW_AHEAD;
+  }
+
+  /// Does a real shadow fall from what stands at road position s (Medium and
+  /// High: inside the shadow map, with a margin for its edge)?
+  inShadowMap(s) {
+    return this.look.shadows > 0 && Math.abs(s - this.shadowMiddle) < this.look.shadowRange * 0.8;
   }
 
   /// A frame of a ride took `ms`: draws with fewer or more pixels from now
@@ -420,6 +476,7 @@ export class Renderer {
     this.uncover(built, view.playing);
     this.sky.update(0, this.camY, 0, 0, track.lowest, track.paletteAt(meU), this.scene.fog);
     this.sky.drift(frameDt);
+    this.placeSun(meU);
     const pal = track.paletteAt(meU);
     if (pal !== this.rimPalette) {
       this.rimPalette = pal;
@@ -504,6 +561,7 @@ export class Renderer {
     const along = SHADOW_DIR[0] * Math.sin(th) - SHADOW_DIR[1] * Math.cos(th);
     const across = SHADOW_DIR[0] * Math.cos(th) + SHADOW_DIR[1] * Math.sin(th);
     this.blob(s + along * SHADOW_NUDGE, x + across * SHADOW_NUDGE, 0.55 * shrink, 1.25 * shrink, yaw);
+    if (this.inShadowMap(s)) return; // the sun casts a real one
     const reach = CAST_FROM + height * SHADOW_REACH;
     this.blob(s + along * reach, x + across * reach, 0.42 * shrink, 1.0, -Math.atan2(across, along));
   }
@@ -566,10 +624,12 @@ export class Renderer {
       if (!entry || entry.key !== look.key) {
         if (entry) this.removeMeshes(entry);
         entry = { key: look.key, horse: createHorse(look), person: createPerson(look) };
+        entry.horse.receiveShadow = entry.person.receiveShadow = false;
         this.meshes.set(r.id, entry);
         this.scene.add(entry.horse, entry.person);
       }
       const a = this.anim.get(r.id);
+      entry.horse.castShadow = entry.person.castShadow = this.look.shadows >= SHADOWS_RIDERS;
       setDetail(entry.horse, (r.mounted ? r.s : r.horseS) - this.camU);
       setDetail(entry.person, r.s - this.camU);
       const fx = r.mounted ? r.effects : 0;
@@ -711,6 +771,7 @@ export class Renderer {
       seen.add(e.id);
       const site = this.sites.find((x) => x.id === e.owner);
       const mesh = this.boulderMesh(e);
+      mesh.castShadow = this.look.shadows >= SHADOWS_ALL;
       const falling = e.phase === PHASE_FALLING;
       const u = falling ? Math.max(0, Math.min(1, (this.fallTime + this.downTime - e.ttl) / this.fallTime)) : 1;
       const fromX = (site?.side ?? 1) * (edge + BOULDER_FROM);
@@ -729,6 +790,7 @@ export class Renderer {
       const h = hash(e.id * 31 + 5);
       OBJECTS.boulder(b, 0, 0, 0, 1, (h % 628) / 100, this.track.paletteAt(e.s).lin, h);
       mesh = new THREE.Mesh(b.geometry(), this.materials.scenery);
+      mesh.receiveShadow = true;
       this.scene.add(mesh);
       this.boulders.set(e.id, mesh);
     }
@@ -753,6 +815,7 @@ export class Renderer {
         this.scene.add(mesh);
         this.trees.set(site.id, mesh);
       }
+      mesh.castShadow = this.look.shadows >= SHADOWS_ALL;
       const e = fallen.get(site.id);
       // Cleared away: nothing until the site re-arms (then it stands again).
       mesh.visible = !e || e.phase <= PHASE_DOWN;
@@ -809,6 +872,7 @@ export class Renderer {
         if (h % 5 === 0) continue;
         const u = (shift) => ((h >>> shift) % 100) / 100;
         const mesh = createCow(h >>> 3);
+        mesh.castShadow = this.look.shadows >= SHADOWS_ALL;
         this.scene.add(mesh);
         cows.push({ mesh, r, c, dx: (u(5) - 0.5) * 0.8, ds: (u(12) - 0.5) * 1.4, phase: (h % 628) / 100,
           rate: 0.9 + u(9) * 0.2 });
@@ -868,7 +932,9 @@ export class Renderer {
     const kind = a === SNOW ? "snowpine" : a === FOREST && h % 2 ? "pine" : "tree";
     const b = new MeshBuilder();
     OBJECTS[kind](b, 0, 0, 0, this.treeLength, (h % 628) / 100, this.track.paletteAt(site.s).lin, h, 0);
-    return new THREE.Mesh(b.geometry(), this.materials.scenery);
+    const mesh = new THREE.Mesh(b.geometry(), this.materials.scenery);
+    mesh.receiveShadow = true;
+    return mesh;
   }
 
   /// Everything flat on top of the 3D picture.
