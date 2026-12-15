@@ -84,11 +84,12 @@ function showGame() {
   resetClock();
 }
 
-/// The room's race starts (room.js): onto the grid. Nobody tapped just now,
+/// The room's race starts (room.js): onto the grid, or spectating if we came
+/// during it. Nobody tapped just now,
 /// so sound and full screen were asked for before (`getReady`); a phone held
 /// upright shows "Rotate your phone" while the countdown runs.
 export function startRace(game, key) {
-  app.watchMode = false;
+  app.watchMode = game.watching;
   app.watchAuto = true;
   app.following = null;
   resetRide();

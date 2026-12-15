@@ -134,7 +134,7 @@ impl NetClient {
         }
     }
 
-    /// Riding in a race, from the server's `RaceStart`.
+    /// Riding in a race or spectating it, from the server's `RaceStart`.
     pub fn race(start: RaceStart) -> Self {
         let mut client = Self::new(&Welcome {
             protocol: crate::protocol::PROTOCOL_VERSION,
@@ -144,7 +144,7 @@ impl NetClient {
             world_seed: start.seed,
             tick_rate: start.tick_rate,
             name: None,
-            spectator: false,
+            spectator: start.rider_id == 0,
         });
         client.world = World::laps(start.seed as u64, start.race.rules.lap_chunks);
         client.racing = Some(Racing {
@@ -682,6 +682,21 @@ mod tests {
         let view = client.race_view().unwrap();
         assert_eq!(view.countdown, 0.0);
         assert!((view.time - race.view().time - latency as f32 * 0.05).abs() < 1e-3);
+    }
+
+    #[test]
+    fn joining_during_a_race_we_watch_from_the_start() {
+        let (race, sim, _) = racing();
+        let mut client = NetClient::race(RaceStart {
+            seed: 5,
+            tick_rate: 20,
+            rider_id: 0,
+            race: race.view(),
+        });
+        assert!(client.spectator);
+        client.on_snapshot(snapshot_of(&sim, 9, 0), 0.0);
+        assert_eq!(client.view(0.0, 1.0)[0].id, 9, "the rider followed first");
+        assert!(client.race_view().unwrap().lines.iter().all(|l| l.id != 0));
     }
 
     #[test]

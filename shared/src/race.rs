@@ -229,6 +229,11 @@ impl Race {
         }
     }
 
+    /// Ends the race now: whoever is still riding is placed as they are.
+    pub fn stop(&mut self) {
+        self.over = true;
+    }
+
     /// One tick: nobody moves before GO, then [`Sim::step_claimed`], laps and
     /// finishes. Inputs of riders who finished are replaced.
     pub fn step(&mut self, sim: &mut Sim, inputs: &[Input], claims: &[Option<u32>]) -> Vec<Event> {

@@ -105,6 +105,8 @@ pub struct MemberView {
     pub away: bool,
     /// Still in the race: riding, watching or looking at its results.
     pub racing: bool,
+    /// In the race, but came during it: only watching.
+    pub spectating: bool,
 }
 
 /// A room as everyone in it sees it, sent again whenever it changes.
@@ -155,6 +157,8 @@ pub enum NoRoom {
     /// No race has that code (any more).
     NoSuchRace,
     RaceFull,
+    /// A private race that is on: its code lets in only before the start.
+    Started,
     /// The server has as many rooms as it takes.
     TooManyRaces,
     /// Too many wrong codes or new rooms from this address: wait a while.
@@ -215,6 +219,7 @@ mod tests {
             ready,
             away,
             racing: false,
+            spectating: false,
         };
         let mut room = RoomView {
             code: "K7QM".into(),

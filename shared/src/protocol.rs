@@ -27,7 +27,7 @@ pub use crate::watch::WatchPick;
 
 /// Bump whenever any message type changes in an incompatible way.
 /// The server answers a mismatching client with [`ServerMsg::UpdateRequired`].
-pub const PROTOCOL_VERSION: u32 = 27;
+pub const PROTOCOL_VERSION: u32 = 28;
 
 /// Players receive riders, orbs and spell objects within this distance
 /// (metres along the road).
@@ -97,8 +97,8 @@ pub enum ServerMsg {
     RoomWelcome(RoomWelcome),
     /// The room as it is now.
     Room(RoomView),
-    /// You are on the grid of the room's race (again, after a reconnect):
-    /// snapshots of it follow.
+    /// You are in the room's race, on the grid or spectating (again, after a
+    /// reconnect): snapshots of it follow.
     RaceStart(Box<RaceStart>),
     /// Not in a room, or no longer: the last message on the connection.
     NoRoom(NoRoom),
@@ -136,7 +136,8 @@ pub struct Welcome {
 pub struct RaceStart {
     pub seed: u32,
     pub tick_rate: u32,
-    /// Your rider: your member id.
+    /// Your rider: your member id. 0: you came during the race and spectate
+    /// it; each snapshot's `you` is the rider being followed.
     pub rider_id: u32,
     pub race: RaceView,
 }
@@ -563,6 +564,7 @@ mod tests {
                     ready: false,
                     away: true,
                     racing: true,
+                    spectating: true,
                 }],
                 racing: Some(Racing {
                     laps_done: 1,

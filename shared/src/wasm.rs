@@ -1328,6 +1328,7 @@ pub fn decode_server_msg(bytes: &[u8]) -> JsValue {
                 js_set(&member, "ready", m.ready.into());
                 js_set(&member, "away", m.away.into());
                 js_set(&member, "racing", m.racing.into());
+                js_set(&member, "spectating", m.spectating.into());
                 js_push(&members, member);
             }
             set("members", members);
@@ -1342,6 +1343,7 @@ pub fn decode_server_msg(bytes: &[u8]) -> JsValue {
             let why = match why {
                 NoRoom::NoSuchRace => "no_such_race",
                 NoRoom::RaceFull => "race_full",
+                NoRoom::Started => "started",
                 NoRoom::TooManyRaces => "too_many_races",
                 NoRoom::TooManyTries => "too_many_tries",
                 NoRoom::Removed => "removed",

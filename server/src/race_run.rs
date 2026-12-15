@@ -5,7 +5,7 @@
 //!
 //! A rider has the id of their member in the room. Once finished (and gone
 //! from the road) a player watches the others, until they go back to the
-//! room.
+//! room. Whoever joins the room during the race spectates it.
 
 use std::collections::BTreeMap;
 use std::net::IpAddr;
@@ -40,7 +40,10 @@ pub(crate) struct RaceRun {
     tick_rate: u32,
     /// Those who haven't gone back to the room, by rider id.
     players: BTreeMap<u32, Player>,
-    /// Their total metres ridden, up to their finish.
+    /// Those who came during the race, by member id: they only watch. Apart
+    /// from the players, as a bot may ride under the same number.
+    spectators: BTreeMap<u32, Player>,
+    /// The players' total metres ridden, up to their finish.
     progress: BTreeMap<u32, f64>,
     /// Whom players without a horse (any more) follow.
     watchers: BTreeMap<u32, Watcher>,
@@ -97,6 +100,7 @@ impl RaceRun {
             seed,
             tick_rate,
             progress,
+            spectators: BTreeMap::new(),
             watchers: BTreeMap::new(),
             names: entries
                 .iter()
@@ -113,24 +117,40 @@ impl RaceRun {
         }
     }
 
-    /// What a client needs to ride in this race.
+    /// Somebody who came during the race spectates it.
+    pub(crate) fn spectate(&mut self, id: u32) {
+        self.spectators.insert(id, Player::default());
+    }
+
+    /// What a client needs to ride in this race, or to spectate it.
     pub(crate) fn start(&self, id: u32) -> RaceStart {
         RaceStart {
             seed: self.seed,
             tick_rate: self.tick_rate,
-            rider_id: id,
+            rider_id: if self.spectates(id) { 0 } else { id },
             race: self.view.clone(),
         }
     }
 
     /// Is this member still in the race (riding or watching)?
     pub(crate) fn has(&self, id: u32) -> bool {
-        self.players.contains_key(&id)
+        self.players.contains_key(&id) || self.spectates(id)
+    }
+
+    /// Did this member come during the race, to watch only?
+    pub(crate) fn spectates(&self, id: u32) -> bool {
+        self.spectators.contains_key(&id)
     }
 
     /// Has everyone gone back to the room?
     pub(crate) fn is_empty(&self) -> bool {
-        self.players.is_empty()
+        self.players.is_empty() && self.spectators.is_empty()
+    }
+
+    /// The player or spectator with this member id.
+    fn member(&mut self, id: u32) -> Option<&mut Player> {
+        let spectator = self.spectators.get_mut(&id);
+        self.players.get_mut(&id).or(spectator)
     }
 
     /// How far the race is; `None` once it is over.
@@ -172,25 +192,31 @@ impl RaceRun {
 
     /// The connection dropped: the horse walks on.
     pub(crate) fn disconnect(&mut self, id: u32) {
-        if let Some(p) = self.players.get_mut(&id) {
-            p.disconnect(self.sim.tick);
+        let tick = self.sim.tick;
+        if let Some(p) = self.member(id) {
+            p.disconnect(tick);
         }
     }
 
     pub(crate) fn reconnect(&mut self, id: u32) {
-        if let Some(p) = self.players.get_mut(&id) {
+        if let Some(p) = self.member(id) {
             p.reconnect();
         }
     }
 
     /// A player is out of the race: their horse goes, and unless they
-    /// finished they are listed as not finished.
+    /// finished they are listed as not finished. Once the last player has
+    /// gone the race is over, for its spectators too. A spectator just goes.
     pub(crate) fn retire(&mut self, id: u32) {
         if self.players.remove(&id).is_some() {
-            self.watchers.remove(&id);
             self.race.retire(&mut self.sim, id);
+            if self.players.is_empty() {
+                self.race.stop();
+            }
             self.table_due = true;
         }
+        self.spectators.remove(&id);
+        self.watchers.remove(&id);
     }
 
     /// The race moves on a tick: inputs, bots, the sim, the table. It
@@ -242,16 +268,18 @@ impl RaceRun {
         log.count(&std::mem::take(&mut self.to_count), &mut self.players);
     }
 
-    /// Sends every connected player their snapshot of this tick with
-    /// `send(id, snapshot)`, which says whether it went out. Players whose
-    /// horse is gone get the rider they follow.
+    /// Sends every connected player and spectator their snapshot of this tick with
+    /// `send(id, snapshot)`, which says whether it went out. Those
+    /// without a horse (any more) get the rider they follow.
     pub(crate) fn snapshots(&mut self, mut send: impl FnMut(u32, Snapshot) -> bool) {
         let players = self.players.len();
         let view =
             View::new(&self.sim, &self.names, &self.bots, &self.events, players).racing(&self.view);
-        let here = self.players.iter_mut();
-        for (&id, p) in here.filter(|(_, p)| p.away_since.is_none()) {
-            let own = self.sim.index_of(id);
+        let riding = self.players.iter_mut().map(|(&id, p)| (id, p, true));
+        let spectating = self.spectators.iter_mut().map(|(&id, p)| (id, p, false));
+        let all = riding.chain(spectating);
+        for (id, p, player) in all.filter(|(_, p, _)| p.away_since.is_none()) {
+            let own = self.sim.index_of(id).filter(|_| player);
             let followed = own.or_else(|| {
                 let watcher = self.watchers.entry(id).or_default();
                 watcher.update(&self.sim);
