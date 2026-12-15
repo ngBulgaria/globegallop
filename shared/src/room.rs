@@ -80,8 +80,11 @@ impl RoomSettings {
 /// What somebody in a room does. The server ignores what they may not do.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub enum RoomAction {
-    /// "Ready" (true) or "Wait for me".
+    /// "Ready" (true) or "Wait for me": riding in the next race.
     Ready(bool),
+    /// "Spectate" (true): watching the races instead of riding, the one on
+    /// now too. False: riding again.
+    SitOut(bool),
     /// Creator only: another race. Everyone is back on "Wait for me".
     Settings(RoomSettings),
     /// Creator only: sends a member (by id) away.
@@ -101,10 +104,14 @@ pub struct MemberView {
     pub name: Option<String>,
     /// "Ready"; the creator says it by pressing Start.
     pub ready: bool,
+    /// They chose to spectate: no race waits for them, they ride in none.
+    pub sits_out: bool,
     /// Their connection dropped; they have a while to come back.
     pub away: bool,
     /// Still in the race: riding, watching or looking at its results.
     pub racing: bool,
+    /// In the race now, but only watching it.
+    pub spectating: bool,
 }
 
 /// A room as everyone in it sees it, sent again whenever it changes.
@@ -131,20 +138,23 @@ pub struct Racing {
 }
 
 impl RoomView {
-    /// Is everyone but the creator here and ready, no race on, and no
-    /// update coming?
+    /// Those who ride in the next race.
+    fn riders(&self) -> impl Iterator<Item = &MemberView> {
+        self.members.iter().filter(|m| !m.sits_out)
+    }
+
+    /// Does somebody ride, is every rider but the creator here and ready, no
+    /// race on, and no update coming?
     pub fn can_start(&self) -> bool {
         self.racing.is_none()
             && !self.updating
-            && self
-                .members
-                .iter()
-                .all(|m| m.id == self.creator || (m.ready && !m.away))
+            && self.riders().next().is_some()
+            && (self.riders()).all(|m| m.id == self.creator || (m.ready && !m.away))
     }
 
     /// Bots that will ride: they make room for players.
     pub fn bots_riding(&self) -> u32 {
-        let free = RACE_RIDERS_MAX.saturating_sub(self.members.len());
+        let free = RACE_RIDERS_MAX.saturating_sub(self.riders().count());
         self.settings.bots.min(free as u32)
     }
 }
@@ -155,6 +165,8 @@ pub enum NoRoom {
     /// No race has that code (any more).
     NoSuchRace,
     RaceFull,
+    /// A private race that is on: its code lets in only before the start.
+    Started,
     /// The server has as many rooms as it takes.
     TooManyRaces,
     /// Too many wrong codes or new rooms from this address: wait a while.
@@ -214,7 +226,9 @@ mod tests {
             name: None,
             ready,
             away,
+            sits_out: false,
             racing: false,
+            spectating: false,
         };
         let mut room = RoomView {
             code: "K7QM".into(),
@@ -244,5 +258,13 @@ mod tests {
         room.members
             .extend((3..=10).map(|id| member(id, true, false)));
         assert_eq!(room.bots_riding(), 2);
+        // Spectators leave their place to a bot, and nobody waits for them.
+        room.members[1].sits_out = true;
+        assert!(room.can_start());
+        assert_eq!(room.bots_riding(), 3);
+        for m in &mut room.members {
+            m.sits_out = true;
+        }
+        assert!(!room.can_start(), "nobody rides");
     }
 }

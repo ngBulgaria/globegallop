@@ -11,8 +11,8 @@
 //! A member whose connection drops has the reconnect grace to come back
 //! (with their token), in the race too; after that they are out of both.
 //!
-//! One race at a time. Whoever joins meanwhile waits in the room for the
-//! next one; a racer goes back to the room when they like. What signed-in
+//! One race at a time. Whoever joins meanwhile spectates it and can ride in
+//! the next one (a private race lets nobody new in until it is over); a racer goes back to the room when they like. What signed-in
 //! players rode is saved to their account.
 
 use std::collections::BTreeMap;
@@ -59,6 +59,8 @@ struct Member {
     account: Option<SavedAccount>,
     address: Option<IpAddr>,
     ready: bool,
+    /// They chose to spectate rather than ride.
+    sits_out: bool,
     /// Their connection, while there is one.
     conn: Option<u64>,
     /// Tick at which it dropped.
@@ -99,8 +101,10 @@ impl Room {
             id: m.id,
             name: m.name.clone(),
             ready: m.ready,
+            sits_out: m.sits_out,
             away: m.conn.is_none(),
             racing: self.run.as_ref().is_some_and(|r| r.has(m.id)),
+            spectating: self.run.as_ref().is_some_and(|r| r.spectates(m.id)),
         });
         RoomView {
             code: code.to_string(),
@@ -122,6 +126,11 @@ impl Room {
         })
     }
 
+    /// A private race is on: nobody new comes in until it is over.
+    fn closed(&self) -> bool {
+        self.settings.private && self.run.as_ref().is_some_and(|r| r.racing().is_some())
+    }
+
     /// Something changed: everyone is sent the room again.
     fn changed(&mut self) {
         for m in &mut self.members {
@@ -135,11 +144,13 @@ impl Room {
         }
     }
 
-    /// Everyone here onto the grid of a new race, on a track of its own.
+    /// Everyone here onto the grid of a new race, on a track of its own;
+    /// those who sit out spectate it.
     fn start(&mut self, tick_rate: u32, saves: &mut Vec<Save>) {
         self.save(None, saves);
         let bots = self.view("").bots_riding();
-        let entries = self.members.iter().map(|m| Entry {
+        let riders = self.members.iter().filter(|m| !m.sits_out);
+        let entries = riders.map(|m| Entry {
             id: m.id,
             name: m.name.clone(),
             account: m.account,
@@ -147,17 +158,21 @@ impl Room {
         });
         let seed = getrandom::u32().expect("no OS randomness");
         let rules = self.settings.rules();
-        self.run = Some(RaceRun::new(
+        let mut run = RaceRun::new(
             rules,
             seed,
             tick_rate,
             entries.collect(),
             bots,
             self.settings.bot_level,
-        ));
+        );
         for m in &mut self.members {
             m.told_start = false;
+            if m.sits_out {
+                run.spectate(m.id);
+            }
         }
+        self.run = Some(run);
         self.all_wait();
     }
 
@@ -177,6 +192,18 @@ impl Room {
                     place: None,
                 });
             }
+        }
+    }
+
+    /// Member `at` spectates the race on now, unless they are in it.
+    fn spectate(&mut self, at: usize) {
+        let m = &mut self.members[at];
+        if let Some(run) = &mut self.run
+            && run.racing().is_some()
+            && !run.has(m.id)
+        {
+            run.spectate(m.id);
+            m.told_start = false;
         }
     }
 
@@ -301,6 +328,7 @@ impl Rooms {
                     name: m.name.clone(),
                     account: m.account,
                     ready: m.ready,
+                    sits_out: m.sits_out,
                 })
                 .collect(),
             removed: room
@@ -326,6 +354,7 @@ impl Rooms {
                 account: m.account,
                 address: None,
                 ready: m.ready,
+                sits_out: m.sits_out,
                 conn: None,
                 away_since: self.tick,
                 told: false,
@@ -402,6 +431,9 @@ impl Rooms {
         if code.as_ref().is_some_and(|c| self.rooms[c].keeps_out(&who)) {
             return Err(ServerMsg::NoRoom(NoRoom::Removed));
         }
+        if code.as_ref().is_some_and(|c| self.rooms[c].closed()) {
+            return Err(ServerMsg::NoRoom(NoRoom::Started));
+        }
         if !space {
             return Err(ServerMsg::ServerFull);
         }
@@ -429,6 +461,7 @@ impl Rooms {
             account: who.account,
             address: who.address,
             ready: false,
+            sits_out: false,
             conn: Some(who.conn),
             away_since: 0,
             told: false,
@@ -438,6 +471,7 @@ impl Rooms {
         if room.members.len() == 1 {
             room.creator = id;
         }
+        room.spectate(room.members.len() - 1);
         room.touched = self.tick;
         room.changed();
         Ok(Entered {
@@ -541,7 +575,17 @@ impl Rooms {
         let creator = room.creator == me;
         let mut removed = None;
         match action {
-            RoomAction::Ready(ready) if !creator => room.members[at].ready = ready,
+            RoomAction::Ready(ready) if !creator => {
+                let m = &mut room.members[at];
+                (m.ready, m.sits_out) = (ready, false);
+            }
+            RoomAction::SitOut(sit_out) => {
+                let m = &mut room.members[at];
+                (m.ready, m.sits_out) = (false, sit_out);
+                if sit_out {
+                    room.spectate(at);
+                }
+            }
             RoomAction::Settings(settings) if creator => {
                 let settings = settings.cleaned();
                 if !settings.same_race(&room.settings) {
@@ -1126,8 +1170,11 @@ mod tests {
             assert_eq!(kinds[..3], ["room", "start", "snapshot"]);
             assert_eq!(kinds.len(), 22);
         }
-        // A third comes late: they see the race is on, and wait.
+        // A third comes late: they spectate, and can go back to the room.
         let third = join(&mut r, &code, 3);
+        let late = kinds(&second(&mut r, &mut log), 3);
+        assert_eq!(late[..3], ["room", "start", "snapshot"]);
+        r.act(3, RoomAction::QuitRace);
         r.act(3, RoomAction::Ready(true));
         assert_eq!(kinds(&second(&mut r, &mut log), 3), vec!["room"]);
         let racing = view(&r, &code).racing.unwrap();
@@ -1202,6 +1249,122 @@ mod tests {
         r.act(1, RoomAction::Leave);
         assert_eq!(r.room_count(), 0);
         assert_eq!(r.progress_to_save(false).len(), 1);
+    }
+
+    #[test]
+    fn whoever_joins_during_a_race_spectates_it() {
+        let (mut r, code) = racing();
+        let mut log = UnseatLog::new(20);
+        second(&mut r, &mut log);
+        let third = join(&mut r, &code, 3);
+        let table = |r: &Rooms| r.rooms[&code].run.as_ref().unwrap().start(1).race;
+        // A bot of this race rides under the same number: it isn't theirs.
+        assert!(table(&r).lines.iter().any(|l| l.bot && l.id == third));
+        let sent = second(&mut r, &mut log);
+        let to_third = || sent.iter().filter(|(conn, _)| *conn == 3).map(|(_, m)| m);
+        let start = to_third().find_map(|m| match m {
+            ServerMsg::RaceStart(start) => Some(start),
+            _ => None,
+        });
+        assert_eq!(start.unwrap().rider_id, 0, "no rider of their own");
+        let snap = to_third().find_map(|m| match m {
+            ServerMsg::Snapshot(snap) => Some(snap),
+            _ => None,
+        });
+        assert_eq!(snap.unwrap().race.as_ref().unwrap().lines.len(), 3);
+        let m = &view(&r, &code).members[2];
+        assert!(m.racing && m.spectating);
+
+        // They see whom they pick, and come back after a drop.
+        r.watch_pick(3, WatchPick::Rider(2));
+        r.disconnect(3);
+        second(&mut r, &mut log);
+        r.enter(&Mode::JoinRace(code.clone()), again(3, 7), true)
+            .unwrap();
+        let sent = second(&mut r, &mut log);
+        assert_eq!(kinds(&sent, 7)[..3], ["room", "start", "snapshot"]);
+        assert!(sent.iter().any(|(conn, m)| matches!(m,
+            ServerMsg::Snapshot(snap) if *conn == 7 && snap.you.id == 2)));
+
+        // Going back to the room leaves the bot alone.
+        r.act(7, RoomAction::QuitRace);
+        second(&mut r, &mut log);
+        assert!(table(&r).lines.iter().all(|l| !l.out));
+        assert!(!view(&r, &code).members[2].racing);
+    }
+
+    #[test]
+    fn who_sits_out_spectates_every_race_and_nobody_waits_for_them() {
+        let (mut r, code) = racing();
+        let mut log = UnseatLog::new(20);
+        r.act(2, RoomAction::QuitRace);
+        second(&mut r, &mut log);
+        // Back in the room they want to see the rest of it.
+        r.act(2, RoomAction::SitOut(true));
+        let sent = second(&mut r, &mut log);
+        assert_eq!(kinds(&sent, 2)[..3], ["room", "start", "snapshot"]);
+        r.act(1, RoomAction::QuitRace);
+        second(&mut r, &mut log);
+
+        // The next one starts without asking them, straight from the results.
+        assert!(view(&r, &code).can_start());
+        r.act(1, RoomAction::Start);
+        let sent = second(&mut r, &mut log);
+        assert_eq!(kinds(&sent, 2)[..3], ["room", "start", "snapshot"]);
+        let (run, _) = r.race_of(1).unwrap();
+        let lines = run.start(1).race.lines;
+        assert_eq!(lines.iter().filter(|l| !l.bot).count(), 1);
+        assert_eq!(run.start(2).rider_id, 0);
+        r.act(1, RoomAction::QuitRace);
+        r.act(2, RoomAction::QuitRace);
+
+        // The creator may sit out too, but somebody has to ride.
+        r.act(1, RoomAction::SitOut(true));
+        assert!(!view(&r, &code).can_start());
+        r.act(2, RoomAction::Ready(true));
+        assert!(!view(&r, &code).members[1].sits_out);
+        r.act(1, RoomAction::Start);
+        let (run, _) = r.race_of(1).unwrap();
+        assert!(run.spectates(1) && !run.spectates(2));
+    }
+
+    #[test]
+    fn a_private_race_lets_nobody_new_in_once_it_is_on() {
+        let (mut r, code) = racing();
+        let mut log = UnseatLog::new(20);
+        r.rooms.get_mut(&code).unwrap().settings.private = true;
+        second(&mut r, &mut log);
+        let late = enter(&mut r, Mode::JoinRace(code.clone()), 3).unwrap_err();
+        assert_eq!(late, ServerMsg::NoRoom(NoRoom::Started));
+        // Who is in it gets back in after a drop.
+        r.disconnect(2);
+        let back = r.enter(&Mode::JoinRace(code.clone()), again(2, 7), true);
+        assert!(back.is_ok());
+        // Over: the code works again, for the next one.
+        r.act(1, RoomAction::QuitRace);
+        r.act(7, RoomAction::QuitRace);
+        join(&mut r, &code, 3);
+        assert!(!view(&r, &code).members[2].racing);
+    }
+
+    #[test]
+    fn a_race_left_to_its_spectators_is_over() {
+        let (mut r, code) = racing();
+        let mut log = UnseatLog::new(20);
+        join(&mut r, &code, 3);
+        second(&mut r, &mut log);
+        r.act(1, RoomAction::QuitRace);
+        second(&mut r, &mut log);
+        assert!(view(&r, &code).racing.is_some(), "2 rides on");
+        r.act(2, RoomAction::QuitRace);
+        second(&mut r, &mut log);
+        let v = view(&r, &code);
+        assert!(v.racing.is_none() && v.members[2].racing, "at the results");
+        // Nobody joining now is sent into it.
+        join(&mut r, &code, 4);
+        assert!(!view(&r, &code).members[3].racing);
+        r.act(3, RoomAction::QuitRace);
+        assert!(r.rooms[&code].run.is_none());
     }
 
     #[test]

@@ -1182,6 +1182,12 @@ pub fn encode_room_ready(ready: bool) -> Vec<u8> {
     encode_room(RoomAction::Ready(ready))
 }
 
+/// In a race room: "Spectate" (true), or riding again.
+#[wasm_bindgen]
+pub fn encode_room_sit_out(sit_out: bool) -> Vec<u8> {
+    encode_room(RoomAction::SitOut(sit_out))
+}
+
 /// The creator picks another race (`bot_level`: "easy", "medium", "hard").
 #[wasm_bindgen]
 pub fn encode_room_settings(
@@ -1326,8 +1332,10 @@ pub fn decode_server_msg(bytes: &[u8]) -> JsValue {
                 js_set(&member, "id", m.id.into());
                 js_set(&member, "name", m.name.map_or(JsValue::NULL, JsValue::from));
                 js_set(&member, "ready", m.ready.into());
+                js_set(&member, "sits_out", m.sits_out.into());
                 js_set(&member, "away", m.away.into());
                 js_set(&member, "racing", m.racing.into());
+                js_set(&member, "spectating", m.spectating.into());
                 js_push(&members, member);
             }
             set("members", members);
@@ -1342,6 +1350,7 @@ pub fn decode_server_msg(bytes: &[u8]) -> JsValue {
             let why = match why {
                 NoRoom::NoSuchRace => "no_such_race",
                 NoRoom::RaceFull => "race_full",
+                NoRoom::Started => "started",
                 NoRoom::TooManyRaces => "too_many_races",
                 NoRoom::TooManyTries => "too_many_tries",
                 NoRoom::Removed => "removed",

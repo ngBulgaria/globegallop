@@ -9,7 +9,7 @@
 
 import {
   Game, clean_race_code, encode_hello, encode_room_leave, encode_room_quit_race,
-  encode_room_ready, encode_room_remove, encode_room_settings,
+  encode_room_ready, encode_room_remove, encode_room_settings, encode_room_sit_out,
   encode_room_start, decode_server_msg,
 } from "../pkg/gallop_shared.js";
 import { app, $, options, KEYS, coarsePointer, UPDATING_MESSAGE } from "./app.js";
@@ -33,6 +33,7 @@ const RECEIVED_SNAPSHOT = 1; // see Game.receive
 const WHY = {
   no_such_race: "There is no race with that code (any more).",
   race_full: "That race is full.",
+  started: "That private race has already started. Try again once it is over.",
   too_many_races: "There are too many races right now. Join one, or try again in a while.",
   too_many_tries: "Too many tries: wait a few minutes.",
   removed: "The race's creator removed you.",
@@ -86,6 +87,7 @@ async function enterRoom(code) {
   if (await saveName()) {
     if (room !== mine) return;
     room = null;
+    leaveFullscreen();
     openPage("profile"); // where the problem is shown; back tries again
     return;
   }
@@ -165,7 +167,8 @@ const whoAmI = () => room.view?.members.find((m) => m.id === room.me);
 
 // ---- The race --------------------------------------------------------------------
 
-/// The race starts, or we are back in it after a lost connection.
+/// The race starts, one is on as we join (we spectate it), or we are back in
+/// it after a lost connection.
 function ride(seed, bytes) {
   if (seed === room.left) return act(encode_room_quit_race()); // it didn't hear us leave
   const game = Game.online_race(bytes);
@@ -173,13 +176,14 @@ function ride(seed, bytes) {
   const key = `${seed}/${game.lap_length}`;
   app.socket = room.socket;
   app.connection = "online";
-  if (room.riding) {
+  if (room.riding && seed === room.seed) {
     useGame(game, key);
     resetClock();
     showFlash("Reconnected!", 1.5);
   } else {
     room.riding = true;
     startRace(game, key);
+    if (game.watching && !whoAmI()?.sits_out) showFlash("Race in progress: spectating. You can ride in the next one.", 4);
   }
   room.seed = seed;
 }
@@ -263,7 +267,8 @@ export async function refreshRaces() {
     : races.length ? "" : "None right now: create one and share its link.";
 }
 
-/// Who made it, how long it is, who is in: a tap joins.
+/// Who made it, how long it is, who is in: a tap joins
+/// (during a race: spectates it).
 function raceRow(race) {
   const full = race.players >= race.max_players;
   const button = document.createElement("button");
@@ -279,9 +284,12 @@ function raceRow(race) {
   who.append(name, length);
   const players = document.createElement("span");
   players.className = "board-main";
-  players.textContent = full ? "Full" : `${race.racing ? "Racing · " : ""}${race.players}/${race.max_players}`;
+  players.textContent = full ? "Full" : `${race.racing ? "Spectate · " : ""}${race.players}/${race.max_players}`;
   button.append(who, players);
-  button.addEventListener("click", () => openPage("room", `race=${race.code}`));
+  button.addEventListener("click", () => {
+    if (race.racing) getReady(); // straight onto the game's screen
+    openPage("room", `race=${race.code}`);
+  });
   const li = document.createElement("li");
   li.append(button);
   return li;
@@ -320,9 +328,12 @@ function render() {
     ...(bots ? [botsRow(bots, view.bot_level)] : []),
   );
   const me = whoAmI();
-  $("room-ready").hidden = creator;
+  // The creator is ready by pressing Start: they ride or spectate.
+  const choice = me?.sits_out ? "room-spectate" : me?.ready || creator ? "room-yes" : "room-wait";
+  $("room-wait").hidden = creator;
+  $("room-yes").textContent = creator ? "Ride" : "Ready";
   for (const button of $("room-ready").children) {
-    button.setAttribute("aria-pressed", String((button.id === "room-yes") === Boolean(me?.ready)));
+    button.setAttribute("aria-pressed", String(button.id === choice));
     button.disabled = !connected;
   }
   $("room-start").hidden = !creator;
@@ -338,10 +349,11 @@ function roomNote(view, creator, connected) {
   }
   if (view.updating) return "The server is about to update: races start again in a moment.";
   if (view.racing_lap) {
-    return `A race is on (lap ${view.racing_lap} of ${view.racing_laps}): you can ride in the next one.`;
+    return `A race is on (lap ${view.racing_lap} of ${view.racing_laps}): you can ride in the next one, or spectate.`;
   }
-  const waiting = view.members.filter((m) => !m.ready && m.id !== view.creator);
+  const waiting = view.members.filter((m) => !m.ready && !m.sits_out && m.id !== view.creator);
   if (waiting.length) return waitingFor(waiting.map((m) => (m.id === room.me ? "you" : memberName(m))));
+  if (view.members.every((m) => m.sits_out)) return "Everyone spectates: somebody has to ride.";
   if (!creator) return "Everyone is ready: waiting for the creator to start.";
   return view.members.length > 1 ? "Everyone is ready!" : "Share the link, or race the bots alone.";
 }
@@ -369,7 +381,9 @@ function memberRow(m, view, mayRemove) {
   const state = document.createElement("span");
   state.className = "member-state";
   if (m.away) state.textContent = "Reconnecting…";
-  else if (m.racing) state.textContent = view.racing_lap ? "🏇 Racing" : "At the results";
+  else if (m.racing && !view.racing_lap) state.textContent = "At the results";
+  else if (m.racing) state.textContent = m.spectating ? "👁 Spectating" : "🏇 Racing";
+  else if (m.sits_out) state.textContent = m.id === view.creator ? "👑 Spectating" : "👁 Spectating";
   else if (m.id === view.creator) state.textContent = "👑 Starts the race";
   else {
     state.textContent = m.ready ? "✔ Ready" : "Wait for me";
@@ -436,7 +450,12 @@ export function setupRoom() {
   });
   $("room-yes").addEventListener("click", () => {
     getReady();
-    act(encode_room_ready(true));
+    act(whoAmI()?.id === room?.view?.creator ? encode_room_sit_out(false) : encode_room_ready(true));
+  });
+  $("room-spectate").addEventListener("click", () => {
+    getReady();
+    if (room) room.left = undefined; // into the race on now, even if we left it
+    act(encode_room_sit_out(true));
   });
   $("room-start").addEventListener("click", () => {
     getReady();

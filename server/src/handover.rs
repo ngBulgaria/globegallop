@@ -91,6 +91,7 @@ pub struct HandedMember {
     pub name: Option<String>,
     pub account: Option<SavedAccount>,
     pub ready: bool,
+    pub sits_out: bool,
 }
 
 fn now_s() -> u64 {
