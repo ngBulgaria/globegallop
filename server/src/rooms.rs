@@ -59,6 +59,8 @@ struct Member {
     account: Option<SavedAccount>,
     address: Option<IpAddr>,
     ready: bool,
+    /// They chose to spectate rather than ride.
+    sits_out: bool,
     /// Their connection, while there is one.
     conn: Option<u64>,
     /// Tick at which it dropped.
@@ -99,6 +101,7 @@ impl Room {
             id: m.id,
             name: m.name.clone(),
             ready: m.ready,
+            sits_out: m.sits_out,
             away: m.conn.is_none(),
             racing: self.run.as_ref().is_some_and(|r| r.has(m.id)),
             spectating: self.run.as_ref().is_some_and(|r| r.spectates(m.id)),
@@ -141,11 +144,13 @@ impl Room {
         }
     }
 
-    /// Everyone here onto the grid of a new race, on a track of its own.
+    /// Everyone here onto the grid of a new race, on a track of its own;
+    /// those who sit out spectate it.
     fn start(&mut self, tick_rate: u32, saves: &mut Vec<Save>) {
         self.save(None, saves);
         let bots = self.view("").bots_riding();
-        let entries = self.members.iter().map(|m| Entry {
+        let riders = self.members.iter().filter(|m| !m.sits_out);
+        let entries = riders.map(|m| Entry {
             id: m.id,
             name: m.name.clone(),
             account: m.account,
@@ -153,17 +158,21 @@ impl Room {
         });
         let seed = getrandom::u32().expect("no OS randomness");
         let rules = self.settings.rules();
-        self.run = Some(RaceRun::new(
+        let mut run = RaceRun::new(
             rules,
             seed,
             tick_rate,
             entries.collect(),
             bots,
             self.settings.bot_level,
-        ));
+        );
         for m in &mut self.members {
             m.told_start = false;
+            if m.sits_out {
+                run.spectate(m.id);
+            }
         }
+        self.run = Some(run);
         self.all_wait();
     }
 
@@ -183,6 +192,18 @@ impl Room {
                     place: None,
                 });
             }
+        }
+    }
+
+    /// Member `at` spectates the race on now, unless they are in it.
+    fn spectate(&mut self, at: usize) {
+        let m = &mut self.members[at];
+        if let Some(run) = &mut self.run
+            && run.racing().is_some()
+            && !run.has(m.id)
+        {
+            run.spectate(m.id);
+            m.told_start = false;
         }
     }
 
@@ -307,6 +328,7 @@ impl Rooms {
                     name: m.name.clone(),
                     account: m.account,
                     ready: m.ready,
+                    sits_out: m.sits_out,
                 })
                 .collect(),
             removed: room
@@ -332,6 +354,7 @@ impl Rooms {
                 account: m.account,
                 address: None,
                 ready: m.ready,
+                sits_out: m.sits_out,
                 conn: None,
                 away_since: self.tick,
                 told: false,
@@ -438,6 +461,7 @@ impl Rooms {
             account: who.account,
             address: who.address,
             ready: false,
+            sits_out: false,
             conn: Some(who.conn),
             away_since: 0,
             told: false,
@@ -447,9 +471,7 @@ impl Rooms {
         if room.members.len() == 1 {
             room.creator = id;
         }
-        if let Some(run) = room.run.as_mut().filter(|r| r.racing().is_some()) {
-            run.spectate(id);
-        }
+        room.spectate(room.members.len() - 1);
         room.touched = self.tick;
         room.changed();
         Ok(Entered {
@@ -553,7 +575,17 @@ impl Rooms {
         let creator = room.creator == me;
         let mut removed = None;
         match action {
-            RoomAction::Ready(ready) if !creator => room.members[at].ready = ready,
+            RoomAction::Ready(ready) if !creator => {
+                let m = &mut room.members[at];
+                (m.ready, m.sits_out) = (ready, false);
+            }
+            RoomAction::SitOut(sit_out) => {
+                let m = &mut room.members[at];
+                (m.ready, m.sits_out) = (false, sit_out);
+                if sit_out {
+                    room.spectate(at);
+                }
+            }
             RoomAction::Settings(settings) if creator => {
                 let settings = settings.cleaned();
                 if !settings.same_race(&room.settings) {
@@ -1259,6 +1291,41 @@ mod tests {
         second(&mut r, &mut log);
         assert!(table(&r).lines.iter().all(|l| !l.out));
         assert!(!view(&r, &code).members[2].racing);
+    }
+
+    #[test]
+    fn who_sits_out_spectates_every_race_and_nobody_waits_for_them() {
+        let (mut r, code) = racing();
+        let mut log = UnseatLog::new(20);
+        r.act(2, RoomAction::QuitRace);
+        second(&mut r, &mut log);
+        // Back in the room they want to see the rest of it.
+        r.act(2, RoomAction::SitOut(true));
+        let sent = second(&mut r, &mut log);
+        assert_eq!(kinds(&sent, 2)[..3], ["room", "start", "snapshot"]);
+        r.act(1, RoomAction::QuitRace);
+        second(&mut r, &mut log);
+
+        // The next one starts without asking them, straight from the results.
+        assert!(view(&r, &code).can_start());
+        r.act(1, RoomAction::Start);
+        let sent = second(&mut r, &mut log);
+        assert_eq!(kinds(&sent, 2)[..3], ["room", "start", "snapshot"]);
+        let (run, _) = r.race_of(1).unwrap();
+        let lines = run.start(1).race.lines;
+        assert_eq!(lines.iter().filter(|l| !l.bot).count(), 1);
+        assert_eq!(run.start(2).rider_id, 0);
+        r.act(1, RoomAction::QuitRace);
+        r.act(2, RoomAction::QuitRace);
+
+        // The creator may sit out too, but somebody has to ride.
+        r.act(1, RoomAction::SitOut(true));
+        assert!(!view(&r, &code).can_start());
+        r.act(2, RoomAction::Ready(true));
+        assert!(!view(&r, &code).members[1].sits_out);
+        r.act(1, RoomAction::Start);
+        let (run, _) = r.race_of(1).unwrap();
+        assert!(run.spectates(1) && !run.spectates(2));
     }
 
     #[test]

@@ -5,7 +5,8 @@
 //!
 //! A rider has the id of their member in the room. Once finished (and gone
 //! from the road) a player watches the others, until they go back to the
-//! room. Whoever joins the room during the race spectates it.
+//! room. Those who chose to, and whoever joins the room during the race,
+//! spectate it.
 
 use std::collections::BTreeMap;
 use std::net::IpAddr;
@@ -40,8 +41,8 @@ pub(crate) struct RaceRun {
     tick_rate: u32,
     /// Those who haven't gone back to the room, by rider id.
     players: BTreeMap<u32, Player>,
-    /// Those who came during the race, by member id: they only watch. Apart
-    /// from the players, as a bot may ride under the same number.
+    /// Those who only watch, by member id. Apart from the players, as a bot
+    /// may ride under the same number.
     spectators: BTreeMap<u32, Player>,
     /// The players' total metres ridden, up to their finish.
     progress: BTreeMap<u32, f64>,
@@ -117,7 +118,7 @@ impl RaceRun {
         }
     }
 
-    /// Somebody who came during the race spectates it.
+    /// This member spectates the race.
     pub(crate) fn spectate(&mut self, id: u32) {
         self.spectators.insert(id, Player::default());
     }
@@ -137,7 +138,7 @@ impl RaceRun {
         self.players.contains_key(&id) || self.spectates(id)
     }
 
-    /// Did this member come during the race, to watch only?
+    /// Does this member only watch?
     pub(crate) fn spectates(&self, id: u32) -> bool {
         self.spectators.contains_key(&id)
     }

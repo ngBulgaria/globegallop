@@ -9,7 +9,7 @@
 
 import {
   Game, clean_race_code, encode_hello, encode_room_leave, encode_room_quit_race,
-  encode_room_ready, encode_room_remove, encode_room_settings,
+  encode_room_ready, encode_room_remove, encode_room_settings, encode_room_sit_out,
   encode_room_start, decode_server_msg,
 } from "../pkg/gallop_shared.js";
 import { app, $, options, KEYS, coarsePointer, UPDATING_MESSAGE } from "./app.js";
@@ -176,14 +176,14 @@ function ride(seed, bytes) {
   const key = `${seed}/${game.lap_length}`;
   app.socket = room.socket;
   app.connection = "online";
-  if (room.riding) {
+  if (room.riding && seed === room.seed) {
     useGame(game, key);
     resetClock();
     showFlash("Reconnected!", 1.5);
   } else {
     room.riding = true;
     startRace(game, key);
-    if (game.watching) showFlash("Race in progress: spectating. You can ride in the next one.", 4);
+    if (game.watching && !whoAmI()?.sits_out) showFlash("Race in progress: spectating. You can ride in the next one.", 4);
   }
   room.seed = seed;
 }
@@ -328,9 +328,12 @@ function render() {
     ...(bots ? [botsRow(bots, view.bot_level)] : []),
   );
   const me = whoAmI();
-  $("room-ready").hidden = creator;
+  // The creator is ready by pressing Start: they ride or spectate.
+  const choice = me?.sits_out ? "room-spectate" : me?.ready || creator ? "room-yes" : "room-wait";
+  $("room-wait").hidden = creator;
+  $("room-yes").textContent = creator ? "Ride" : "Ready";
   for (const button of $("room-ready").children) {
-    button.setAttribute("aria-pressed", String((button.id === "room-yes") === Boolean(me?.ready)));
+    button.setAttribute("aria-pressed", String(button.id === choice));
     button.disabled = !connected;
   }
   $("room-start").hidden = !creator;
@@ -346,10 +349,11 @@ function roomNote(view, creator, connected) {
   }
   if (view.updating) return "The server is about to update: races start again in a moment.";
   if (view.racing_lap) {
-    return `A race is on (lap ${view.racing_lap} of ${view.racing_laps}): you can ride in the next one.`;
+    return `A race is on (lap ${view.racing_lap} of ${view.racing_laps}): you can ride in the next one, or spectate.`;
   }
-  const waiting = view.members.filter((m) => !m.ready && m.id !== view.creator);
+  const waiting = view.members.filter((m) => !m.ready && !m.sits_out && m.id !== view.creator);
   if (waiting.length) return waitingFor(waiting.map((m) => (m.id === room.me ? "you" : memberName(m))));
+  if (view.members.every((m) => m.sits_out)) return "Everyone spectates: somebody has to ride.";
   if (!creator) return "Everyone is ready: waiting for the creator to start.";
   return view.members.length > 1 ? "Everyone is ready!" : "Share the link, or race the bots alone.";
 }
@@ -379,6 +383,7 @@ function memberRow(m, view, mayRemove) {
   if (m.away) state.textContent = "Reconnecting…";
   else if (m.racing && !view.racing_lap) state.textContent = "At the results";
   else if (m.racing) state.textContent = m.spectating ? "👁 Spectating" : "🏇 Racing";
+  else if (m.sits_out) state.textContent = m.id === view.creator ? "👑 Spectating" : "👁 Spectating";
   else if (m.id === view.creator) state.textContent = "👑 Starts the race";
   else {
     state.textContent = m.ready ? "✔ Ready" : "Wait for me";
@@ -445,7 +450,12 @@ export function setupRoom() {
   });
   $("room-yes").addEventListener("click", () => {
     getReady();
-    act(encode_room_ready(true));
+    act(whoAmI()?.id === room?.view?.creator ? encode_room_sit_out(false) : encode_room_ready(true));
+  });
+  $("room-spectate").addEventListener("click", () => {
+    getReady();
+    if (room) room.left = undefined; // into the race on now, even if we left it
+    act(encode_room_sit_out(true));
   });
   $("room-start").addEventListener("click", () => {
     getReady();

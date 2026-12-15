@@ -136,8 +136,7 @@ pub struct Welcome {
 pub struct RaceStart {
     pub seed: u32,
     pub tick_rate: u32,
-    /// Your rider: your member id. 0: you came during the race and spectate
-    /// it; each snapshot's `you` is the rider being followed.
+    /// Your rider: your member id. 0: you spectate the race; each snapshot's `you` is the rider being followed.
     pub rider_id: u32,
     pub race: RaceView,
 }
@@ -421,6 +420,7 @@ mod tests {
             },
             ClientMsg::Room(RoomAction::Settings(RoomSettings::default())),
             ClientMsg::Room(RoomAction::Ready(true)),
+            ClientMsg::Room(RoomAction::SitOut(true)),
             ClientMsg::Watch {
                 pick: WatchPick::Next,
             },
@@ -562,6 +562,7 @@ mod tests {
                     id: 7,
                     name: Some("Ada".into()),
                     ready: false,
+                    sits_out: true,
                     away: true,
                     racing: true,
                     spectating: true,
