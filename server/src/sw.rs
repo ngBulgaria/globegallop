@@ -5,8 +5,8 @@
 //! client file changes, or browsers never install a new one. FILES is what
 //! the worker caches, each with the SHA-256 of its contents, so that it keeps
 //! the files that stayed the same and fetches only the others: everything in the client
-//! folder except dotfiles, the connection test page (`nettest.*`),
-//! TypeScript declarations (`*.d.ts`) and `sw.js` itself. VERSION is a
+//! folder except dotfiles, the connection test page (`nettest.*`), airace.fun's
+//! page (`airace/`, another site), TypeScript declarations (`*.d.ts`) and `sw.js` itself. VERSION is a
 //! SHA-256 over all of these and the worker's own source. Recomputed only
 //! when a file's size or modified time changes.
 
@@ -103,7 +103,8 @@ pub async fn serve(State(worker): State<Arc<Worker>>) -> Response {
 
 /// Every file under `dir` the worker should know about, as `/`-separated
 /// paths relative to `dir`, sorted. Skips dotfiles and dot-folders, the
-/// connection test page (`nettest.*`) and TypeScript declarations from
+/// connection test page (`nettest.*`), airace.fun's page (the top
+/// `airace/` folder) and TypeScript declarations from
 /// wasm-pack (`*.d.ts`); keeps `sw.js` (its source counts toward the
 /// version).
 fn list_files(dir: &Path) -> Vec<(String, Metadata)> {
@@ -113,7 +114,11 @@ fn list_files(dir: &Path) -> Vec<(String, Metadata)> {
         };
         for entry in entries.flatten() {
             let name = entry.file_name().to_string_lossy().into_owned();
-            if name.starts_with('.') || name.starts_with("nettest.") || name.ends_with(".d.ts") {
+            if name.starts_with('.')
+                || name.starts_with("nettest.")
+                || name.ends_with(".d.ts")
+                || (prefix.is_empty() && name == "airace")
+            {
                 continue;
             }
             let Ok(meta) = std::fs::metadata(entry.path()) else {
@@ -229,6 +234,7 @@ mod tests {
             assert!(files.contains(needed), "{needed} missing");
         }
         assert!(!files.contains("nettest"));
+        assert!(!files.contains("airace/"));
         assert!(!files.contains("\"sw.js\""));
     }
 }

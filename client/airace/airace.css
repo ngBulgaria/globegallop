@@ -1,0 +1,90 @@
+/* airace.fun's page (M30): until the hourly race is built, what it will be. */
+:root {
+  --ink: #fff7ea;
+  --accent: #f2a541;
+  color-scheme: dark;
+  font-family: system-ui, -apple-system, "Segoe UI", sans-serif;
+}
+
+html, body { margin: 0; min-height: 100%; }
+body {
+  min-height: 100vh;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  background: radial-gradient(ellipse at 50% 30%, #3a2410 0%, #120b05 70%);
+  color: var(--ink);
+}
+
+main {
+  box-sizing: border-box;
+  width: 100%;
+  max-width: 520px;
+  padding: 32px 20px calc(32px + env(safe-area-inset-bottom));
+  text-align: center;
+}
+
+.ring { width: min(72vw, 260px); height: auto; }
+.globe { fill: #1d4f6e; }
+.land { fill: #4f8a3c; }
+.road { fill: none; stroke: #8a6a45; stroke-width: 10; opacity: 0.8; }
+
+/* Each horse goes round at its own pace, so they keep overtaking each other. */
+.h { transform-box: view-box; transform-origin: 50% 50%; animation: round linear infinite; }
+@keyframes round { to { transform: rotate(360deg); } }
+.h1 { fill: #f2a541; animation-duration: 9.0s; }
+.h2 { fill: #e85d4a; animation-duration: 9.4s; animation-delay: -0.8s; }
+.h3 { fill: #f4e04d; animation-duration: 9.9s; animation-delay: -1.6s; }
+.h4 { fill: #6cc551; animation-duration: 10.3s; animation-delay: -2.4s; }
+.h5 { fill: #3fb8c9; animation-duration: 8.8s; animation-delay: -3.2s; }
+.h6 { fill: #5b7cf0; animation-duration: 10.8s; animation-delay: -4.0s; }
+.h7 { fill: #a46cf0; animation-duration: 9.6s; animation-delay: -4.8s; }
+.h8 { fill: #f06cb5; animation-duration: 11.2s; animation-delay: -5.6s; }
+.h9 { fill: #ffffff; animation-duration: 9.2s; animation-delay: -6.4s; }
+.h10 { fill: #b5895a; animation-duration: 10.1s; animation-delay: -7.2s; }
+.h11 { fill: #9fd8a0; animation-duration: 8.6s; animation-delay: -8.0s; }
+.h12 { fill: #ffb38a; animation-duration: 10.6s; animation-delay: -8.8s; }
+@media (prefers-reduced-motion: reduce) { .h { animation: none; } }
+
+h1 { margin: 18px 0 6px; font-size: 44px; font-weight: 800; letter-spacing: -1px; }
+h1 span { color: var(--accent); }
+.lead { margin: 0 0 22px; font-size: 18px; opacity: 0.9; }
+
+.facts {
+  margin: 0 0 24px;
+  padding: 0;
+  list-style: none;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  text-align: left;
+}
+.facts li {
+  padding: 12px 16px;
+  border-radius: 12px;
+  background: rgba(0, 0, 0, 0.35);
+  border: 1px solid rgba(255, 255, 255, 0.12);
+  font-size: 15px;
+}
+.facts b { color: var(--accent); }
+
+.soon {
+  margin: 0 0 14px;
+  font-size: 13px;
+  font-weight: 700;
+  letter-spacing: 3px;
+  text-transform: uppercase;
+  opacity: 0.7;
+}
+.ride {
+  display: inline-block;
+  min-height: 44px;
+  box-sizing: border-box;
+  padding: 12px 22px;
+  border-radius: 12px;
+  background: var(--accent);
+  color: #2a1606;
+  font-weight: 800;
+  font-size: 16px;
+  text-decoration: none;
+}

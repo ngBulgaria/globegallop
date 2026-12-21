@@ -181,6 +181,8 @@ services:
       # Placeholder: "localhost" makes Caddy use its own local CA.
       # Set DOMAIN to a real hostname pointing at this machine for public HTTPS.
       DOMAIN: ${DOMAIN:-localhost}
+      # airace.fun (M30), served by the same game; a placeholder until set.
+      AIRACE_DOMAIN: ${AIRACE_DOMAIN:-airace.localhost}
     ports:
       - "80:80"
       - "443:443"
