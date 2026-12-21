@@ -23,7 +23,7 @@ async fn schedule() -> (Featured, i64, i64) {
         )
         .bind(vec![k as u8])
         .bind(format!("R{k}"))
-        .bind(format!("r{k}"))
+        .bind(name_key(&format!("R{k}")))
         .bind(k != 4)
         .execute(&db)
         .await
