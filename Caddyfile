@@ -19,14 +19,24 @@
 	}
 }
 
-{$DOMAIN} {
+(game) {
 	encode zstd gzip
 	# Browsers that came once use HTTPS only, for a year. Not on localhost: it
 	# would break http://localhost:8080 too.
-	@public not host localhost
+	@public not host localhost airace.localhost
 	header @public Strict-Transport-Security "max-age=31536000"
 	reverse_proxy game:8080 {
 		# The player's address only (without Cloudflare's after it).
 		header_up X-Forwarded-For {client_ip}
 	}
+}
+
+{$DOMAIN} {
+	import game
+}
+
+# airace.fun (M30): the same game server; its front page is client/airace/.
+{$AIRACE_DOMAIN:airace.localhost} {
+	rewrite / /airace/
+	import game
 }
