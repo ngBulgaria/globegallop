@@ -6,10 +6,13 @@
 
 import * as THREE from "../vendor/three/three.module.js";
 
-const W = 1024;
-const H = 512;
+// 8:3, the face's shape (chunks.js BOARD), sharp up close.
+const W = 2048;
+const H = 768;
 /// How long the boards show your milestone, ms.
 const MILESTONE_MS = 60_000;
+const NAVY = "#0b2140";
+const GOLD = "#f2a541";
 
 export class BillboardArt {
   constructor(aniso = 1) {
@@ -51,29 +54,30 @@ export class BillboardArt {
     if (this.logo.complete && this.logo.naturalWidth > 0) g.drawImage(this.logo, x, y, size, size);
   }
 
-  /// The logo on the left, "globegallop.fun" on the right.
+  /// White with a gold frame, so it reads from far away: the logo on the
+  /// left, "globegallop.fun" big on the right in navy and gold.
   drawBrand(g) {
-    const bg = g.createLinearGradient(0, 0, 0, H);
-    bg.addColorStop(0, "#173f73");
-    bg.addColorStop(1, "#0b2140");
-    g.fillStyle = bg;
+    g.fillStyle = "#ffffff";
     g.fillRect(0, 0, W, H);
-    frame(g);
-    this.drawLogo(g, 40, 56, 400);
+    frame(g, GOLD);
+    this.drawLogo(g, 70, 84, 600);
+    const left = 720;
+    const room = W - left - 80;
     g.textBaseline = "middle";
+    g.textAlign = "left";
     const name = "globegallop";
     const tld = ".fun";
-    const size = fit(g, name + tld, 540, 120, 800);
-    const total = g.measureText(name + tld).width;
-    const x = 450 + (540 - total) / 2;
-    g.fillStyle = "#ffffff";
-    g.fillText(name, x, H / 2 - 20);
-    g.fillStyle = "#f2a541";
-    g.fillText(tld, x + g.measureText(name).width, H / 2 - 20);
-    g.font = `600 ${Math.round(size * 0.32)}px system-ui, sans-serif`;
-    g.fillStyle = "rgba(255,255,255,0.75)";
+    const size = fit(g, name + tld, room, 300, 900);
+    const x = left + (room - g.measureText(name + tld).width) / 2;
+    const y = H / 2 - 40;
+    g.fillStyle = NAVY;
+    g.fillText(name, x, y);
+    g.fillStyle = GOLD;
+    g.fillText(tld, x + g.measureText(name).width, y);
+    g.font = `700 ${Math.round(size * 0.36)}px system-ui, sans-serif`;
+    g.fillStyle = NAVY;
     g.textAlign = "center";
-    g.fillText("ride around the world", 450 + 270, H / 2 + size * 0.62);
+    g.fillText("ride around the world", left + room / 2, y + size * 0.85);
     g.textAlign = "left";
   }
 
@@ -81,31 +85,32 @@ export class BillboardArt {
   drawMilestone(g, { km, name }) {
     const bg = g.createLinearGradient(0, 0, 0, H);
     bg.addColorStop(0, "#ffd36b");
-    bg.addColorStop(1, "#f2a541");
+    bg.addColorStop(1, GOLD);
     g.fillStyle = bg;
     g.fillRect(0, 0, W, H);
-    frame(g);
+    frame(g, NAVY);
     g.textAlign = "center";
     g.textBaseline = "middle";
     g.fillStyle = "#3a2208";
-    fit(g, name || "Milestone!", 760, 90, 700);
-    g.fillText(name || "Milestone!", W / 2, 120);
+    fit(g, name || "Milestone!", 1500, 170, 800);
+    g.fillText(name || "Milestone!", W / 2, 180);
     g.fillStyle = "#1b1410";
-    fit(g, `${km.toLocaleString("en")} km`, 860, 220, 900);
-    g.fillText(`${km.toLocaleString("en")} km`, W / 2, 300);
-    this.drawLogo(g, W - 130, H - 130, 100);
-    g.font = "700 34px system-ui, sans-serif";
+    const kmText = `${km.toLocaleString("en")} km`;
+    fit(g, kmText, 1700, 340, 900);
+    g.fillText(kmText, W / 2, 450);
+    this.drawLogo(g, W - 230, H - 230, 170);
+    g.font = "800 64px system-ui, sans-serif";
     g.fillStyle = "#3a2208";
     g.textAlign = "left";
-    g.fillText("globegallop.fun", 40, H - 60);
+    g.fillText("globegallop.fun", 80, H - 100);
   }
 }
 
-/// A light inner border, so boards read as boards from far away.
-function frame(g) {
-  g.strokeStyle = "rgba(255,255,255,0.55)";
-  g.lineWidth = 10;
-  g.strokeRect(14, 14, W - 28, H - 28);
+/// A thick border in `color`, so boards read as boards from far away.
+function frame(g, color) {
+  g.strokeStyle = color;
+  g.lineWidth = 44;
+  g.strokeRect(22, 22, W - 44, H - 44);
 }
 
 /// Sets the largest bold font up to `max` px at which `text` fits `width`;
