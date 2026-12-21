@@ -600,9 +600,12 @@ impl Featured {
                 public
             }
         };
-        let seat = match account {
-            Some(account) => self.seat_of(account, now).await?,
-            None => None,
+        let (seat, agreed) = match account {
+            Some(account) => (
+                self.seat_of(account, now).await?,
+                self.agreed(account).await?,
+            ),
+            None => (None, false),
         };
         let mut body = (*public).clone();
         for race in body["races"].as_array_mut().into_iter().flatten() {
@@ -615,8 +618,34 @@ impl Featured {
             line.as_object_mut().map(|l| l.remove("account"));
         }
         body["seat"] = seat.into();
+        body["agreed"] = agreed.into();
         body["now_ms"] = (now * 1000).into(); // the pages set their clocks by it
         Ok(body)
+    }
+
+    /// Has `account` agreed to be shown on airace.fun (a seat needs it)?
+    pub async fn agreed(&self, account: i64) -> Result<bool> {
+        let at: Option<(Option<i64>,)> = sqlx::query_as(
+            "SELECT extract(epoch FROM shown_on_airace_at)::bigint FROM accounts WHERE id = $1",
+        )
+        .bind(account)
+        .fetch_optional(&self.db)
+        .await?;
+        Ok(at.is_some_and(|(at,)| at.is_some()))
+    }
+
+    /// `account` agrees that its display name and hourly-race record are
+    /// shown on airace.fun (kept: asked once).
+    pub async fn agree(&self, account: i64, now: i64) -> Result<()> {
+        sqlx::query(
+            "UPDATE accounts SET shown_on_airace_at = to_timestamp($2)
+             WHERE id = $1 AND shown_on_airace_at IS NULL",
+        )
+        .bind(account)
+        .bind(now)
+        .execute(&self.db)
+        .await?;
+        Ok(())
     }
 
     /// The race `account` has a seat in, still to come or on.
@@ -740,7 +769,8 @@ impl Featured {
             .collect();
         let accounts = riders_in(&results);
         let names: Vec<(i64, String)> = sqlx::query_as(
-            "SELECT id, display_name FROM accounts WHERE id = ANY($1) AND display_name IS NOT NULL",
+            "SELECT id, display_name FROM accounts
+             WHERE id = ANY($1) AND display_name IS NOT NULL AND shown_on_airace_at IS NOT NULL",
         )
         .bind(&accounts)
         .fetch_all(&self.db)
@@ -904,6 +934,9 @@ pub struct SeatBody {
     /// One email when the room opens, to this address (the account's own).
     #[serde(default)]
     remind: Option<String>,
+    /// Agrees to be shown on airace.fun (needed once, before the first seat).
+    #[serde(default)]
+    agree: bool,
 }
 
 /// `POST /featured/seat`: a seat in that race (and a reminder, if asked).
@@ -915,6 +948,19 @@ pub async fn take_seat(
     Json(body): Json<SeatBody>,
 ) -> Result<Response, ApiError> {
     let auth = &app.auth;
+    let server = |e: sqlx::Error| {
+        warn!("hourly race seats: {e}");
+        ApiError::Server
+    };
+    // No consent, no seat.
+    if body.agree {
+        auth.featured
+            .agree(account.id, now())
+            .await
+            .map_err(server)?;
+    } else if !auth.featured.agreed(account.id).await.map_err(server)? {
+        return Err(ApiError::NeedsConsent);
+    }
     let remind = match body.remind.as_deref() {
         Some(raw) => {
             let email = normalize_email(raw).ok_or(ApiError::BadEmail)?;
@@ -1111,6 +1157,9 @@ mod tests {
             line("R2", false, Some(2), None),
         ];
         f.finish(first, &results).await.unwrap();
+        for account in [4, 2] {
+            f.agree(account, NOON).await.unwrap();
+        }
         let s = f.schedule(NOON + 3600 + 900, Some(4)).await.unwrap();
         let done = &s["results"][0];
         assert_eq!(done["id"], first);
@@ -1137,6 +1186,18 @@ mod tests {
             (Some(1), Some(1))
         );
         assert_eq!(riders[0]["form"], json!([2]));
+        // Who hasn't agreed to be shown never is.
+        sqlx::query("UPDATE accounts SET shown_on_airace_at = NULL WHERE id = 2")
+            .execute(&f.db)
+            .await
+            .unwrap();
+        f.forget();
+        let s = f.schedule(NOON + 3600 + 900, Some(4)).await.unwrap();
+        assert_eq!(s["riders"].as_array().unwrap().len(), 1);
+        assert_eq!(
+            (s["agreed"].clone(), f.agreed(2).await.unwrap()),
+            (true.into(), false)
+        );
         assert_eq!(s["seat"], Value::Null, "the seat is free for another race");
     }
 

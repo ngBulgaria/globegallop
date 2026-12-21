@@ -19,6 +19,7 @@ const ERRORS = {
   signed_out: "Sign in on your Profile to take a seat.",
   bad_email: "That doesn't look like an email address.",
   not_your_email: "That isn't the address you signed in with: the reminder only goes to that one.",
+  needs_consent: "A seat needs your consent to be shown on airace.fun: tick the box below.",
 };
 /// The seat's banners while riding the endless road, minutes before the start.
 const BANNERS_AT_MIN = [10, 2];
@@ -75,6 +76,7 @@ function render() {
   const signedIn = Boolean(app.account?.signedIn);
   $("hourly-remind-box").hidden = !signedIn || !schedule;
   $("hourly-email").hidden = !$("hourly-remind").checked;
+  $("hourly-agree-row").hidden = Boolean(schedule?.agreed);
   if (!schedule) {
     $("hourly").replaceChildren();
     $("hourly-next").textContent = options.forceOffline ? "" : "Can't reach the server.";
@@ -152,7 +154,15 @@ async function seat(path, race) {
     return render();
   }
   const body = { race };
-  if (path === "featured/seat" && $("hourly-remind").checked) body.remind = $("hourly-email").value;
+  if (path === "featured/seat") {
+    // No consent, no seat (asked once: the server keeps it).
+    if (!schedule?.agreed && !$("hourly-agree").checked) {
+      message = ERRORS.needs_consent;
+      return render();
+    }
+    if (!schedule?.agreed) body.agree = true;
+    if ($("hourly-remind").checked) body.remind = $("hourly-email").value;
+  }
   const r = await api("POST", path, body);
   if (r.ok && r.data.remind) message = "Seat taken: you'll get one email when its room opens.";
   else message = r.ok ? "" : ERRORS[r.data.error] ?? (r.status === 0 ? "Can't reach the server." : "Something went wrong.");

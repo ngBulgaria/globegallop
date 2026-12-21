@@ -190,12 +190,15 @@
           </div>
           <h3>Hourly race</h3>
           <p class="page-note">12 horses at the top of every hour, around the clock: AI riders, and up to 6 people with a
-            seat. Take a seat in one of the races to come (signed in), or watch the one on now. With a seat, your name
-            and your hourly-race record (races, wins, places) are shown on airace.fun, where people bet on the races.</p>
+            seat. Take a seat in one of the races to come (signed in), or watch the one on now. Riders with a seat are
+            shown on airace.fun, where people bet on the races, with their name and hourly-race record (races, wins,
+            places): no consent, no seat.</p>
           <p id="hourly-next" class="page-note" aria-live="polite"></p>
           <ul id="hourly" class="board"></ul>
           <button id="hourly-all" class="menu-btn" type="button" hidden>All 24</button>
           <div id="hourly-remind-box" class="hourly-remind" hidden>
+            <label id="hourly-agree-row"><input id="hourly-agree" type="checkbox"> Show my name and hourly-race record on
+              airace.fun (a seat needs it; asked once)</label>
             <label><input id="hourly-remind" type="checkbox"> Email me when the room of my race opens</label>
             <input id="hourly-email" type="email" placeholder="The address you signed in with" autocomplete="email"
               inputmode="email" spellcheck="false" autocapitalize="off" hidden>

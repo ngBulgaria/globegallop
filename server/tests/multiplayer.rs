@@ -1116,6 +1116,68 @@ async fn email_sign_in_locks_a_name() {
     );
 }
 
+/// The hourly race's seats (M30): no consent to be shown on airace.fun, no
+/// seat; asked once; a reminder only to the address the account signs in with.
+#[tokio::test]
+async fn a_seat_needs_consent_once_and_reminders_go_only_to_your_own_address() {
+    let server = start(Config::default()).await;
+    let ada = sign_in(&server, "ada@example.com").await;
+    let cookie = Some(ada.as_str());
+    server
+        .auth
+        .featured
+        .plan(gallop_server::featured::now())
+        .await
+        .unwrap();
+    let (status, _, body) = http(server.addr, "GET", "/featured", None, cookie).await;
+    assert_eq!(status, 200);
+    let schedule: serde_json::Value = serde_json::from_str(&body).unwrap();
+    assert_eq!(schedule["agreed"], false);
+    let race = schedule["races"][2]["id"].as_i64().unwrap();
+    let seat = |extra: &str| format!(r#"{{"race":{race}{extra}}}"#);
+
+    let (status, _, body) = http(
+        server.addr,
+        "POST",
+        "/featured/seat",
+        Some(&seat("")),
+        cookie,
+    )
+    .await;
+    assert_eq!(
+        (status, body.contains("needs_consent")),
+        (400, true),
+        "{body}"
+    );
+    let (status, _, body) = http(server.addr, "GET", "/featured", None, cookie).await;
+    assert!(
+        status == 200 && body.contains(r#""seat":null"#),
+        "no seat: {body}"
+    );
+
+    // Agreeing, with a reminder to someone else's address: no seat yet.
+    let other = seat(r#","agree":true,"remind":"bo@example.com""#);
+    let (status, _, body) = http(server.addr, "POST", "/featured/seat", Some(&other), cookie).await;
+    assert_eq!(
+        (status, body.contains("not_your_email")),
+        (400, true),
+        "{body}"
+    );
+    // Agreed once: not asked again.
+    let mine = seat(r#","remind":"Ada@Example.com""#);
+    let (status, _, body) = http(server.addr, "POST", "/featured/seat", Some(&mine), cookie).await;
+    assert_eq!(status, 200, "{body}");
+    let (_, _, body) = http(server.addr, "GET", "/featured", None, cookie).await;
+    let schedule: serde_json::Value = serde_json::from_str(&body).unwrap();
+    assert_eq!(
+        (schedule["agreed"].clone(), schedule["seat"].as_i64()),
+        (true.into(), Some(race))
+    );
+    // Without signing in: no seat at all.
+    let (status, _, _) = http(server.addr, "POST", "/featured/seat", Some(&seat("")), None).await;
+    assert_eq!(status, 401);
+}
+
 #[tokio::test]
 async fn sign_in_rejects_bad_codes_and_addresses() {
     let server = start(config(0)).await;
