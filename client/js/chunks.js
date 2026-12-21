@@ -23,10 +23,11 @@ import {
 } from "./nature.js";
 
 export const CHUNK_SEGS = 20;
-/// Billboard size (M16 C): face width and height, how high its bottom edge
-/// stands, and how far it turns from facing the road toward the riders
-/// coming (so it reads on the way up to it), radians.
-const BOARD = { w: 9, h: 4.5, lift: 3, turn: 0.45 };
+/// Billboard size (M16 C; 2026-12-21 "way bigger": was 9 × 4.5 m, 3 m up):
+/// face width and height (8:3, billboards.js), how high its bottom edge
+/// stands, how far it turns from facing the road toward the riders coming
+/// (so it reads on the way up to it), radians, and its legs (across the face).
+const BOARD = { w: 16, h: 6, lift: 3.5, turn: 0.45, legs: [-5.5, 0, 5.5] };
 const MAX_CHUNKS = 48;
 export const BUILD_NOW = 160; // m: chunks closer than this are built at once (unless the picture is covered)
 const BUILD_SOON = 500; // m: chunks closer than this get more time a frame
@@ -596,10 +597,9 @@ export class ChunkBuilder {
       b.add(BOX, { x: p.x - nx * 0.12, y: (y0 + y1) / 2, z: p.z - nz * 0.12,
         sx: BOARD.w + 0.5, sy: BOARD.h + 0.5, sz: 0.2, yaw }, back);
       const top = y0 + BOARD.h / 2;
-      for (const k of [-1, 1]) {
-        const off = k * (hw - 1.2);
-        b.add(BOX, { x: p.x + ux * off - nx * 0.35, y: (ground - 0.5 + top) / 2, z: p.z + uz * off - nz * 0.35,
-          sx: 0.3, sy: top - ground + 0.5, sz: 0.3, yaw }, steel);
+      for (const off of BOARD.legs) {
+        b.add(BOX, { x: p.x + ux * off - nx * 0.4, y: (ground - 0.5 + top) / 2, z: p.z + uz * off - nz * 0.4,
+          sx: 0.4, sy: top - ground + 0.5, sz: 0.4, yaw }, steel);
       }
     }
     return geometry({ pos, nor, uv });

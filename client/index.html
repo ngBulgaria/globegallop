@@ -145,6 +145,15 @@
   <!-- The main menu, over the 3D scene. Upright: title on top, card at the
        bottom; sideways: title left, card right (game.css). The card shows
        one page at a time (menu.js); data-page opens one. -->
+  <!-- The broadcast's cameras (tv.js, ?tv only): Auto cuts between them. -->
+  <div id="tv-cams" class="tv-cams" role="group" aria-label="Camera" hidden>
+    <button type="button" data-cam="auto">Auto</button>
+    <button type="button" data-cam="0" title="Overhead">1</button>
+    <button type="button" data-cam="1" title="Tower">2</button>
+    <button type="button" data-cam="2" title="High chase">3</button>
+  </div>
+  <p id="tv-over" class="tv-over" hidden>The race is over.</p>
+
   <div id="start">
     <div class="menu">
       <header class="brand">

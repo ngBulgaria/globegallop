@@ -1,0 +1,51 @@
+// The broadcast (M30 E3): this page as airace.fun's front page shows it, in a
+// frame, with ?tv#race=CODE. It joins that race's room as a watcher (the
+// room page counts down to the start), then watches the race from three
+// cameras up high (render.js placeBroadcast, camera.js Director): Auto cuts
+// between them, 1 2 3 hold one. No menus, no controls, no sound; game.css
+// hides the rest (`html.tv`). When the room is gone it tells the front page,
+// which shows the schedule again.
+
+import { app, $, options } from "./app.js";
+import { typing } from "./input.js";
+
+/// Tells the page around us (airace.fun's, the same site) that the race is over.
+function over() {
+  $("tv-over").hidden = false;
+  if (window.parent !== window) window.parent.postMessage({ type: "tv-over" }, location.origin);
+}
+
+function renderCams() {
+  const now = app.renderer.cameraNow;
+  for (const b of $("tv-cams").children) {
+    const auto = b.dataset.cam === "auto";
+    const on = now ? (auto ? now.auto : !now.auto && Number(b.dataset.cam) === now.index) : auto;
+    b.setAttribute("aria-pressed", String(on));
+  }
+}
+
+function pick(cam) {
+  app.renderer.pickCamera(cam === "auto" ? null : Number(cam));
+  renderCams();
+}
+
+export function setupTv() {
+  if (!options.tv) return;
+  document.documentElement.classList.add("tv");
+  $("tv-cams").hidden = false;
+  for (const b of $("tv-cams").children) b.addEventListener("click", () => pick(b.dataset.cam));
+  addEventListener("keydown", (e) => {
+    if (typing(e) || e.repeat) return;
+    if (e.key === "0") pick("auto");
+    else if (["1", "2", "3"].includes(e.key)) pick(String(Number(e.key) - 1));
+  });
+  renderCams();
+  // Out of the room (the race is over and its room closed): the menu has
+  // moved to another page.
+  const check = () => {
+    if (!location.hash.startsWith("#race=")) over();
+  };
+  addEventListener("hashchange", check);
+  addEventListener("popstate", check);
+  check();
+}
