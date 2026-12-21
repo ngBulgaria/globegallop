@@ -552,3 +552,27 @@ pub const FEATURED_FIELD_FIXED_S: u32 = 600;
 /// An hourly race ends this long after GO whatever happens, seconds, so it
 /// is over before the next one's field is fixed (42 km take about 33 min).
 pub const FEATURED_LIMIT_S: f32 = 45.0 * 60.0;
+
+// ---- Play money and bets on the hourly race (M30 D) -----------------------------
+
+/// Coins a wallet starts with.
+pub const BET_START_COINS: i64 = 1000;
+/// Once a day (UTC) a wallet with less is topped up to this.
+pub const BET_TOPUP_COINS: i64 = 100;
+/// The house's margin: a coefficient pays this share less than the chance
+/// it was worked out from would be worth.
+pub const BET_MARGIN: f32 = 0.08;
+/// The odds go by the runners' places in this many of the last hourly races
+/// (about four days).
+pub const BET_FORM_RACES: usize = 100;
+/// A runner counts as having ridden this many average races besides its own,
+/// so a new horse or person starts even and one race doesn't swing it.
+pub const BET_PRIOR_RACES: f32 = 10.0;
+/// Coins the house owes on an outcome (stakes × coefficients of the bets on
+/// it) that make its chance count double: money shortens what it pays.
+pub const BET_LIQUIDITY: f32 = 5000.0;
+/// Money shortens a coefficient to a third at most; it never lengthens one.
+pub const BET_SHORTEN_MAX: f32 = 3.0;
+/// Coefficients stay within these.
+pub const BET_COEF_MIN: f32 = 1.01;
+pub const BET_COEF_MAX: f32 = 1000.0;

@@ -40,6 +40,7 @@ use tracing::{info, warn};
 use crate::AppState;
 use crate::accounts::normalize_email;
 use crate::api_error::{ApiError, reply};
+use crate::bets::{self, Refund};
 use crate::game_task::{Command, GameHandle};
 use crate::locks::lock;
 use crate::mail::Mailer;
@@ -84,7 +85,7 @@ fn records(stable: &Stable, results: &[Value]) -> Vec<Value> {
 
 /// Where the rider that `this` picks out came in each race it rode (latest
 /// first).
-fn places(results: &[Value], this: impl Fn(&Value) -> bool) -> Vec<usize> {
+pub(crate) fn places(results: &[Value], this: impl Fn(&Value) -> bool) -> Vec<usize> {
     let place = |lines: &Value| Some(lines.as_array()?.iter().position(&this)? + 1);
     results.iter().filter_map(place).collect()
 }
@@ -273,8 +274,8 @@ impl From<SeatError> for ApiError {
 
 /// The schedule in the database.
 pub struct Featured {
-    db: PgPool,
-    stable: Stable,
+    pub(crate) db: PgPool,
+    pub(crate) stable: Stable,
     /// The schedule as everybody sees it and when it was worked out
     /// (seconds): every page asks for it often.
     cache: Mutex<Option<(i64, Arc<Value>)>>,
@@ -290,7 +291,7 @@ impl Featured {
     }
 
     /// Something changed: the next page gets a new schedule.
-    fn forget(&self) {
+    pub(crate) fn forget(&self) {
         *lock(&self.cache) = None;
     }
 
@@ -350,18 +351,24 @@ impl Featured {
             &["planned", "fixed"]
         };
         let states: Vec<String> = states.iter().map(|s| s.to_string()).collect();
-        let done = sqlx::query(
+        let mut tx = self.db.begin().await?;
+        let void: Vec<(i64,)> = sqlx::query_as(
             "UPDATE featured_races SET state = 'void'
-             WHERE state = ANY($2) AND starts_at < to_timestamp($1)",
+             WHERE state = ANY($2) AND starts_at < to_timestamp($1) RETURNING id",
         )
         .bind(before)
         .bind(&states)
-        .execute(&self.db)
+        .fetch_all(&mut *tx)
         .await?;
-        if done.rows_affected() > 0 {
+        // Every bet on them comes back.
+        for &(race,) in &void {
+            bets::refund(&mut tx, race, Refund::All, before).await?;
+        }
+        tx.commit().await?;
+        if !void.is_empty() {
             self.forget();
         }
-        Ok(done.rows_affected())
+        Ok(void.len() as u64)
     }
 
     /// Fixes the field of every race within [`FEATURED_FIELD_FIXED_S`] of its
@@ -376,7 +383,7 @@ impl Featured {
         .fetch_all(&self.db)
         .await?;
         for (id,) in to_fix {
-            self.fix(id).await?;
+            self.fix(id, now).await?;
         }
         let fixed: Vec<(i64, i64, i32, i32, i64, String)> = sqlx::query_as(
             "SELECT id, extract(epoch FROM starts_at)::bigint, laps, lap_km, seed, field::text
@@ -395,7 +402,7 @@ impl Featured {
 
     /// Seats close: the people in the race, and which horses make way for
     /// them, are set for good.
-    async fn fix(&self, id: i64) -> Result<()> {
+    async fn fix(&self, id: i64, now: i64) -> Result<()> {
         let mut tx = self.db.begin().await?;
         let race: Option<(i64,)> = sqlx::query_as(
             "SELECT extract(epoch FROM starts_at)::bigint FROM featured_races
@@ -407,8 +414,8 @@ impl Featured {
         let Some((starts_at,)) = race else {
             return Ok(());
         };
-        let seated: Vec<(i64, Option<String>)> = sqlx::query_as(
-            "SELECT s.account_id, a.display_name FROM featured_seats s
+        let seated: Vec<(i64, i64, Option<String>)> = sqlx::query_as(
+            "SELECT s.id, s.account_id, a.display_name FROM featured_seats s
              JOIN accounts a ON a.id = s.account_id
              WHERE s.race_id = $1 ORDER BY s.taken_at, s.account_id LIMIT $2",
         )
@@ -417,15 +424,13 @@ impl Featured {
         .fetch_all(&mut *tx)
         .await?;
         let last_out = last_out(&mut *tx).await?;
-        let out = make_way(
-            seated.len(),
-            &[0; FEATURED_HORSES],
-            &last_out,
-            (starts_at / 3600) as u64,
-        );
+        let backed = bets::backed(&mut tx, id, &self.stable).await?;
+        let out = make_way(seated.len(), &backed, &last_out, (starts_at / 3600) as u64);
         let horses: Vec<usize> = (0..FEATURED_HORSES).filter(|h| !out.contains(h)).collect();
         let seats: Vec<Value> = (seated.iter().zip(&out))
-            .map(|((account, name), horse)| json!({ "account": account, "name": name, "horse": horse }))
+            .map(|((seat, account, name), horse)| {
+                json!({ "seat": seat, "account": account, "name": name, "horse": horse })
+            })
             .collect();
         let field = json!({ "horses": horses, "seats": seats, "out": out });
         sqlx::query("UPDATE featured_races SET state = 'fixed', field = $2::json WHERE id = $1")
@@ -433,6 +438,9 @@ impl Featured {
             .bind(field.to_string())
             .execute(&mut *tx)
             .await?;
+        // Bets on the horses that made way come back.
+        let keys = bets::field_keys(&field, &self.stable);
+        bets::refund(&mut tx, id, Refund::NotIn(&keys), now).await?;
         tx.commit().await?;
         self.forget();
         info!(race = id, people = seated.len(), "hourly race: field fixed");
@@ -464,14 +472,23 @@ impl Featured {
                 })
             })
             .collect();
-        sqlx::query(
+        let mut tx = self.db.begin().await?;
+        let over: Option<(Option<String>,)> = sqlx::query_as(
             "UPDATE featured_races SET state = 'over', results = $2::json
-             WHERE id = $1 AND state <> 'over'",
+             WHERE id = $1 AND state <> 'over' RETURNING field::text",
         )
         .bind(id)
         .bind(Value::from(lines).to_string())
-        .execute(&self.db)
+        .fetch_optional(&mut *tx)
         .await?;
+        // The bets still open are paid out (those of a race taken for void
+        // meanwhile came back then).
+        if let Some((field,)) = over {
+            let field = field.and_then(|f| serde_json::from_str(&f).ok());
+            let field = field.unwrap_or_default();
+            bets::settle(&mut tx, id, &field, results, now()).await?;
+        }
+        tx.commit().await?;
         self.forget();
         info!(race = id, "hourly race over");
         Ok(())
@@ -517,6 +534,8 @@ impl Featured {
         .bind(now)
         .execute(&mut *tx)
         .await?;
+        // A rider bets only on themselves: what they had on the race comes back.
+        bets::refund(&mut tx, race, Refund::Of(account), now).await?;
         tx.commit().await?;
         self.forget();
         Ok(())
@@ -526,14 +545,19 @@ impl Featured {
     pub async fn give_up(&self, account: i64, race: i64, now: i64) -> Result<(), SeatError> {
         let mut tx = self.db.begin().await?;
         lock_open(&mut tx, race, now).await?;
-        let done = sqlx::query("DELETE FROM featured_seats WHERE race_id = $1 AND account_id = $2")
-            .bind(race)
-            .bind(account)
-            .execute(&mut *tx)
-            .await?;
-        if done.rows_affected() == 0 {
+        let seat: Option<(i64,)> = sqlx::query_as(
+            "DELETE FROM featured_seats WHERE race_id = $1 AND account_id = $2 RETURNING id",
+        )
+        .bind(race)
+        .bind(account)
+        .fetch_optional(&mut *tx)
+        .await?;
+        let Some((seat,)) = seat else {
             return Err(SeatError::NoSeat);
-        }
+        };
+        // The bets on them come back.
+        let key = bets::seat_key(seat);
+        bets::refund(&mut tx, race, Refund::Naming(&key), now).await?;
         tx.commit().await?;
         self.forget();
         Ok(())
@@ -658,22 +682,26 @@ impl Featured {
             .bind(account)
             .execute(&mut *tx)
             .await?;
-        sqlx::query(
+        let gone: Vec<(i64, i64)> = sqlx::query_as(
             "DELETE FROM featured_seats s USING featured_races r
              WHERE s.race_id = r.id AND s.account_id = $1 AND r.state = 'planned'
-             AND r.starts_at > to_timestamp($2)",
+             AND r.starts_at > to_timestamp($2) RETURNING s.race_id, s.id",
         )
         .bind(account)
         .bind(now + FEATURED_FIELD_FIXED_S as i64)
-        .execute(&mut *tx)
+        .fetch_all(&mut *tx)
         .await?;
+        for (race, seat) in gone {
+            let key = bets::seat_key(seat);
+            bets::refund(&mut tx, race, Refund::Naming(&key), now).await?;
+        }
         tx.commit().await?;
         self.forget();
         Ok(())
     }
 
     /// The race `account` has a seat in, still to come or on.
-    async fn seat_of(&self, account: i64, now: i64) -> Result<Option<i64>> {
+    pub(crate) async fn seat_of(&self, account: i64, now: i64) -> Result<Option<i64>> {
         let seat: Option<(i64,)> = sqlx::query_as(
             "SELECT s.race_id FROM featured_seats s JOIN featured_races r ON r.id = s.race_id
              WHERE s.account_id = $1 AND r.state IN ('planned', 'fixed', 'running')
@@ -711,6 +739,7 @@ impl Featured {
         .fetch_all(&self.db)
         .await?;
         let last = last_out(&self.db).await?;
+        let backed = bets::backed_all(&self.db, &ids, &self.stable).await?;
         let done: Vec<(i64, i64, i32, i32, String)> = sqlx::query_as(
             "SELECT id, extract(epoch FROM starts_at)::bigint, laps, lap_km, results::text
              FROM featured_races WHERE state = 'over' AND results IS NOT NULL
@@ -751,8 +780,8 @@ impl Featured {
                 let here: Vec<&(i64, i64, Option<String>)> =
                     seats.iter().filter(|s| s.0 == id).collect();
                 let (horses, people): (Vec<usize>, Vec<Value>) = if state == "planned" {
-                    let out =
-                        make_way(here.len(), &[0; FEATURED_HORSES], &last, (at / 3600) as u64);
+                    let money = backed.get(&id).unwrap_or(&[0; FEATURED_HORSES]);
+                    let out = make_way(here.len(), money, &last, (at / 3600) as u64);
                     let horses = (0..FEATURED_HORSES).filter(|h| !out.contains(h)).collect();
                     (horses, here.iter().map(|s| json!(s.2)).collect())
                 } else {
@@ -860,7 +889,9 @@ async fn lock_open(
 
 /// When each horse last made way for a person (seconds), from the races of
 /// the last two days.
-async fn last_out<'e>(db: impl sqlx::PgExecutor<'e>) -> Result<[Option<i64>; FEATURED_HORSES]> {
+pub(crate) async fn last_out<'e>(
+    db: impl sqlx::PgExecutor<'e>,
+) -> Result<[Option<i64>; FEATURED_HORSES]> {
     let rows: Vec<(i64, String)> = sqlx::query_as(
         "SELECT extract(epoch FROM starts_at)::bigint, field::text FROM featured_races
          WHERE field IS NOT NULL ORDER BY starts_at DESC LIMIT 48",

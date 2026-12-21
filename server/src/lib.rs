@@ -3,6 +3,7 @@
 pub mod accounts;
 pub mod api_error;
 pub mod auth;
+pub mod bets;
 pub mod compress;
 pub mod config;
 pub mod connection;
@@ -14,6 +15,7 @@ pub mod handover;
 pub mod limits;
 pub mod locks;
 pub mod mail;
+pub mod odds;
 pub mod race_run;
 pub mod request;
 pub mod rooms;
@@ -96,7 +98,8 @@ pub const SECURITY_HEADERS: [(&str, &str); 5] = [
 
 /// `/ws` is the game connection, `/healthz` the health check, `/riders` who
 /// is in the game (the watch search), `/races` the open race rooms,
-/// `/featured` the hourly race's schedule and seats (see [`featured`]), `/auth`,
+/// `/featured` the hourly race's schedule and seats (see [`featured`]), `/bets`
+/// play money and bets on it (see [`bets`]), `/auth`,
 /// `/account` and `/names` the sign-in API and `/leaderboard` and `/totals`
 /// (the About page) the numbers kept for them (see [`auth`]), `/sw.js` the
 /// service worker (see [`sw`]); everything else is served from `client_dir`,
@@ -127,6 +130,9 @@ pub fn app(game: GameHandle, auth: Arc<Auth>, config: &Config) -> Router {
         .route("/featured/seat", post(featured::take_seat))
         .route("/featured/give-up", post(featured::give_up))
         .route("/featured/consent", post(featured::consent))
+        .route("/bets", get(bets::mine).post(bets::place))
+        .route("/bets/odds", get(bets::race_odds))
+        .route("/bets/quote", post(bets::quote))
         // Sign-in requests are tiny.
         .layer(DefaultBodyLimit::max(4096))
         .with_state(state.clone())
