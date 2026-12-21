@@ -68,31 +68,54 @@ const FORM_RACES: usize = 5;
 /// Each horse's record from races' results (latest first; each in place
 /// order, horses by number).
 fn records(stable: &Stable, results: &[Value]) -> Vec<Value> {
-    let places = |number: u32| -> Vec<usize> {
-        let place = |lines: &Value| {
-            let lines = lines.as_array()?;
-            let at = lines
-                .iter()
-                .position(|l| l["horse"].as_u64() == Some(number as u64))?;
-            Some(at + 1)
-        };
-        results.iter().filter_map(place).collect()
-    };
     (stable.iter())
         .map(|h| {
-            let places = places(h.number);
-            json!({
-                "number": h.number,
-                "name": h.name,
-                "strategy": h.strategy.name(),
-                "settings": h.settings,
-                "races": places.len(),
-                "wins": places.iter().filter(|&&p| p == 1).count(),
-                "top3": places.iter().filter(|&&p| p <= 3).count(),
-                "form": places.iter().take(FORM_RACES).collect::<Vec<_>>(),
-            })
+            let horse = |l: &Value| l["horse"].as_u64() == Some(h.number as u64);
+            let mut record = record(&places(results, horse));
+            record["number"] = h.number.into();
+            record["name"] = h.name.clone().into();
+            record["strategy"] = h.strategy.name().into();
+            record["settings"] = json!(h.settings);
+            record
         })
         .collect()
+}
+
+/// Where the rider that `this` picks out came in each race it rode (latest
+/// first).
+fn places(results: &[Value], this: impl Fn(&Value) -> bool) -> Vec<usize> {
+    let place = |lines: &Value| Some(lines.as_array()?.iter().position(&this)? + 1);
+    results.iter().filter_map(place).collect()
+}
+
+/// A record from places, latest first: races, wins, top 3, the average
+/// place (tenths; `null` before the first race) and form.
+fn record(places: &[usize]) -> Value {
+    let average = (!places.is_empty()).then(|| {
+        let sum: usize = places.iter().sum();
+        (sum * 10 / places.len()) as f64 / 10.0
+    });
+    json!({
+        "races": places.len(),
+        "average": average,
+        "wins": places.iter().filter(|&&p| p == 1).count(),
+        "top3": places.iter().filter(|&&p| p <= 3).count(),
+        "form": places.iter().take(FORM_RACES).collect::<Vec<_>>(),
+    })
+}
+
+/// The accounts that rode in these results, each once, latest first.
+fn riders_in(results: &[Value]) -> Vec<i64> {
+    let mut accounts: Vec<i64> = Vec::new();
+    let lines = results
+        .iter()
+        .flat_map(|r| r.as_array().into_iter().flatten());
+    for account in lines.filter_map(|l| l["account"].as_i64()) {
+        if !accounts.contains(&account) {
+            accounts.push(account);
+        }
+    }
+    accounts
 }
 
 /// Every length an hourly race can have: (laps, lap km), laps of whole road
@@ -692,15 +715,18 @@ impl Featured {
                 json!({ "id": id, "starts_at_ms": at * 1000, "laps": laps, "lap_km": lap_km, "lines": lines })
             })
             .collect();
-        let stable = self.records().await?;
+        let (stable, riders) = self.records().await?;
         Ok(json!({
-            "now_ms": now * 1000, "races": races, "results": results, "stable": stable,
+            "now_ms": now * 1000, "races": races, "results": results, "stable": stable, "riders": riders,
         }))
     }
 
-    /// Every horse with its record from the last [`RECORD_RACES`] races:
-    /// races, wins, top 3, and its last [`FORM_RACES`] places, latest first.
-    pub async fn records(&self) -> Result<Vec<Value>> {
+    /// The horses' and the people's records from the last [`RECORD_RACES`]
+    /// races: races, wins, top 3, and the last [`FORM_RACES`] places, latest
+    /// first. People by their display name now (taking a seat means being
+    /// shown), only the hourly races (nothing of the game's own stats), best
+    /// first; no account ids.
+    pub async fn records(&self) -> Result<(Vec<Value>, Vec<Value>)> {
         let rows: Vec<(String,)> = sqlx::query_as(
             "SELECT results::text FROM featured_races WHERE state = 'over' AND results IS NOT NULL
              ORDER BY starts_at DESC LIMIT $1",
@@ -712,7 +738,29 @@ impl Featured {
             .iter()
             .filter_map(|(r,)| serde_json::from_str(r).ok())
             .collect();
-        Ok(records(&self.stable, &results))
+        let accounts = riders_in(&results);
+        let names: Vec<(i64, String)> = sqlx::query_as(
+            "SELECT id, display_name FROM accounts WHERE id = ANY($1) AND display_name IS NOT NULL",
+        )
+        .bind(&accounts)
+        .fetch_all(&self.db)
+        .await?;
+        let mut people: Vec<Value> = (names.into_iter())
+            .map(|(account, name)| {
+                let theirs = |l: &Value| l["account"].as_i64() == Some(account);
+                let mut record = record(&places(&results, theirs));
+                record["name"] = name.into();
+                record
+            })
+            .collect();
+        // Best first: wins, top 3, then the better average place.
+        let key = |r: &Value| {
+            let n = |k: &str| r[k].as_u64().unwrap_or(0);
+            let average = (r["average"].as_f64().unwrap_or(99.0) * 10.0) as u64;
+            (std::cmp::Reverse((n("wins"), n("top3"))), average)
+        };
+        people.sort_by_key(key);
+        Ok((records(&self.stable, &results), people))
     }
 }
 
@@ -1080,6 +1128,15 @@ mod tests {
             (Some(1), json!([1]))
         );
         assert_eq!(s["stable"][0]["races"], 0, "Copper Comet didn't run");
+        // People: by their display name, with their hourly races only.
+        let riders = s["riders"].as_array().unwrap();
+        let names: Vec<&str> = riders.iter().map(|r| r["name"].as_str().unwrap()).collect();
+        assert_eq!(names, ["R4", "R2"], "the better record first");
+        assert_eq!(
+            (riders[0]["races"].as_u64(), riders[0]["top3"].as_u64()),
+            (Some(1), Some(1))
+        );
+        assert_eq!(riders[0]["form"], json!([2]));
         assert_eq!(s["seat"], Value::Null, "the seat is free for another race");
     }
 
