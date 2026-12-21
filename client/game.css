@@ -1052,3 +1052,10 @@ body.left-handed .actions {
   left: max(16px, env(safe-area-inset-left));
   grid-template-areas: "magic brake" "kick jump";
 }
+
+/* The hourly race's seat reminder (hourly.js). */
+.hourly-remind { display: flex; flex-direction: column; gap: 6px; margin: 10px 0 0; text-align: left; font-size: 14px; }
+.hourly-remind label { display: flex; align-items: center; gap: 8px; min-height: 36px; }
+.hourly-remind input[type="checkbox"] { width: 20px; height: 20px; }
+.hourly-remind input[type="email"] { min-height: 40px; padding: 6px 10px; border-radius: 10px; font: inherit; }
+.hourly-remind small { opacity: 0.65; font-size: 12px; }

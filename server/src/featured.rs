@@ -14,13 +14,17 @@
 //!
 //! [`spawn`] keeps the schedule and hands the game the races whose field is
 //! fixed; `/featured` is the schedule for the pages.
+//!
+//! Seat reminders (M30 A2): whoever asks when taking a seat gets one email
+//! when the room opens. The address (checked against the account's hash) is
+//! kept only until then, in `seat_reminders`, and never logged.
 
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use axum::Json;
 use axum::extract::State;
-use axum::http::StatusCode;
+use axum::http::{HeaderMap, StatusCode, header};
 use axum::response::Response;
 use gallop_shared::race::RaceRules;
 use gallop_shared::tuning::{
@@ -34,11 +38,14 @@ use sqlx::PgPool;
 use tracing::{info, warn};
 
 use crate::AppState;
+use crate::accounts::normalize_email;
 use crate::api_error::{ApiError, reply};
 use crate::game_task::{Command, GameHandle};
 use crate::locks::lock;
+use crate::mail::Mailer;
 use crate::race_run::ResultLine;
-use crate::request::SignedIn;
+use crate::request::{Client, SignedIn};
+use crate::rooms::featured_code;
 use crate::stable::Stable;
 
 type Result<T, E = sqlx::Error> = std::result::Result<T, E>;
@@ -61,31 +68,54 @@ const FORM_RACES: usize = 5;
 /// Each horse's record from races' results (latest first; each in place
 /// order, horses by number).
 fn records(stable: &Stable, results: &[Value]) -> Vec<Value> {
-    let places = |number: u32| -> Vec<usize> {
-        let place = |lines: &Value| {
-            let lines = lines.as_array()?;
-            let at = lines
-                .iter()
-                .position(|l| l["horse"].as_u64() == Some(number as u64))?;
-            Some(at + 1)
-        };
-        results.iter().filter_map(place).collect()
-    };
     (stable.iter())
         .map(|h| {
-            let places = places(h.number);
-            json!({
-                "number": h.number,
-                "name": h.name,
-                "strategy": h.strategy.name(),
-                "settings": h.settings,
-                "races": places.len(),
-                "wins": places.iter().filter(|&&p| p == 1).count(),
-                "top3": places.iter().filter(|&&p| p <= 3).count(),
-                "form": places.iter().take(FORM_RACES).collect::<Vec<_>>(),
-            })
+            let horse = |l: &Value| l["horse"].as_u64() == Some(h.number as u64);
+            let mut record = record(&places(results, horse));
+            record["number"] = h.number.into();
+            record["name"] = h.name.clone().into();
+            record["strategy"] = h.strategy.name().into();
+            record["settings"] = json!(h.settings);
+            record
         })
         .collect()
+}
+
+/// Where the rider that `this` picks out came in each race it rode (latest
+/// first).
+fn places(results: &[Value], this: impl Fn(&Value) -> bool) -> Vec<usize> {
+    let place = |lines: &Value| Some(lines.as_array()?.iter().position(&this)? + 1);
+    results.iter().filter_map(place).collect()
+}
+
+/// A record from places, latest first: races, wins, top 3, the average
+/// place (tenths; `null` before the first race) and form.
+fn record(places: &[usize]) -> Value {
+    let average = (!places.is_empty()).then(|| {
+        let sum: usize = places.iter().sum();
+        (sum * 10 / places.len()) as f64 / 10.0
+    });
+    json!({
+        "races": places.len(),
+        "average": average,
+        "wins": places.iter().filter(|&&p| p == 1).count(),
+        "top3": places.iter().filter(|&&p| p <= 3).count(),
+        "form": places.iter().take(FORM_RACES).collect::<Vec<_>>(),
+    })
+}
+
+/// The accounts that rode in these results, each once, latest first.
+fn riders_in(results: &[Value]) -> Vec<i64> {
+    let mut accounts: Vec<i64> = Vec::new();
+    let lines = results
+        .iter()
+        .flat_map(|r| r.as_array().into_iter().flatten());
+    for account in lines.filter_map(|l| l["account"].as_i64()) {
+        if !accounts.contains(&account) {
+            accounts.push(account);
+        }
+    }
+    accounts
 }
 
 /// Every length an hourly race can have: (laps, lap km), laps of whole road
@@ -180,6 +210,31 @@ impl FeaturedRace {
             seats,
             stable,
         }
+    }
+}
+
+/// A seat reminder to send: to whom, the link into the room, minutes to the
+/// start.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Reminder {
+    pub email: String,
+    pub link: String,
+    pub minutes: i64,
+}
+
+impl Reminder {
+    pub fn subject(&self) -> String {
+        format!("Your hourly race starts in {} minutes", self.minutes)
+    }
+
+    pub fn text(&self) -> String {
+        format!(
+            "Seats are closed and the room of your hourly race is open:\n\n{}\n\n\
+             Be in it before the start to ride. If you aren't, an AI horse rides in your place.\n\n\
+             You asked for this email when you took your seat. We kept your address only to send it, \
+             and have deleted it now.\n",
+            self.link
+        )
     }
 }
 
@@ -483,6 +538,55 @@ impl Featured {
         Ok(())
     }
 
+    /// Asks for one email to `email` (normalized, the account's own) when
+    /// the room of the race `account` has a seat in opens, linking to `site`.
+    pub async fn remind(
+        &self,
+        account: i64,
+        race: i64,
+        email: &str,
+        site: &str,
+    ) -> Result<(), SeatError> {
+        let done = sqlx::query(
+            "INSERT INTO seat_reminders (race_id, account_id, email, site)
+             SELECT race_id, account_id, $3, $4 FROM featured_seats WHERE race_id = $1 AND account_id = $2
+             ON CONFLICT (race_id, account_id) DO UPDATE SET email = $3, site = $4",
+        )
+        .bind(race)
+        .bind(account)
+        .bind(email)
+        .bind(site)
+        .execute(&self.db)
+        .await?;
+        if done.rows_affected() == 0 {
+            return Err(SeatError::NoSeat);
+        }
+        Ok(())
+    }
+
+    /// The reminders to send now, taken out of the database: those whose
+    /// race's room is open (its field fixed) and still to start. Those of
+    /// races already on, over or void go without an email.
+    pub async fn reminders_due(&self, now: i64) -> Result<Vec<Reminder>> {
+        let rows: Vec<(String, String, i64, String, i64)> = sqlx::query_as(
+            "DELETE FROM seat_reminders r USING featured_races f
+             WHERE r.race_id = f.id AND f.state <> 'planned'
+             RETURNING r.email, r.site, f.id, f.state, extract(epoch FROM f.starts_at)::bigint",
+        )
+        .fetch_all(&self.db)
+        .await?;
+        let due = rows
+            .into_iter()
+            .filter(|(_, _, _, state, at)| state == "fixed" && *at > now);
+        Ok(due
+            .map(|(email, site, race, _, at)| Reminder {
+                email,
+                link: format!("{site}/#race={}", featured_code(race)),
+                minutes: (at - now + 30) / 60,
+            })
+            .collect())
+    }
+
     /// The schedule for the pages: the races to come (the one on too), with
     /// who rides; the last results; the horses' records; the seat `account`
     /// has. Nothing secret: no seeds, no account ids.
@@ -496,9 +600,12 @@ impl Featured {
                 public
             }
         };
-        let seat = match account {
-            Some(account) => self.seat_of(account, now).await?,
-            None => None,
+        let (seat, agreed) = match account {
+            Some(account) => (
+                self.seat_of(account, now).await?,
+                self.agreed(account).await?,
+            ),
+            None => (None, false),
         };
         let mut body = (*public).clone();
         for race in body["races"].as_array_mut().into_iter().flatten() {
@@ -511,8 +618,34 @@ impl Featured {
             line.as_object_mut().map(|l| l.remove("account"));
         }
         body["seat"] = seat.into();
+        body["agreed"] = agreed.into();
         body["now_ms"] = (now * 1000).into(); // the pages set their clocks by it
         Ok(body)
+    }
+
+    /// Has `account` agreed to be shown on airace.fun (a seat needs it)?
+    pub async fn agreed(&self, account: i64) -> Result<bool> {
+        let at: Option<(Option<i64>,)> = sqlx::query_as(
+            "SELECT extract(epoch FROM shown_on_airace_at)::bigint FROM accounts WHERE id = $1",
+        )
+        .bind(account)
+        .fetch_optional(&self.db)
+        .await?;
+        Ok(at.is_some_and(|(at,)| at.is_some()))
+    }
+
+    /// `account` agrees that its display name and hourly-race record are
+    /// shown on airace.fun (kept: asked once).
+    pub async fn agree(&self, account: i64, now: i64) -> Result<()> {
+        sqlx::query(
+            "UPDATE accounts SET shown_on_airace_at = to_timestamp($2)
+             WHERE id = $1 AND shown_on_airace_at IS NULL",
+        )
+        .bind(account)
+        .bind(now)
+        .execute(&self.db)
+        .await?;
+        Ok(())
     }
 
     /// The race `account` has a seat in, still to come or on.
@@ -611,15 +744,18 @@ impl Featured {
                 json!({ "id": id, "starts_at_ms": at * 1000, "laps": laps, "lap_km": lap_km, "lines": lines })
             })
             .collect();
-        let stable = self.records().await?;
+        let (stable, riders) = self.records().await?;
         Ok(json!({
-            "now_ms": now * 1000, "races": races, "results": results, "stable": stable,
+            "now_ms": now * 1000, "races": races, "results": results, "stable": stable, "riders": riders,
         }))
     }
 
-    /// Every horse with its record from the last [`RECORD_RACES`] races:
-    /// races, wins, top 3, and its last [`FORM_RACES`] places, latest first.
-    pub async fn records(&self) -> Result<Vec<Value>> {
+    /// The horses' and the people's records from the last [`RECORD_RACES`]
+    /// races: races, wins, top 3, and the last [`FORM_RACES`] places, latest
+    /// first. People by their display name now (taking a seat means being
+    /// shown), only the hourly races (nothing of the game's own stats), best
+    /// first; no account ids.
+    pub async fn records(&self) -> Result<(Vec<Value>, Vec<Value>)> {
         let rows: Vec<(String,)> = sqlx::query_as(
             "SELECT results::text FROM featured_races WHERE state = 'over' AND results IS NOT NULL
              ORDER BY starts_at DESC LIMIT $1",
@@ -631,7 +767,30 @@ impl Featured {
             .iter()
             .filter_map(|(r,)| serde_json::from_str(r).ok())
             .collect();
-        Ok(records(&self.stable, &results))
+        let accounts = riders_in(&results);
+        let names: Vec<(i64, String)> = sqlx::query_as(
+            "SELECT id, display_name FROM accounts
+             WHERE id = ANY($1) AND display_name IS NOT NULL AND shown_on_airace_at IS NOT NULL",
+        )
+        .bind(&accounts)
+        .fetch_all(&self.db)
+        .await?;
+        let mut people: Vec<Value> = (names.into_iter())
+            .map(|(account, name)| {
+                let theirs = |l: &Value| l["account"].as_i64() == Some(account);
+                let mut record = record(&places(&results, theirs));
+                record["name"] = name.into();
+                record
+            })
+            .collect();
+        // Best first: wins, top 3, then the better average place.
+        let key = |r: &Value| {
+            let n = |k: &str| r[k].as_u64().unwrap_or(0);
+            let average = (r["average"].as_f64().unwrap_or(99.0) * 10.0) as u64;
+            (std::cmp::Reverse((n("wins"), n("top3"))), average)
+        };
+        people.sort_by_key(key);
+        Ok((records(&self.stable, &results), people))
     }
 }
 
@@ -691,7 +850,7 @@ pub fn now() -> i64 {
 /// Keeps the schedule for as long as the server runs: the next 24 hours
 /// planned, the fields fixed, and the game handed the races to run. Races
 /// the server before was running when it stopped are void.
-pub fn spawn(featured: Arc<Featured>, game: GameHandle) {
+pub fn spawn(featured: Arc<Featured>, mailer: Mailer, game: GameHandle) {
     tokio::spawn(async move {
         let mut every = tokio::time::interval(EVERY);
         let mut cleaned = false;
@@ -728,6 +887,21 @@ pub fn spawn(featured: Arc<Featured>, game: GameHandle) {
                 }
                 Err(e) => warn!("hourly race schedule: {e}"),
             }
+            match featured.reminders_due(now).await {
+                Ok(reminders) => {
+                    for r in reminders {
+                        let mailer = mailer.clone();
+                        // Sent once: whatever happens, the address is gone.
+                        tokio::spawn(async move {
+                            match mailer.send(&r.email, &r.subject(), &r.text()).await {
+                                Ok(()) => info!("seat reminder sent"),
+                                Err(_) => warn!("a seat reminder couldn't be sent"),
+                            }
+                        });
+                    }
+                }
+                Err(e) => warn!("seat reminders: {e}"),
+            }
         }
     });
 }
@@ -757,16 +931,70 @@ pub async fn schedule(
 #[derive(Deserialize)]
 pub struct SeatBody {
     race: i64,
+    /// One email when the room opens, to this address (the account's own).
+    #[serde(default)]
+    remind: Option<String>,
+    /// Agrees to be shown on airace.fun (needed once, before the first seat).
+    #[serde(default)]
+    agree: bool,
 }
 
-/// `POST /featured/seat`: a seat in that race.
+/// `POST /featured/seat`: a seat in that race (and a reminder, if asked).
 pub async fn take_seat(
     State(app): State<AppState>,
     SignedIn(account): SignedIn,
+    client: Client,
+    headers: HeaderMap,
     Json(body): Json<SeatBody>,
 ) -> Result<Response, ApiError> {
-    (app.auth.featured.take_seat(account.id, body.race, now())).await?;
-    Ok(reply(StatusCode::OK, json!({ "seat": body.race })))
+    let auth = &app.auth;
+    let server = |e: sqlx::Error| {
+        warn!("hourly race seats: {e}");
+        ApiError::Server
+    };
+    // No consent, no seat.
+    if body.agree {
+        auth.featured
+            .agree(account.id, now())
+            .await
+            .map_err(server)?;
+    } else if !auth.featured.agreed(account.id).await.map_err(server)? {
+        return Err(ApiError::NeedsConsent);
+    }
+    let remind = match body.remind.as_deref() {
+        Some(raw) => {
+            let email = normalize_email(raw).ok_or(ApiError::BadEmail)?;
+            let theirs = auth.accounts.is_their_email(account.id, &email).await;
+            if !theirs.map_err(|_| ApiError::Server)? {
+                return Err(ApiError::NotYourEmail);
+            }
+            Some(email)
+        }
+        None => None,
+    };
+    (auth.featured.take_seat(account.id, body.race, now())).await?;
+    if let Some(email) = remind {
+        let site = site(&headers, client.https);
+        (auth.featured.remind(account.id, body.race, &email, &site)).await?;
+    }
+    Ok(reply(
+        StatusCode::OK,
+        json!({ "seat": body.race, "remind": body.remind.is_some() }),
+    ))
+}
+
+/// The site a request came to, for links in emails: `https://host`, the host
+/// as the browser named it (only letters, digits, dots, dashes and a port).
+fn site(headers: &HeaderMap, https: bool) -> String {
+    let host = headers.get(header::HOST).and_then(|h| h.to_str().ok());
+    let fine = |h: &&str| {
+        !h.is_empty()
+            && h.len() <= 100
+            && h.chars()
+                .all(|c| c.is_ascii_alphanumeric() || ".-:".contains(c))
+    };
+    let host = host.filter(fine).unwrap_or("globegallop.fun");
+    format!("{}://{host}", if https { "https" } else { "http" })
 }
 
 /// `POST /featured/give-up`: the seat in that race back.
@@ -784,15 +1012,20 @@ mod tests {
     use super::*;
 
     #[test]
-    fn lengths_go_up_to_42_km_in_whole_chunks() {
-        let all = lengths();
-        assert!(
-            all.iter()
-                .all(|&(laps, km)| laps * km <= 42 && km % 3 == 0 && laps >= 1)
-        );
-        assert!(all.contains(&(1, 3)) && all.contains(&(7, 6)) && all.contains(&(3, 12)));
-        assert!(!all.contains(&(4, 12)) && !all.contains(&(11, 3)));
-        assert_eq!(all.len(), 10 + 7 + 4 + 3);
+    fn lengths_go_up_to_12_km_in_whole_chunks() {
+        let mut all = lengths();
+        all.sort_unstable();
+        let expected = [
+            (1, 3),
+            (1, 6),
+            (1, 9),
+            (1, 12),
+            (2, 3),
+            (2, 6),
+            (3, 3),
+            (4, 3),
+        ];
+        assert_eq!(all, expected);
     }
 
     #[test]
@@ -929,6 +1162,9 @@ mod tests {
             line("R2", false, Some(2), None),
         ];
         f.finish(first, &results).await.unwrap();
+        for account in [4, 2] {
+            f.agree(account, NOON).await.unwrap();
+        }
         let s = f.schedule(NOON + 3600 + 900, Some(4)).await.unwrap();
         let done = &s["results"][0];
         assert_eq!(done["id"], first);
@@ -946,6 +1182,27 @@ mod tests {
             (Some(1), json!([1]))
         );
         assert_eq!(s["stable"][0]["races"], 0, "Copper Comet didn't run");
+        // People: by their display name, with their hourly races only.
+        let riders = s["riders"].as_array().unwrap();
+        let names: Vec<&str> = riders.iter().map(|r| r["name"].as_str().unwrap()).collect();
+        assert_eq!(names, ["R4", "R2"], "the better record first");
+        assert_eq!(
+            (riders[0]["races"].as_u64(), riders[0]["top3"].as_u64()),
+            (Some(1), Some(1))
+        );
+        assert_eq!(riders[0]["form"], json!([2]));
+        // Who hasn't agreed to be shown never is.
+        sqlx::query("UPDATE accounts SET shown_on_airace_at = NULL WHERE id = 2")
+            .execute(&f.db)
+            .await
+            .unwrap();
+        f.forget();
+        let s = f.schedule(NOON + 3600 + 900, Some(4)).await.unwrap();
+        assert_eq!(s["riders"].as_array().unwrap().len(), 1);
+        assert_eq!(
+            (s["agreed"].clone(), f.agreed(2).await.unwrap()),
+            (true.into(), false)
+        );
         assert_eq!(s["seat"], Value::Null, "the seat is free for another race");
     }
 
@@ -998,6 +1255,75 @@ mod tests {
             (NOON + 3600 + 62) * 1000,
             "each answer's own clock"
         );
+    }
+
+    async fn reminders(f: &Featured) -> Vec<(String, i64)> {
+        sqlx::query_as("SELECT email, race_id FROM seat_reminders ORDER BY account_id")
+            .fetch_all(&f.db)
+            .await
+            .unwrap()
+    }
+
+    #[tokio::test]
+    async fn a_seat_reminder_is_sent_once_when_the_room_opens_and_the_address_is_gone() {
+        let f = schedule().await;
+        f.plan(NOON).await.unwrap();
+        let s = f.schedule(NOON, None).await.unwrap();
+        let (first, second) = (
+            s["races"][0]["id"].as_i64().unwrap(),
+            s["races"][1]["id"].as_i64().unwrap(),
+        );
+        // No seat, no reminder.
+        assert_eq!(
+            f.remind(1, first, "a@x.org", "https://g.fun").await,
+            Err(SeatError::NoSeat)
+        );
+        f.take_seat(1, first, NOON).await.unwrap();
+        f.remind(1, first, "a@x.org", "https://g.fun")
+            .await
+            .unwrap();
+        f.take_seat(2, first, NOON).await.unwrap();
+        f.remind(2, first, "b@x.org", "https://g.fun")
+            .await
+            .unwrap();
+        // Bo gives their seat up: their address goes with it.
+        f.give_up(2, first, NOON).await.unwrap();
+        assert_eq!(reminders(&f).await, vec![("a@x.org".to_string(), first)]);
+        // Nothing before the room opens.
+        assert!(f.reminders_due(NOON + 3000).await.unwrap().is_empty());
+        let open = NOON + 3600 - 600;
+        f.due(open).await.unwrap();
+        let sent = f.reminders_due(open).await.unwrap();
+        assert_eq!(sent.len(), 1);
+        let r = &sent[0];
+        assert_eq!(r.email, "a@x.org");
+        assert_eq!(
+            r.link,
+            format!("https://g.fun/#race={}", featured_code(first))
+        );
+        assert_eq!(r.minutes, 10);
+        assert!(r.text().contains(&r.link) && r.subject().contains("10 minutes"));
+        assert!(reminders(&f).await.is_empty(), "the address is gone");
+        assert!(f.reminders_due(open).await.unwrap().is_empty(), "sent once");
+        // A race that went void: no email, and the address goes too.
+        f.take_seat(3, second, NOON).await.unwrap();
+        f.remind(3, second, "c@x.org", "https://g.fun")
+            .await
+            .unwrap();
+        f.void_missed(NOON + 3 * 3600, false).await.unwrap();
+        assert!(f.reminders_due(NOON + 3 * 3600).await.unwrap().is_empty());
+        assert!(reminders(&f).await.is_empty());
+    }
+
+    #[test]
+    fn links_in_emails_go_to_the_site_the_seat_was_taken_on() {
+        let mut headers = HeaderMap::new();
+        headers.insert(header::HOST, "airace.fun".parse().unwrap());
+        assert_eq!(site(&headers, true), "https://airace.fun");
+        headers.insert(header::HOST, "localhost:8080".parse().unwrap());
+        assert_eq!(site(&headers, false), "http://localhost:8080");
+        headers.insert(header::HOST, "evil.com/<x>".parse().unwrap());
+        assert_eq!(site(&headers, true), "https://globegallop.fun");
     }
 
     #[tokio::test]

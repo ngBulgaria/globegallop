@@ -956,7 +956,7 @@ fn find(rooms: &mut BTreeMap<String, Room>, conn: u64) -> Option<(&String, &mut 
 /// The hourly race's room code, the same for a race whichever server opens
 /// it (an update in the last 10 minutes keeps everybody's link; the hourly
 /// race is public, so a code anybody can work out is no harm).
-fn featured_code(race: i64) -> String {
+pub fn featured_code(race: i64) -> String {
     let n = CODE_CHARS.len() as u64;
     let mut k = (race as u64).wrapping_mul(0x9E37_79B9) % n.pow(CODE_LEN as u32);
     (0..CODE_LEN)

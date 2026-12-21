@@ -8,6 +8,7 @@ import { app, $, options, KEYS, coarsePointer, portraitPhone } from "./app.js";
 import { load, save, consent, setConsent } from "./storage.js";
 import { joinOrRideOffline } from "./connection.js";
 import { formatKm } from "./format.js";
+import { refreshHourly } from "./hourly.js";
 import { resetRide, bests } from "./hud.js";
 import { resetRace } from "./race.js";
 import { openPage } from "./menu.js";
@@ -273,6 +274,7 @@ export async function refreshProfile() {
 /// After signing in or out: show the locked name, or lock the typed one.
 export async function accountChanged(state) {
   app.settings.fromAccount(state);
+  refreshHourly(); // your seat, or none now
   if (state.signed_in && state.name) nameInput.value = state.name;
   checkName();
   if (!state.signed_in || state.name) return;
@@ -297,6 +299,7 @@ export function setupAccount() {
       if (state.signed_in && state.name) nameInput.value = state.name;
       settings.fromAccount(state);
       checkName();
+      if (state.signed_in) refreshHourly(); // your seat in the hourly race
     });
   }
   $("open-settings").addEventListener("click", () => settings.open());

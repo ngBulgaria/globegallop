@@ -53,8 +53,8 @@ function render() {
     $("next-time").textContent = clock(next.starts_at_ms);
     $("next-length").textContent =
       `${next.laps} ${next.laps === 1 ? "lap" : "laps"} × ${next.lap_km} km = ${next.laps * next.lap_km} km, about ${minutes(next.laps, next.lap_km)} min`;
-    // People by name only once they have agreed to it (M30 C); until then "a rider".
-    const people = next.people.map(() => item("🏇 A rider", "person"));
+    // People by their display name, with their hourly-race record.
+    const people = next.people.map((p) => item(`🏇 ${p ?? "A rider"} · ${summary(riderRecord(p))}`, "person"));
     const horses = next.horses.map((h) => item(h));
     $("field").replaceChildren(...people, ...horses);
     const open = live && live.race === next.id;
@@ -80,14 +80,14 @@ function render() {
   );
   $("later").hidden = later.length === 0;
   renderStable();
+  renderRiders();
   const last = schedule.results[0];
   $("last").hidden = !last;
   if (last) {
     $("results").replaceChildren(
       ...last.lines.slice(0, 6).map((l, k) => {
         const time = l.finish != null ? ` · ${countdown(l.finish * 1000)}` : l.out ? " · left" : "";
-        const name = l.bot ? l.name : "A rider";
-        return item(`${k + 1}. ${name}${time}`, l.bot ? "" : "person");
+        return item(`${k + 1}. ${l.name ?? "A rider"}${time}`, l.bot ? "" : "person");
       }),
     );
   }
@@ -102,22 +102,22 @@ const STRATEGIES = {
   risk_taker: "Risk taker",
 };
 
-/// The 12 horses, their strategy and record: races won and in the top 3 of
-/// those run, the last places (latest first).
-function renderStable() {
-  const stable = schedule?.stable ?? [];
-  $("stable").hidden = stable.length === 0;
-  $("horses").replaceChildren(
-    ...stable.map((h) => {
+/// A person's record in the hourly races, by their display name.
+const riderRecord = (name) => schedule?.riders?.find((r) => r.name === name);
+
+/// "first race" or "2 wins in 9, form 1-4-2".
+function summary(record) {
+  if (!record?.races) return "first race";
+  const wins = `${record.wins} ${record.wins === 1 ? "win" : "wins"} in ${record.races}`;
+  return `${wins}, form ${record.form.join("-")}`;
+}
+
+/// A table body of records: the cells of each row.
+function rows(tbody, list, cells) {
+  tbody.replaceChildren(
+    ...list.map((r) => {
       const tr = document.createElement("tr");
-      const cells = [
-        h.name,
-        STRATEGIES[h.strategy] ?? h.strategy,
-        `${h.wins}/${h.races}`,
-        `${h.top3}/${h.races}`,
-        h.form.length ? h.form.join("-") : "new",
-      ];
-      for (const text of cells) {
+      for (const text of cells(r)) {
         const td = document.createElement("td");
         td.textContent = text;
         tr.append(td);
@@ -125,6 +125,27 @@ function renderStable() {
       return tr;
     }),
   );
+}
+
+/// The people who rode in the hourly races, best first.
+function renderRiders() {
+  const riders = schedule?.riders ?? [];
+  $("people").hidden = riders.length === 0;
+  rows($("riders"), riders, (r) => [r.name, r.races, r.wins, r.top3, r.form.join("-")]);
+}
+
+/// The 12 horses, their strategy and record: races won and in the top 3 of
+/// those run, the last places (latest first).
+function renderStable() {
+  const stable = schedule?.stable ?? [];
+  $("stable").hidden = stable.length === 0;
+  rows($("horses"), stable, (h) => [
+    h.name,
+    STRATEGIES[h.strategy] ?? h.strategy,
+    `${h.wins}/${h.races}`,
+    `${h.top3}/${h.races}`,
+    h.form.length ? h.form.join("-") : "new",
+  ]);
 }
 
 /// The countdown, every second.

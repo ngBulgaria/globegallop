@@ -74,7 +74,7 @@ pub struct RiderAccount {
 }
 
 pub struct Auth {
-    accounts: Accounts,
+    pub(crate) accounts: Accounts,
     /// The hourly race's schedule, in the same database.
     pub featured: Arc<Featured>,
     saves: SaveQueue,
@@ -93,6 +93,11 @@ pub struct Auth {
 }
 
 impl Auth {
+    /// The mail sender (seat reminders, M30 A2).
+    pub fn mailer(&self) -> Mailer {
+        self.mailer.clone()
+    }
+
     pub fn new(accounts: Accounts, mailer: Mailer, stable: Stable) -> Self {
         Self {
             featured: Arc::new(Featured::new(accounts.db(), stable)),

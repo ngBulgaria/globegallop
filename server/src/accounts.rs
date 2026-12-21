@@ -426,6 +426,17 @@ impl Accounts {
     }
 
     /// Signs out: the token stops working.
+    /// Is `email` (normalized) the address `account` signs in with? Only its
+    /// hash is kept, so this is the one way to tell.
+    pub async fn is_their_email(&self, account: i64, email: &str) -> Result<bool> {
+        let hash: Option<(Vec<u8>,)> =
+            sqlx::query_as("SELECT email_hash FROM accounts WHERE id = $1")
+                .bind(account)
+                .fetch_optional(&self.db)
+                .await?;
+        Ok(hash.is_some_and(|(h,)| h[..] == self.email_hash(email)[..]))
+    }
+
     pub async fn end_session(&self, token: &str) -> Result<()> {
         if let Some(token) = unhex(token) {
             sqlx::query("DELETE FROM sessions WHERE token_hash = $1")
@@ -884,6 +895,17 @@ mod tests {
             assert_eq!(a.name_owner(copy).await.unwrap(), Some(ada), "{copy:?}");
         }
         assert_eq!(a.set_name(bob, "Adam").await, Ok("Adam".into()));
+    }
+
+    #[tokio::test]
+    async fn only_the_address_an_account_signs_in_with_is_theirs() {
+        let a = accounts().await;
+        let ada = sign_in(&a, "ada@example.com", 1_000).await.account.id;
+        let bo = sign_in(&a, "bo@example.com", 1_000).await.account.id;
+        assert!(a.is_their_email(ada, "ada@example.com").await.unwrap());
+        assert!(!a.is_their_email(ada, "bo@example.com").await.unwrap());
+        assert!(a.is_their_email(bo, "bo@example.com").await.unwrap());
+        assert!(!a.is_their_email(999, "ada@example.com").await.unwrap());
     }
 
     #[tokio::test]

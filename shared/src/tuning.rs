@@ -545,8 +545,8 @@ pub const FEATURED_SEATS: usize = 6;
 /// Races on the schedule, one an hour.
 pub const FEATURED_AHEAD: usize = 24;
 /// The longest an hourly race can be, km (its length is drawn from every
-/// allowed laps × lap km up to this).
-pub const FEATURED_KM_MAX: u32 = 42;
+/// allowed laps × lap km up to this; user, 2026-12-21: "cap it up to 12km").
+pub const FEATURED_KM_MAX: u32 = 12;
 /// Seats close and the field is fixed this long before the start, seconds.
 pub const FEATURED_FIELD_FIXED_S: u32 = 600;
 /// An hourly race ends this long after GO whatever happens, seconds, so it
