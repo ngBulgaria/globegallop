@@ -1320,6 +1320,10 @@ pub fn decode_server_msg(bytes: &[u8]) -> JsValue {
             set("bot_level", room.settings.bot_level.name().into());
             set("private", room.settings.private.into());
             set("updating", room.updating.into());
+            if let Some(featured) = room.featured {
+                set("featured_race", (featured.race_id as f64).into());
+                set("starts_at_ms", (featured.starts_at_ms as f64).into());
+            }
             if let Some(racing) = room.racing {
                 // The lap the leader is on.
                 let lap = (racing.laps_done + 1).min(racing.laps);
@@ -1355,6 +1359,7 @@ pub fn decode_server_msg(bytes: &[u8]) -> JsValue {
                 NoRoom::TooManyTries => "too_many_tries",
                 NoRoom::Removed => "removed",
                 NoRoom::Idle => "idle",
+                NoRoom::Over => "over",
             };
             set("why", why.into());
         }

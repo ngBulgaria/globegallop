@@ -534,3 +534,21 @@ pub const RACE_ROLL_OUT: f32 = 5.0;
 /// The pull toward riders ahead in a race (half of [`PULL_MAX`], so a lead
 /// is worth something).
 pub const RACE_PULL_MAX: f32 = 0.2;
+
+// ---- The hourly race (M30 A) ----------------------------------------------------
+
+/// Horses in every hourly race: the stable's AI horses, people in some of
+/// their places.
+pub const FEATURED_HORSES: usize = 12;
+/// Places for people, at most (so at least 6 AI horses ride).
+pub const FEATURED_SEATS: usize = 6;
+/// Races on the schedule, one an hour.
+pub const FEATURED_AHEAD: usize = 24;
+/// The longest an hourly race can be, km (its length is drawn from every
+/// allowed laps × lap km up to this).
+pub const FEATURED_KM_MAX: u32 = 42;
+/// Seats close and the field is fixed this long before the start, seconds.
+pub const FEATURED_FIELD_FIXED_S: u32 = 600;
+/// An hourly race ends this long after GO whatever happens, seconds, so it
+/// is over before the next one's field is fixed (42 km take about 33 min).
+pub const FEATURED_LIMIT_S: f32 = 45.0 * 60.0;

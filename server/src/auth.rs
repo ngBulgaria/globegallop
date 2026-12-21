@@ -35,6 +35,7 @@ use crate::accounts::{
     NameError, Period, SESSION_TTL_S, Totals, inbox_of, normalize_email,
 };
 use crate::api_error::{ApiError, reply};
+use crate::featured::Featured;
 use crate::game::{Save, SavedAccount};
 use crate::limits::WindowLimiter;
 use crate::locks::lock;
@@ -73,6 +74,8 @@ pub struct RiderAccount {
 
 pub struct Auth {
     accounts: Accounts,
+    /// The hourly race's schedule, in the same database.
+    pub featured: Arc<Featured>,
     saves: SaveQueue,
     mailer: Mailer,
     emails_per_ip: WindowLimiter,
@@ -91,6 +94,7 @@ pub struct Auth {
 impl Auth {
     pub fn new(accounts: Accounts, mailer: Mailer) -> Self {
         Self {
+            featured: Arc::new(Featured::new(accounts.db())),
             accounts,
             saves: SaveQueue::default(),
             mailer,

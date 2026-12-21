@@ -88,3 +88,49 @@ h1 span { color: var(--accent); }
   font-size: 16px;
   text-decoration: none;
 }
+
+/* The schedule (M30 A). */
+.label {
+  margin: 0 0 6px;
+  font-size: 12px;
+  font-weight: 700;
+  letter-spacing: 2px;
+  text-transform: uppercase;
+  opacity: 0.7;
+}
+.next, .later {
+  margin: 0 0 18px;
+  padding: 16px;
+  border-radius: 14px;
+  background: rgba(0, 0, 0, 0.35);
+  border: 1px solid rgba(255, 255, 255, 0.12);
+}
+.when { margin: 0; font-size: 18px; }
+.when b { font-size: 30px; color: var(--accent); }
+.length { margin: 4px 0 14px; opacity: 0.85; }
+.note { margin: 10px 0 14px; font-size: 14px; opacity: 0.8; }
+.note a { color: var(--accent); }
+.ride[aria-disabled="true"] { opacity: 0.45; pointer-events: none; }
+.ride.secondary { background: none; border: 2px solid var(--accent); color: var(--ink); }
+.field, .schedule {
+  margin: 10px 0 0;
+  padding: 0;
+  list-style: none;
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 6px;
+  text-align: left;
+  font-size: 14px;
+}
+.schedule { grid-template-columns: 1fr; }
+.field li, .schedule li {
+  padding: 6px 10px;
+  border-radius: 8px;
+  background: rgba(255, 255, 255, 0.06);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.field li.person { background: rgba(242, 165, 65, 0.22); }
+.schedule li { display: flex; justify-content: space-between; gap: 10px; }
+.schedule small { opacity: 0.7; }

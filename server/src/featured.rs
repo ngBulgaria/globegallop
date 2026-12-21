@@ -1,0 +1,883 @@
+//! The hourly race (M30 A): a race of 12 horses at the top of every hour,
+//! around the clock, which the server runs by itself.
+//!
+//! The next [`FEATURED_AHEAD`] races are always on the schedule, each with
+//! its length and track drawn when it is added (the track's seed stays secret
+//! until GO). The horses are the stable's AI horses ([`STABLE`]); a signed-in
+//! person who takes a seat replaces the one with the least money on it
+//! ([`make_way`]). Seats close and the field is fixed
+//! [`FEATURED_FIELD_FIXED_S`] before the start; then the game task opens the
+//! race's room ([`crate::rooms`]) and starts it on time. Everyone else
+//! watches. The schedule, the seats and the results are in the database, so
+//! an update or a restart keeps them; a race the server wasn't there to run
+//! is void.
+//!
+//! [`spawn`] keeps the schedule and hands the game the races whose field is
+//! fixed; `/featured` is the schedule for the pages.
+
+use std::sync::Arc;
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
+
+use axum::Json;
+use axum::extract::State;
+use axum::http::StatusCode;
+use axum::response::Response;
+use gallop_shared::race::RaceRules;
+use gallop_shared::tuning::{
+    FEATURED_AHEAD, FEATURED_FIELD_FIXED_S, FEATURED_HORSES, FEATURED_KM_MAX, FEATURED_SEATS,
+    RACE_LAP_CHUNKS_MAX, RACE_LAPS_MAX,
+};
+use gallop_shared::world::CHUNK_LENGTH;
+use serde::Deserialize;
+use serde_json::{Value, json};
+use sqlx::PgPool;
+use tracing::{info, warn};
+
+use crate::AppState;
+use crate::api_error::{ApiError, reply};
+use crate::game_task::{Command, GameHandle};
+use crate::race_run::ResultLine;
+use crate::request::SignedIn;
+
+type Result<T, E = sqlx::Error> = std::result::Result<T, E>;
+
+/// A race whose field is fixed may still start this late (seconds): the
+/// server was updating at the top of the hour. Later it is void.
+pub const START_GRACE_S: i64 = 60;
+/// How often the schedule is looked after.
+const EVERY: Duration = Duration::from_secs(5);
+/// Results shown on the schedule.
+const RESULTS_SHOWN: i64 = 3;
+
+/// One of the stable's AI horses. Until M30 B they ride as the bots do, at
+/// their own skill (0 weak .. 1 strong).
+pub struct Horse {
+    pub name: &'static str,
+    pub skill: f32,
+}
+
+/// The stable: every hourly race starts with all of them.
+pub const STABLE: [Horse; FEATURED_HORSES] = [
+    Horse {
+        name: "Copper Comet",
+        skill: 0.95,
+    },
+    Horse {
+        name: "Saffron Wind",
+        skill: 0.9,
+    },
+    Horse {
+        name: "Ironhoof",
+        skill: 0.85,
+    },
+    Horse {
+        name: "Blue Thistle",
+        skill: 0.8,
+    },
+    Horse {
+        name: "Midnight Tumble",
+        skill: 0.75,
+    },
+    Horse {
+        name: "Paper Lantern",
+        skill: 0.7,
+    },
+    Horse {
+        name: "Quick Sorrel",
+        skill: 0.65,
+    },
+    Horse {
+        name: "Dune Whisper",
+        skill: 0.6,
+    },
+    Horse {
+        name: "Pepper Mill",
+        skill: 0.55,
+    },
+    Horse {
+        name: "Velvet Storm",
+        skill: 0.5,
+    },
+    Horse {
+        name: "Tin Bell",
+        skill: 0.45,
+    },
+    Horse {
+        name: "Old Rattle",
+        skill: 0.4,
+    },
+];
+
+/// Every length an hourly race can have: (laps, lap km), laps of whole road
+/// chunks, [`FEATURED_KM_MAX`] at most.
+pub fn lengths() -> Vec<(u32, u32)> {
+    let chunk_km = (CHUNK_LENGTH / 1000.0) as u32;
+    let mut all = Vec::new();
+    for chunks in 1..=RACE_LAP_CHUNKS_MAX {
+        let lap_km = chunks * chunk_km;
+        for laps in 1..=RACE_LAPS_MAX {
+            if laps * lap_km <= FEATURED_KM_MAX {
+                all.push((laps, lap_km));
+            }
+        }
+    }
+    all
+}
+
+/// Which horses make way for `seats` people, the first seat's first: the
+/// least backed (`backed`: coins on each), ties: the one that sat out
+/// longest ago (`last_out`, seconds; never first), then by `turn` (the
+/// race's hour), so it isn't always the same horses. Nothing secret goes in.
+pub fn make_way(
+    seats: usize,
+    backed: &[i64; FEATURED_HORSES],
+    last_out: &[Option<i64>; FEATURED_HORSES],
+    turn: u64,
+) -> Vec<usize> {
+    let n = FEATURED_HORSES as u64;
+    let mut order: Vec<usize> = (0..FEATURED_HORSES).collect();
+    order.sort_by_key(|&h| {
+        let rotation = (h as u64 + n - turn % n) % n;
+        (backed[h], last_out[h].unwrap_or(i64::MIN), rotation)
+    });
+    order.truncate(seats.min(FEATURED_SEATS));
+    order
+}
+
+/// A race whose field is fixed, as the game runs it.
+#[derive(Debug, Clone, PartialEq)]
+pub struct FeaturedRace {
+    pub id: i64,
+    /// When the countdown starts, ms since 1970.
+    pub starts_at_ms: i64,
+    pub laps: u32,
+    pub lap_km: u32,
+    pub seed: u32,
+    /// The stable's horses that ride ([`STABLE`] indices).
+    pub horses: Vec<usize>,
+    /// The people with a seat, and the horse that made way for each (it
+    /// rides after all if they aren't there).
+    pub seats: Vec<Seat>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Seat {
+    pub account: i64,
+    pub horse: usize,
+}
+
+impl FeaturedRace {
+    pub fn rules(&self) -> RaceRules {
+        RaceRules::new(self.laps, self.lap_km)
+    }
+
+    /// From the database's row and its fixed field.
+    fn from_row(id: i64, starts_at: i64, laps: i32, lap_km: i32, seed: i64, field: &Value) -> Self {
+        let horses = (field["horses"].as_array().into_iter().flatten())
+            .filter_map(|h| h.as_u64().map(|h| h as usize))
+            .filter(|&h| h < FEATURED_HORSES)
+            .collect();
+        let seats = (field["seats"].as_array().into_iter().flatten())
+            .filter_map(|s| {
+                Some(Seat {
+                    account: s["account"].as_i64()?,
+                    horse: (s["horse"].as_u64()? as usize).min(FEATURED_HORSES - 1),
+                })
+            })
+            .collect();
+        Self {
+            id,
+            starts_at_ms: starts_at * 1000,
+            laps: laps as u32,
+            lap_km: lap_km as u32,
+            seed: seed as u32,
+            horses,
+            seats,
+        }
+    }
+}
+
+/// Why a seat can't be taken or given up.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SeatError {
+    /// No such race, or its seats are closed.
+    Closed,
+    Full,
+    /// They have a seat in another race still to come.
+    HaveOne,
+    /// They have no seat in that race.
+    NoSeat,
+    Db,
+}
+
+impl From<sqlx::Error> for SeatError {
+    fn from(e: sqlx::Error) -> Self {
+        warn!("hourly race seats: {e}");
+        SeatError::Db
+    }
+}
+
+impl From<SeatError> for ApiError {
+    fn from(e: SeatError) -> Self {
+        match e {
+            SeatError::Closed => ApiError::SeatsClosed,
+            SeatError::Full => ApiError::SeatsFull,
+            SeatError::HaveOne => ApiError::HaveSeat,
+            SeatError::NoSeat => ApiError::NoSeat,
+            SeatError::Db => ApiError::Server,
+        }
+    }
+}
+
+/// The schedule in the database.
+pub struct Featured {
+    db: PgPool,
+}
+
+impl Featured {
+    pub fn new(db: PgPool) -> Self {
+        Self { db }
+    }
+
+    /// Puts every hour of the next [`FEATURED_AHEAD`] on the schedule that
+    /// isn't yet, each with a length and a track of its own.
+    pub async fn plan(&self, now: i64) -> Result<()> {
+        let hour = now - now.rem_euclid(3600);
+        let lengths = lengths();
+        for k in 1..=FEATURED_AHEAD as i64 {
+            let (laps, lap_km) = lengths[random() as usize % lengths.len()];
+            sqlx::query(
+                "INSERT INTO featured_races (starts_at, laps, lap_km, seed)
+                 VALUES (to_timestamp($1), $2, $3, $4) ON CONFLICT (starts_at) DO NOTHING",
+            )
+            .bind(hour + k * 3600)
+            .bind(laps as i32)
+            .bind(lap_km as i32)
+            .bind(random() as i64)
+            .execute(&self.db)
+            .await?;
+        }
+        Ok(())
+    }
+
+    /// Races that should have started before `before` but didn't run (those
+    /// `running` too, with `running`: the server that ran them is gone) are
+    /// void.
+    pub async fn void_missed(&self, before: i64, running: bool) -> Result<u64> {
+        let states: &[&str] = if running {
+            &["planned", "fixed", "running"]
+        } else {
+            &["planned", "fixed"]
+        };
+        let states: Vec<String> = states.iter().map(|s| s.to_string()).collect();
+        let done = sqlx::query(
+            "UPDATE featured_races SET state = 'void'
+             WHERE state = ANY($2) AND starts_at < to_timestamp($1)",
+        )
+        .bind(before)
+        .bind(&states)
+        .execute(&self.db)
+        .await?;
+        Ok(done.rows_affected())
+    }
+
+    /// Fixes the field of every race within [`FEATURED_FIELD_FIXED_S`] of its
+    /// start, and returns the races fixed and still to start, for the game.
+    pub async fn due(&self, now: i64) -> Result<Vec<FeaturedRace>> {
+        let to_fix: Vec<(i64,)> = sqlx::query_as(
+            "SELECT id FROM featured_races WHERE state = 'planned'
+             AND starts_at <= to_timestamp($1) AND starts_at >= to_timestamp($2)",
+        )
+        .bind(now + FEATURED_FIELD_FIXED_S as i64)
+        .bind(now - START_GRACE_S)
+        .fetch_all(&self.db)
+        .await?;
+        for (id,) in to_fix {
+            self.fix(id).await?;
+        }
+        let fixed: Vec<(i64, i64, i32, i32, i64, String)> = sqlx::query_as(
+            "SELECT id, extract(epoch FROM starts_at)::bigint, laps, lap_km, seed, field::text
+             FROM featured_races WHERE state = 'fixed' AND starts_at >= to_timestamp($1)
+             ORDER BY starts_at",
+        )
+        .bind(now - START_GRACE_S)
+        .fetch_all(&self.db)
+        .await?;
+        let races = fixed.into_iter().map(|(id, at, laps, km, seed, field)| {
+            let field = serde_json::from_str(&field).unwrap_or(Value::Null);
+            FeaturedRace::from_row(id, at, laps, km, seed, &field)
+        });
+        Ok(races.collect())
+    }
+
+    /// Seats close: the people in the race, and which horses make way for
+    /// them, are set for good.
+    async fn fix(&self, id: i64) -> Result<()> {
+        let mut tx = self.db.begin().await?;
+        let race: Option<(i64,)> = sqlx::query_as(
+            "SELECT extract(epoch FROM starts_at)::bigint FROM featured_races
+             WHERE id = $1 AND state = 'planned' FOR UPDATE",
+        )
+        .bind(id)
+        .fetch_optional(&mut *tx)
+        .await?;
+        let Some((starts_at,)) = race else {
+            return Ok(());
+        };
+        let seated: Vec<(i64, Option<String>)> = sqlx::query_as(
+            "SELECT s.account_id, a.display_name FROM featured_seats s
+             JOIN accounts a ON a.id = s.account_id
+             WHERE s.race_id = $1 ORDER BY s.taken_at, s.account_id LIMIT $2",
+        )
+        .bind(id)
+        .bind(FEATURED_SEATS as i64)
+        .fetch_all(&mut *tx)
+        .await?;
+        let last_out = last_out(&mut *tx).await?;
+        let out = make_way(
+            seated.len(),
+            &[0; FEATURED_HORSES],
+            &last_out,
+            (starts_at / 3600) as u64,
+        );
+        let horses: Vec<usize> = (0..FEATURED_HORSES).filter(|h| !out.contains(h)).collect();
+        let seats: Vec<Value> = (seated.iter().zip(&out))
+            .map(|((account, name), horse)| json!({ "account": account, "name": name, "horse": horse }))
+            .collect();
+        let field = json!({ "horses": horses, "seats": seats, "out": out });
+        sqlx::query("UPDATE featured_races SET state = 'fixed', field = $2::json WHERE id = $1")
+            .bind(id)
+            .bind(field.to_string())
+            .execute(&mut *tx)
+            .await?;
+        tx.commit().await?;
+        info!(race = id, people = seated.len(), "hourly race: field fixed");
+        Ok(())
+    }
+
+    /// The game started the race.
+    pub async fn running(&self, id: i64) -> Result<()> {
+        sqlx::query(
+            "UPDATE featured_races SET state = 'running' WHERE id = $1 AND state = 'fixed'",
+        )
+        .bind(id)
+        .execute(&self.db)
+        .await?;
+        Ok(())
+    }
+
+    /// The race is over: its results, in race order.
+    pub(crate) async fn finish(&self, id: i64, results: &[ResultLine]) -> Result<()> {
+        let lines: Vec<Value> = results
+            .iter()
+            .map(|l| {
+                json!({
+                    "name": l.name, "bot": l.bot, "account": l.account,
+                    "finish": l.finish, "out": l.out,
+                })
+            })
+            .collect();
+        sqlx::query(
+            "UPDATE featured_races SET state = 'over', results = $2::json
+             WHERE id = $1 AND state IN ('fixed', 'running')",
+        )
+        .bind(id)
+        .bind(Value::from(lines).to_string())
+        .execute(&self.db)
+        .await?;
+        info!(race = id, "hourly race over");
+        Ok(())
+    }
+
+    /// Takes a seat in a race whose seats are open, for somebody without a
+    /// seat in another race still to come.
+    pub async fn take_seat(&self, account: i64, race: i64, now: i64) -> Result<(), SeatError> {
+        let mut tx = self.db.begin().await?;
+        lock_open(&mut tx, race, now).await?;
+        let theirs: Option<(i64,)> = sqlx::query_as(
+            "SELECT s.race_id FROM featured_seats s JOIN featured_races r ON r.id = s.race_id
+             WHERE s.account_id = $1 AND r.state IN ('planned', 'fixed', 'running')",
+        )
+        .bind(account)
+        .fetch_optional(&mut *tx)
+        .await?;
+        match theirs {
+            Some((id,)) if id == race => return Ok(()),
+            Some(_) => return Err(SeatError::HaveOne),
+            None => {}
+        }
+        let (taken,): (i64,) =
+            sqlx::query_as("SELECT count(*) FROM featured_seats WHERE race_id = $1")
+                .bind(race)
+                .fetch_one(&mut *tx)
+                .await?;
+        if taken >= FEATURED_SEATS as i64 {
+            return Err(SeatError::Full);
+        }
+        sqlx::query(
+            "INSERT INTO featured_seats (race_id, account_id, taken_at)
+             VALUES ($1, $2, to_timestamp($3))",
+        )
+        .bind(race)
+        .bind(account)
+        .bind(now)
+        .execute(&mut *tx)
+        .await?;
+        tx.commit().await?;
+        Ok(())
+    }
+
+    /// Gives a seat up, while the race's seats are open.
+    pub async fn give_up(&self, account: i64, race: i64, now: i64) -> Result<(), SeatError> {
+        let mut tx = self.db.begin().await?;
+        lock_open(&mut tx, race, now).await?;
+        let done = sqlx::query("DELETE FROM featured_seats WHERE race_id = $1 AND account_id = $2")
+            .bind(race)
+            .bind(account)
+            .execute(&mut *tx)
+            .await?;
+        if done.rows_affected() == 0 {
+            return Err(SeatError::NoSeat);
+        }
+        tx.commit().await?;
+        Ok(())
+    }
+
+    /// The schedule for the pages: the races to come (the one on too), with
+    /// who rides; the last results; the seat `account` has. Nothing secret:
+    /// no seeds, no account ids.
+    pub async fn schedule(&self, now: i64, account: Option<i64>) -> Result<Value> {
+        let rows: Vec<(i64, i64, i32, i32, String, Option<String>)> = sqlx::query_as(
+            "SELECT id, extract(epoch FROM starts_at)::bigint, laps, lap_km, state, field::text
+             FROM featured_races
+             WHERE state IN ('planned', 'fixed', 'running') AND starts_at >= to_timestamp($1)
+             ORDER BY starts_at LIMIT $2",
+        )
+        .bind(now - 3600)
+        .bind(FEATURED_AHEAD as i64 + 2)
+        .fetch_all(&self.db)
+        .await?;
+        let ids: Vec<i64> = rows.iter().map(|r| r.0).collect();
+        let seats: Vec<(i64, i64, Option<String>)> = sqlx::query_as(
+            "SELECT s.race_id, s.account_id, a.display_name FROM featured_seats s
+             JOIN accounts a ON a.id = s.account_id
+             WHERE s.race_id = ANY($1) ORDER BY s.taken_at, s.account_id",
+        )
+        .bind(&ids)
+        .fetch_all(&self.db)
+        .await?;
+        let last = last_out(&self.db).await?;
+        let mut mine = Value::Null;
+        let races: Vec<Value> = rows
+            .into_iter()
+            .map(|(id, at, laps, lap_km, state, field)| {
+                let field: Value = field
+                    .and_then(|f| serde_json::from_str(&f).ok())
+                    .unwrap_or_default();
+                let here: Vec<&(i64, i64, Option<String>)> =
+                    seats.iter().filter(|s| s.0 == id).collect();
+                if here.iter().any(|s| Some(s.1) == account) {
+                    mine = id.into();
+                }
+                let (horses, people): (Vec<usize>, Vec<Value>) = if state == "planned" {
+                    let out =
+                        make_way(here.len(), &[0; FEATURED_HORSES], &last, (at / 3600) as u64);
+                    let horses = (0..FEATURED_HORSES).filter(|h| !out.contains(h)).collect();
+                    (horses, here.iter().map(|s| json!(s.2)).collect())
+                } else {
+                    let horses = (field["horses"].as_array().into_iter().flatten())
+                        .filter_map(|h| h.as_u64().map(|h| h as usize))
+                        .filter(|&h| h < FEATURED_HORSES)
+                        .collect();
+                    let people = (field["seats"].as_array().into_iter().flatten())
+                        .map(|s| s["name"].clone())
+                        .collect();
+                    (horses, people)
+                };
+                json!({
+                    "id": id,
+                    "starts_at_ms": at * 1000,
+                    "laps": laps,
+                    "lap_km": lap_km,
+                    "state": state,
+                    "horses": horses.iter().map(|&h| STABLE[h].name).collect::<Vec<_>>(),
+                    "people": people,
+                    "seats": FEATURED_SEATS,
+                    "open": state == "planned" && at - now > FEATURED_FIELD_FIXED_S as i64,
+                    "mine": here.iter().any(|s| Some(s.1) == account),
+                })
+            })
+            .collect();
+        let done: Vec<(i64, i64, i32, i32, String)> = sqlx::query_as(
+            "SELECT id, extract(epoch FROM starts_at)::bigint, laps, lap_km, results::text
+             FROM featured_races WHERE state = 'over' AND results IS NOT NULL
+             ORDER BY starts_at DESC LIMIT $1",
+        )
+        .bind(RESULTS_SHOWN)
+        .fetch_all(&self.db)
+        .await?;
+        let results: Vec<Value> = done
+            .into_iter()
+            .map(|(id, at, laps, lap_km, results)| {
+                let lines: Value = serde_json::from_str(&results).unwrap_or_default();
+                let lines: Vec<Value> = (lines.as_array().into_iter().flatten())
+                    .map(|l| {
+                        json!({
+                            "name": l["name"], "bot": l["bot"], "finish": l["finish"],
+                            "out": l["out"], "mine": account.is_some() && l["account"].as_i64() == account,
+                        })
+                    })
+                    .collect();
+                json!({ "id": id, "starts_at_ms": at * 1000, "laps": laps, "lap_km": lap_km, "lines": lines })
+            })
+            .collect();
+        Ok(json!({ "now_ms": now * 1000, "races": races, "results": results, "seat": mine }))
+    }
+}
+
+/// The race, locked, if its seats are still open.
+async fn lock_open(
+    tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+    race: i64,
+    now: i64,
+) -> Result<(), SeatError> {
+    let open: Option<(i64,)> = sqlx::query_as(
+        "SELECT id FROM featured_races
+         WHERE id = $1 AND state = 'planned' AND starts_at > to_timestamp($2) FOR UPDATE",
+    )
+    .bind(race)
+    .bind(now + FEATURED_FIELD_FIXED_S as i64)
+    .fetch_optional(&mut **tx)
+    .await?;
+    open.map(|_| ()).ok_or(SeatError::Closed)
+}
+
+/// When each horse last made way for a person (seconds), from the races of
+/// the last two days.
+async fn last_out<'e>(db: impl sqlx::PgExecutor<'e>) -> Result<[Option<i64>; FEATURED_HORSES]> {
+    let rows: Vec<(i64, String)> = sqlx::query_as(
+        "SELECT extract(epoch FROM starts_at)::bigint, field::text FROM featured_races
+         WHERE field IS NOT NULL ORDER BY starts_at DESC LIMIT 48",
+    )
+    .fetch_all(db)
+    .await?;
+    let mut last = [None; FEATURED_HORSES];
+    for (at, field) in rows {
+        let field: Value = serde_json::from_str(&field).unwrap_or_default();
+        for h in field["out"].as_array().into_iter().flatten() {
+            if let Some(h) = h
+                .as_u64()
+                .map(|h| h as usize)
+                .filter(|&h| h < FEATURED_HORSES)
+            {
+                last[h] = last[h].max(Some(at));
+            }
+        }
+    }
+    Ok(last)
+}
+
+fn random() -> u32 {
+    getrandom::u32().expect("no OS randomness")
+}
+
+/// Seconds since 1970.
+pub fn now() -> i64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map_or(0, |d| d.as_secs() as i64)
+}
+
+/// Keeps the schedule for as long as the server runs: the next 24 hours
+/// planned, the fields fixed, and the game handed the races to run. Races
+/// the server before was running when it stopped are void.
+pub fn spawn(featured: Arc<Featured>, game: GameHandle) {
+    tokio::spawn(async move {
+        let mut every = tokio::time::interval(EVERY);
+        let mut cleaned = false;
+        loop {
+            every.tick().await;
+            let now = now();
+            if !cleaned {
+                match featured.void_missed(now - START_GRACE_S, true).await {
+                    Ok(n) if n > 0 => info!(races = n, "hourly races missed while away: void"),
+                    Ok(_) => {}
+                    Err(e) => {
+                        warn!("hourly race schedule: {e}");
+                        continue;
+                    }
+                }
+                cleaned = true;
+            }
+            let due = async {
+                featured.plan(now).await?;
+                featured.void_missed(now - START_GRACE_S, false).await?;
+                featured.due(now).await
+            };
+            match due.await {
+                Ok(races) => {
+                    for race in races {
+                        if game.commands.send(Command::Featured(race)).await.is_err() {
+                            return;
+                        }
+                    }
+                }
+                Err(e) => warn!("hourly race schedule: {e}"),
+            }
+        }
+    });
+}
+
+// ---- The API --------------------------------------------------------------------
+
+/// `GET /featured`: the schedule, the race on now (its room's code, to
+/// watch it) and the last results.
+pub async fn schedule(
+    State(app): State<AppState>,
+    signed_in: Option<SignedIn>,
+) -> Result<Response, ApiError> {
+    let account = signed_in.map(|SignedIn(a)| a.id);
+    let mut body = app
+        .auth
+        .featured
+        .schedule(now(), account)
+        .await
+        .map_err(|e| {
+            warn!("hourly race schedule: {e}");
+            ApiError::Server
+        })?;
+    body["live"] = serde_json::from_str(&app.game.featured.get()).unwrap_or_default();
+    Ok(reply(StatusCode::OK, body))
+}
+
+#[derive(Deserialize)]
+pub struct SeatBody {
+    race: i64,
+}
+
+/// `POST /featured/seat`: a seat in that race.
+pub async fn take_seat(
+    State(app): State<AppState>,
+    SignedIn(account): SignedIn,
+    Json(body): Json<SeatBody>,
+) -> Result<Response, ApiError> {
+    (app.auth.featured.take_seat(account.id, body.race, now())).await?;
+    Ok(reply(StatusCode::OK, json!({ "seat": body.race })))
+}
+
+/// `POST /featured/give-up`: the seat in that race back.
+pub async fn give_up(
+    State(app): State<AppState>,
+    SignedIn(account): SignedIn,
+    Json(body): Json<SeatBody>,
+) -> Result<Response, ApiError> {
+    (app.auth.featured.give_up(account.id, body.race, now())).await?;
+    Ok(reply(StatusCode::OK, json!({ "seat": null })))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn lengths_go_up_to_42_km_in_whole_chunks() {
+        let all = lengths();
+        assert!(
+            all.iter()
+                .all(|&(laps, km)| laps * km <= 42 && km % 3 == 0 && laps >= 1)
+        );
+        assert!(all.contains(&(1, 3)) && all.contains(&(7, 6)) && all.contains(&(3, 12)));
+        assert!(!all.contains(&(4, 12)) && !all.contains(&(11, 3)));
+        assert_eq!(all.len(), 10 + 7 + 4 + 3);
+    }
+
+    #[test]
+    fn the_least_backed_horse_makes_way_then_the_one_out_longest_ago() {
+        let mut backed = [5; FEATURED_HORSES];
+        backed[7] = 1;
+        backed[2] = 3;
+        let never = [None; FEATURED_HORSES];
+        assert_eq!(make_way(2, &backed, &never, 0), vec![7, 2]);
+        assert!(make_way(0, &backed, &never, 0).is_empty());
+        assert_eq!(make_way(99, &backed, &never, 0).len(), FEATURED_SEATS);
+        // Nothing on any: who sat out longest ago (never first), then by turn.
+        let zero = [0; FEATURED_HORSES];
+        let mut last = [Some(100); FEATURED_HORSES];
+        last[4] = Some(50);
+        last[9] = None;
+        assert_eq!(make_way(2, &zero, &last, 0), vec![9, 4]);
+        assert_eq!(make_way(1, &zero, &never, 0), vec![0]);
+        assert_eq!(make_way(1, &zero, &never, 5), vec![5]);
+        assert_eq!(make_way(1, &zero, &never, 17), vec![5]);
+    }
+
+    /// The schedule in an empty database, with accounts 1-8 (named "R1".."R8").
+    async fn schedule() -> Featured {
+        let accounts = crate::test_db::accounts().await;
+        let db = accounts.db();
+        for k in 1..=8 {
+            sqlx::query(
+                "INSERT INTO accounts (email_hash, display_name, created_at) VALUES ($1, $2, now())",
+            )
+            .bind(vec![k as u8])
+            .bind(format!("R{k}"))
+            .execute(&db)
+            .await
+            .unwrap();
+        }
+        Featured::new(db)
+    }
+
+    /// The top of some hour, seconds since 1970.
+    const NOON: i64 = 1_798_200_000; // a whole hour
+
+    #[tokio::test]
+    async fn the_next_24_hours_are_always_on_the_schedule_and_seats_follow_the_rules() {
+        let f = schedule().await;
+        f.plan(NOON + 10).await.unwrap();
+        f.plan(NOON + 20).await.unwrap();
+        let s = f.schedule(NOON + 10, None).await.unwrap();
+        let races = s["races"].as_array().unwrap();
+        assert_eq!(races.len(), FEATURED_AHEAD, "planned once");
+        assert_eq!(races[0]["starts_at_ms"], (NOON + 3600) * 1000);
+        assert_eq!(races[23]["starts_at_ms"], (NOON + 24 * 3600) * 1000);
+        assert!(!s.to_string().contains("seed"), "the track stays secret");
+        assert_eq!(
+            races[0]["horses"].as_array().unwrap().len(),
+            FEATURED_HORSES
+        );
+        // An hour on, one more.
+        f.plan(NOON + 3600).await.unwrap();
+        let s = f.schedule(NOON + 3601, None).await.unwrap();
+        let last = &s["races"].as_array().unwrap().last().unwrap()["starts_at_ms"];
+        assert_eq!(*last, (NOON + 25 * 3600) * 1000);
+
+        let id = |s: &Value, k: usize| s["races"][k]["id"].as_i64().unwrap();
+        let s = f.schedule(NOON + 10, None).await.unwrap();
+        let (first, second) = (id(&s, 0), id(&s, 1));
+        let now = NOON + 10;
+        f.take_seat(1, first, now).await.unwrap();
+        f.take_seat(1, first, now).await.unwrap();
+        assert_eq!(f.take_seat(1, second, now).await, Err(SeatError::HaveOne));
+        for account in 2..=6 {
+            f.take_seat(account, first, now).await.unwrap();
+        }
+        assert_eq!(f.take_seat(7, first, now).await, Err(SeatError::Full));
+        let mine = f.schedule(now, Some(3)).await.unwrap();
+        assert_eq!(mine["seat"], first);
+        assert_eq!(mine["races"][0]["people"].as_array().unwrap().len(), 6);
+        assert_eq!(
+            mine["races"][0]["horses"].as_array().unwrap().len(),
+            6,
+            "six made way"
+        );
+        f.give_up(6, first, now).await.unwrap();
+        assert_eq!(f.give_up(6, first, now).await, Err(SeatError::NoSeat));
+        f.take_seat(6, second, now).await.unwrap();
+        // Ten minutes before the start the seats close.
+        let late = NOON + 3600 - 600;
+        assert_eq!(f.take_seat(7, first, late).await, Err(SeatError::Closed));
+        assert_eq!(f.give_up(1, first, late).await, Err(SeatError::Closed));
+        assert_eq!(f.take_seat(7, 999_999, now).await, Err(SeatError::Closed));
+    }
+
+    #[tokio::test]
+    async fn the_field_is_fixed_ten_minutes_before_and_the_results_come_in() {
+        let f = schedule().await;
+        f.plan(NOON).await.unwrap();
+        let s = f.schedule(NOON, None).await.unwrap();
+        let first = s["races"][0]["id"].as_i64().unwrap();
+        f.take_seat(4, first, NOON).await.unwrap();
+        f.take_seat(2, first, NOON + 1).await.unwrap();
+        assert!(
+            f.due(NOON + 3600 - 601).await.unwrap().is_empty(),
+            "not yet"
+        );
+        let due = f.due(NOON + 3600 - 600).await.unwrap();
+        assert_eq!(due.len(), 1);
+        let race = &due[0];
+        assert_eq!((race.id, race.starts_at_ms), (first, (NOON + 3600) * 1000));
+        let seated: Vec<i64> = race.seats.iter().map(|s| s.account).collect();
+        assert_eq!(seated, vec![4, 2], "first come first");
+        assert_eq!(race.horses.len(), FEATURED_HORSES - 2);
+        assert!(race.seats.iter().all(|s| !race.horses.contains(&s.horse)));
+        assert!(lengths().contains(&(race.laps, race.lap_km)));
+        // Handed to the game again and again, fixed once.
+        assert_eq!(f.due(NOON + 3600 - 500).await.unwrap(), due);
+        let s = f.schedule(NOON + 3600 - 500, Some(4)).await.unwrap();
+        assert_eq!(s["races"][0]["state"], "fixed");
+        assert_eq!(s["races"][0]["people"], json!(["R4", "R2"]));
+        assert_eq!(s["races"][0]["open"], false);
+
+        // Run and over.
+        f.running(first).await.unwrap();
+        let line = |name: &str, bot, account, finish| ResultLine {
+            name: Some(name.into()),
+            bot,
+            account,
+            finish,
+            out: false,
+        };
+        let results = [
+            line("Ironhoof", true, None, Some(400.0)),
+            line("R4", false, Some(4), Some(410.5)),
+            line("R2", false, Some(2), None),
+        ];
+        f.finish(first, &results).await.unwrap();
+        let s = f.schedule(NOON + 3600 + 900, Some(4)).await.unwrap();
+        let done = &s["results"][0];
+        assert_eq!(done["id"], first);
+        assert_eq!(done["lines"][0]["name"], "Ironhoof");
+        assert_eq!(done["lines"][1]["mine"], true);
+        assert!(!s.to_string().contains("account"), "no account ids");
+        assert_ne!(s["races"][0]["id"], first, "no longer to come");
+        assert_eq!(s["seat"], Value::Null, "the seat is free for another race");
+    }
+
+    #[tokio::test]
+    async fn a_race_the_server_was_not_there_for_is_void() {
+        let f = schedule().await;
+        f.plan(NOON).await.unwrap();
+        // Two hours later: the first race was never run.
+        let later = NOON + 2 * 3600 + 30;
+        assert_eq!(
+            f.void_missed(later - START_GRACE_S, false).await.unwrap(),
+            1
+        );
+        // The one at the top of this hour may still start (an update).
+        let due = f.due(later).await.unwrap();
+        assert_eq!(due.len(), 1);
+        assert_eq!(due[0].starts_at_ms, (NOON + 2 * 3600) * 1000);
+        f.running(due[0].id).await.unwrap();
+        // A restart while it runs: it is void too.
+        assert_eq!(
+            f.void_missed(later + 600 - START_GRACE_S, false)
+                .await
+                .unwrap(),
+            0
+        );
+        assert_eq!(
+            f.void_missed(later + 600 - START_GRACE_S, true)
+                .await
+                .unwrap(),
+            1
+        );
+    }
+
+    #[test]
+    fn a_fixed_field_reads_back() {
+        let field =
+            json!({ "horses": [0, 1, 3], "seats": [{ "account": 7, "horse": 2, "name": "Ada" }] });
+        let race = FeaturedRace::from_row(4, 3600, 3, 9, 77, &field);
+        assert_eq!(race.starts_at_ms, 3_600_000);
+        assert_eq!(race.horses, vec![0, 1, 3]);
+        assert_eq!(
+            race.seats,
+            vec![Seat {
+                account: 7,
+                horse: 2
+            }]
+        );
+        assert_eq!(race.rules(), RaceRules::new(3, 9));
+    }
+}

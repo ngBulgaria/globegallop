@@ -139,6 +139,15 @@ impl Bot {
         bot
     }
 
+    /// A bot that rides as well as `skill` (0 weak .. 1 strong), for a horse
+    /// of the hourly race's stable (M30 A).
+    pub fn with_skill(seed: u64, skill: f32) -> Self {
+        Self {
+            skill: skill.clamp(0.0, 1.0),
+            ..Self::new(seed)
+        }
+    }
+
     /// How well it rides, 0 (weak) to 1 (strong).
     pub fn skill(&self) -> f32 {
         self.skill

@@ -1,0 +1,105 @@
+// airace.fun's page (M30 A): the hourly race's schedule from the game server
+// (GET /featured, server/src/featured.rs): the next race with its countdown,
+// length and field, Watch live once its room is open (the game's own page on
+// this site, watching that race), the races of the next 24 hours, the last
+// results. Bets come in M30 D.
+
+const $ = (id) => document.getElementById(id);
+const REFRESH_MS = 15_000;
+
+let schedule = null;
+let skew = 0; // the server's clock minus ours
+
+const now = () => Date.now() + skew;
+const clock = (ms) => new Date(ms).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });
+
+function countdown(ms) {
+  const s = Math.max(0, Math.round(ms / 1000));
+  if (s >= 3600) return `${Math.floor(s / 3600)} h ${Math.floor((s % 3600) / 60)} min`;
+  return `${Math.floor(s / 60)}:${String(s % 60).padStart(2, "0")}`;
+}
+
+function minutes(laps, lapKm) {
+  return Math.max(1, Math.round((laps * lapKm * 1000) / 21.5 / 60)); // a strong horse's pace
+}
+
+async function load() {
+  try {
+    const res = await fetch("/featured", { cache: "no-store", credentials: "same-origin" });
+    if (!res.ok) throw new Error(res.status);
+    schedule = await res.json();
+    skew = schedule.now_ms - Date.now();
+  } catch {
+    schedule = null;
+  }
+  render();
+}
+
+function item(text, className) {
+  const li = document.createElement("li");
+  li.textContent = text;
+  if (className) li.className = className;
+  return li;
+}
+
+function render() {
+  $("offline").hidden = schedule !== null;
+  $("next").hidden = $("later").hidden = $("last").hidden = !schedule;
+  if (!schedule) return;
+  const live = schedule.live;
+  const next = schedule.races.find((r) => (live && live.race === r.id) || r.starts_at_ms > now());
+  $("next").hidden = !next;
+  if (next) {
+    $("next-time").textContent = clock(next.starts_at_ms);
+    $("next-length").textContent =
+      `${next.laps} ${next.laps === 1 ? "lap" : "laps"} × ${next.lap_km} km = ${next.laps * next.lap_km} km, about ${minutes(next.laps, next.lap_km)} min`;
+    const people = next.people.map((p) => item(`🏇 ${p ?? "A rider"}`, "person"));
+    const horses = next.horses.map((h) => item(h));
+    $("field").replaceChildren(...people, ...horses);
+    const open = live && live.race === next.id;
+    $("watch").href = open ? `/index.html#race=${live.code}` : "/index.html";
+    $("watch").setAttribute("aria-disabled", String(!open));
+    $("watch").textContent = open && live.racing ? "Watch live" : "Watch";
+    $("watch-note").textContent = open
+      ? live.racing ? "On now." : "The field is set: the room is open."
+      : "Opens 10 minutes before the start.";
+  }
+  tick();
+  const later = schedule.races.filter((r) => r !== next && r.starts_at_ms > now());
+  $("schedule").replaceChildren(
+    ...later.map((r) => {
+      const li = document.createElement("li");
+      const when = document.createElement("b");
+      when.textContent = clock(r.starts_at_ms);
+      const what = document.createElement("small");
+      what.textContent = `${r.laps * r.lap_km} km · ${r.people.length}/${r.seats} people`;
+      li.append(when, what);
+      return li;
+    }),
+  );
+  $("later").hidden = later.length === 0;
+  const last = schedule.results[0];
+  $("last").hidden = !last;
+  if (last) {
+    $("results").replaceChildren(
+      ...last.lines.slice(0, 6).map((l, k) => {
+        const time = l.finish != null ? ` · ${countdown(l.finish * 1000)}` : l.out ? " · left" : "";
+        return item(`${k + 1}. ${l.name ?? "A rider"}${time}`, l.bot ? "" : "person");
+      }),
+    );
+  }
+}
+
+/// The countdown, every second.
+function tick() {
+  if (!schedule) return;
+  const live = schedule.live;
+  const next = schedule.races.find((r) => (live && live.race === r.id) || r.starts_at_ms > now());
+  if (!next) return;
+  const left = next.starts_at_ms - now();
+  $("next-in").textContent = left > 0 ? `in ${countdown(left)}` : live?.racing ? "on now" : "starting";
+}
+
+load();
+setInterval(load, REFRESH_MS);
+setInterval(tick, 1000);

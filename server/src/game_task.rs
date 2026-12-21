@@ -28,6 +28,7 @@ use tracing::{info, warn};
 
 use crate::auth::Auth;
 use crate::config::Config;
+use crate::featured::FeaturedRace;
 use crate::game::{GameServer, Joined, Save, SavedAccount, TickOutput};
 use crate::handover::Handover;
 use crate::limits::{Block, blocks};
@@ -98,6 +99,8 @@ pub(crate) enum Command {
         id: u32,
         conn: u64,
     },
+    /// The hourly race whose field is fixed: its room opens (once).
+    Featured(FeaturedRace),
     /// Saves every signed-in player's progress now and answers when the
     /// writes are done.
     SaveProgress(oneshot::Sender<()>),
@@ -118,9 +121,11 @@ pub(crate) enum Command {
 pub struct GameHandle {
     pub(crate) commands: mpsc::Sender<Command>,
     pub stats: Arc<Stats>,
-    /// Everyone riding (`/riders`) and the open races (`/races`).
+    /// Everyone riding (`/riders`), the open races (`/races`) and the
+    /// hourly race's room (`/featured`).
     pub roster: Arc<Listing>,
     pub races: Arc<Listing>,
+    pub featured: Arc<Listing>,
     pub(crate) next_conn: Arc<AtomicU64>,
 }
 
@@ -205,6 +210,8 @@ pub fn spawn_game(mut game: GameServer, config: &Config, saver: Option<Arc<Auth>
     roster.set(game.roster_json());
     let races = Arc::new(Listing::default());
     races.set(rooms.list_json());
+    let featured = Arc::new(Listing::default());
+    featured.set(rooms.featured_json());
     let task = GameTask {
         game,
         rooms,
@@ -212,6 +219,7 @@ pub fn spawn_game(mut game: GameServer, config: &Config, saver: Option<Arc<Auth>
         stats: stats.clone(),
         roster: roster.clone(),
         races: races.clone(),
+        featured: featured.clone(),
         lists_every: config.tick_rate.max(1) as u64,
         period: Duration::from_secs_f64(1.0 / config.tick_rate.max(1) as f64),
         summary_every: Duration::from_secs(config.summary_interval_s.max(1) as u64),
@@ -235,6 +243,7 @@ pub fn spawn_game(mut game: GameServer, config: &Config, saver: Option<Arc<Auth>
         stats,
         roster,
         races,
+        featured,
         next_conn: Arc::new(AtomicU64::new(1)),
     }
 }
@@ -255,7 +264,8 @@ struct GameTask {
     stats: Arc<Stats>,
     roster: Arc<Listing>,
     races: Arc<Listing>,
-    /// Ticks between refreshes of the two lists (a second).
+    featured: Arc<Listing>,
+    /// Ticks between refreshes of the lists (a second).
     lists_every: u64,
     period: Duration,
     summary_every: Duration,
@@ -305,11 +315,13 @@ impl GameTask {
                 self.handle(cmd).await;
             }
             let out = self.game.tick();
-            self.rooms.tick(self.game.unseat_log());
+            self.rooms.tick(self.game.unseat_log(), now_ms());
+            self.featured_news();
             self.ticks += 1;
             if self.ticks.is_multiple_of(self.lists_every) {
                 self.roster.set(self.game.roster_json());
                 self.races.set(self.rooms.list_json());
+                self.featured.set(self.rooms.featured_json());
             }
             self.deliver(out);
             self.deliver_rooms();
@@ -495,6 +507,7 @@ impl GameTask {
                 }
                 self.stopping = Some((Instant::now(), wait, done));
             }
+            Command::Featured(race) => self.rooms.feature(race),
             Command::SaveProgress(done) => {
                 let mut progress = self.game.progress_to_save();
                 progress.extend(self.rooms.progress_to_save(true));
@@ -560,6 +573,29 @@ impl GameTask {
         if self.in_rooms.remove(&conn).is_some() {
             self.window.disconnect();
         }
+    }
+
+    /// Hourly races that started or ended go into the schedule, off the
+    /// game task.
+    fn featured_news(&mut self) {
+        let (started, over) = (self.rooms.featured_started(), self.rooms.featured_over());
+        let Some(auth) = &self.saver else { return };
+        if started.is_empty() && over.is_empty() {
+            return;
+        }
+        let featured = auth.featured.clone();
+        tokio::spawn(async move {
+            for id in started {
+                if let Err(e) = featured.running(id).await {
+                    warn!("hourly race started, not written down: {e}");
+                }
+            }
+            for (id, results) in over {
+                if let Err(e) = featured.finish(id, &results).await {
+                    warn!("hourly race results not written down: {e}");
+                }
+            }
+        });
     }
 
     /// Saves progress, off the game task.
@@ -721,6 +757,13 @@ impl GameTask {
         self.prev_totals = totals;
         self.window_start = Instant::now();
     }
+}
+
+/// Now, ms since 1970.
+fn now_ms() -> i64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |d| d.as_millis() as i64)
 }
 
 fn new_token() -> SessionToken {

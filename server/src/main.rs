@@ -60,6 +60,7 @@ async fn main() {
     auth.spawn_save_retries();
 
     let game = gallop_server::spawn_game(GameServer::new(&config), &config, Some(auth.clone()));
+    gallop_server::featured::spawn(auth.featured.clone(), game.clone());
     let app = gallop_server::app(game.clone(), auth, &config);
 
     let addr = SocketAddr::from(([0, 0, 0, 0], config.port));

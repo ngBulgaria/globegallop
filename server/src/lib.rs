@@ -7,6 +7,7 @@ pub mod compress;
 pub mod config;
 pub mod connection;
 pub mod database;
+pub mod featured;
 pub mod game;
 pub mod game_task;
 pub mod handover;
@@ -91,7 +92,8 @@ pub const SECURITY_HEADERS: [(&str, &str); 5] = [
 ];
 
 /// `/ws` is the game connection, `/healthz` the health check, `/riders` who
-/// is in the game (the watch search), `/races` the open race rooms, `/auth`,
+/// is in the game (the watch search), `/races` the open race rooms,
+/// `/featured` the hourly race's schedule and seats (see [`featured`]), `/auth`,
 /// `/account` and `/names` the sign-in API and `/leaderboard` and `/totals`
 /// (the About page) the numbers kept for them (see [`auth`]), `/sw.js` the
 /// service worker (see [`sw`]); everything else is served from `client_dir`,
@@ -116,6 +118,9 @@ pub fn app(game: GameHandle, auth: Arc<Auth>, config: &Config) -> Router {
         .route("/names/check", get(auth::check_name))
         .route("/totals", get(auth::totals))
         .route("/leaderboard", get(auth::leaderboard))
+        .route("/featured", get(featured::schedule))
+        .route("/featured/seat", post(featured::take_seat))
+        .route("/featured/give-up", post(featured::give_up))
         // Sign-in requests are tiny.
         .layer(DefaultBodyLimit::max(4096))
         .with_state(state.clone())
