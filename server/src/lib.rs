@@ -19,6 +19,7 @@ pub mod request;
 pub mod rooms;
 pub mod saves;
 pub mod serve;
+pub mod sites;
 pub mod stable;
 pub mod stats;
 pub mod sw;
@@ -43,6 +44,7 @@ use crate::api_error::ApiError;
 use crate::auth::Auth;
 use crate::config::Config;
 use crate::request::Client;
+use crate::sites::Sites;
 pub use game_task::{GameHandle, spawn_game};
 use limits::{ConnectionLimiter, WindowLimiter};
 
@@ -113,6 +115,8 @@ pub fn app(game: GameHandle, auth: Arc<Auth>, config: &Config) -> Router {
         .route("/auth/me", get(auth::me))
         .route("/auth/logout", post(auth::logout))
         .route("/auth/logout-everywhere", post(auth::logout_everywhere))
+        .route("/auth/handoff/start", post(auth::start_handoff))
+        .route("/auth/handoff", post(auth::take_handoff))
         .route("/account/name", post(auth::set_name))
         .route("/account/settings", put(auth::set_settings))
         .route("/account", delete(auth::delete_account))
@@ -122,6 +126,7 @@ pub fn app(game: GameHandle, auth: Arc<Auth>, config: &Config) -> Router {
         .route("/featured", get(featured::schedule))
         .route("/featured/seat", post(featured::take_seat))
         .route("/featured/give-up", post(featured::give_up))
+        .route("/featured/consent", post(featured::consent))
         // Sign-in requests are tiny.
         .layer(DefaultBodyLimit::max(4096))
         .with_state(state.clone())
@@ -170,6 +175,8 @@ pub fn app(game: GameHandle, auth: Arc<Auth>, config: &Config) -> Router {
 pub struct AppState {
     pub game: GameHandle,
     pub auth: Arc<Auth>,
+    /// The game's site and airace.fun's (M30 C).
+    pub sites: Arc<Sites>,
     connections: ConnectionLimiter,
     wrong_codes: Arc<WindowLimiter>,
     new_races: Arc<WindowLimiter>,
@@ -190,6 +197,7 @@ impl AppState {
         Self {
             game,
             auth,
+            sites: Arc::new(Sites::new(&config.domain, &config.airace_domain)),
             connections: ConnectionLimiter::new(config.max_connections_per_ip),
             wrong_codes: Arc::new(WindowLimiter::new(WRONG_CODES_PER_IP, RACE_TRIES_PER)),
             new_races: Arc::new(WindowLimiter::new(NEW_RACES_PER_IP, RACE_TRIES_PER)),

@@ -9,6 +9,7 @@
   <link rel="icon" href="/icons/icon.svg" type="image/svg+xml">
   <link rel="stylesheet" href="/airace/airace.css">
   <script type="module" src="/airace/airace.js"></script>
+  <script type="module" src="/airace/airace-account.js"></script>
 </head>
 <body>
   <main>
@@ -73,6 +74,34 @@
     <section id="last" class="later" hidden>
       <p class="label">Last race</p>
       <ol id="results" class="field"></ol>
+    </section>
+
+    <!-- Your account (M30 C): the same one as on globegallop.fun (airace-account.js). -->
+    <section id="account" class="later account" hidden>
+      <p class="label">Your account</p>
+      <div id="acct-out" hidden>
+        <button id="acct-handoff" class="ride" type="button" hidden></button>
+        <p class="note">Or sign in with your email: it's the same account on both sites.</p>
+        <div class="row">
+          <input id="acct-email" type="email" placeholder="you@example.com" autocomplete="email"
+            inputmode="email" spellcheck="false" autocapitalize="off" aria-label="Your email">
+          <button id="acct-send" class="ride" type="button">Send code</button>
+        </div>
+        <div id="acct-code-row" class="row" hidden>
+          <input id="acct-code" type="text" inputmode="numeric" maxlength="6" placeholder="6-digit code"
+            autocomplete="one-time-code" aria-label="The code from the email">
+          <button id="acct-verify" class="ride" type="button">Sign in</button>
+        </div>
+        <p class="note">Your email is only used to send the code and is never stored. Signing in keeps one
+          cookie on this device, for that alone (<a href="/privacy.html">privacy</a>).</p>
+      </div>
+      <div id="acct-in" hidden>
+        <p id="acct-who"></p>
+        <label><input id="acct-airace" type="checkbox"> Show my name and hourly-race record on airace.fun
+          (needed for a seat in the hourly race)</label>
+        <p class="note"><button id="acct-logout" class="link" type="button">Sign out</button></p>
+      </div>
+      <p id="acct-msg" class="msg"></p>
     </section>
 
     <p id="offline" class="soon" hidden>Coming soon</p>

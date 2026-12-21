@@ -6,7 +6,7 @@
 //! the worker caches, each with the SHA-256 of its contents, so that it keeps
 //! the files that stayed the same and fetches only the others: everything in the client
 //! folder except dotfiles, the connection test page (`nettest.*`), airace.fun's
-//! page (`airace/`, another site), TypeScript declarations (`*.d.ts`) and `sw.js` itself. VERSION is a
+//! page (`airace/`, another site), the hand-off page between the two (`handoff/`, online only), TypeScript declarations (`*.d.ts`) and `sw.js` itself. VERSION is a
 //! SHA-256 over all of these and the worker's own source. Recomputed only
 //! when a file's size or modified time changes.
 
@@ -104,7 +104,7 @@ pub async fn serve(State(worker): State<Arc<Worker>>) -> Response {
 /// Every file under `dir` the worker should know about, as `/`-separated
 /// paths relative to `dir`, sorted. Skips dotfiles and dot-folders, the
 /// connection test page (`nettest.*`), airace.fun's page (the top
-/// `airace/` folder) and TypeScript declarations from
+/// `airace/` folder), the hand-off page (`handoff/`) and TypeScript declarations from
 /// wasm-pack (`*.d.ts`); keeps `sw.js` (its source counts toward the
 /// version).
 fn list_files(dir: &Path) -> Vec<(String, Metadata)> {
@@ -117,7 +117,7 @@ fn list_files(dir: &Path) -> Vec<(String, Metadata)> {
             if name.starts_with('.')
                 || name.starts_with("nettest.")
                 || name.ends_with(".d.ts")
-                || (prefix.is_empty() && name == "airace")
+                || (prefix.is_empty() && (name == "airace" || name == "handoff"))
             {
                 continue;
             }
@@ -235,6 +235,7 @@ mod tests {
         }
         assert!(!files.contains("nettest"));
         assert!(!files.contains("airace/"));
+        assert!(!files.contains("handoff/"));
         assert!(!files.contains("\"sw.js\""));
     }
 }

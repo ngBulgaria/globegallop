@@ -43,6 +43,9 @@ pub enum ApiError {
     NotYourEmail,
     /// A seat needs the consent to be shown on airace.fun first.
     NeedsConsent,
+    /// A sign-in handed over from the other site that was used, too late, or
+    /// made for another site.
+    HandoffExpired,
     /// Something broke on our side (the database).
     Server,
 }
@@ -58,7 +61,8 @@ impl ApiError {
             | ApiError::BadSettings
             | ApiError::NoSeat
             | ApiError::NotYourEmail
-            | ApiError::NeedsConsent => StatusCode::BAD_REQUEST,
+            | ApiError::NeedsConsent
+            | ApiError::HandoffExpired => StatusCode::BAD_REQUEST,
             ApiError::SeatsClosed | ApiError::SeatsFull | ApiError::HaveSeat => {
                 StatusCode::CONFLICT
             }
@@ -103,6 +107,7 @@ impl ApiError {
             ApiError::NoSeat => "no_seat",
             ApiError::NotYourEmail => "not_your_email",
             ApiError::NeedsConsent => "needs_consent",
+            ApiError::HandoffExpired => "handoff_expired",
             ApiError::Server => "server",
         }
     }

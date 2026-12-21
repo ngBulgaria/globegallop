@@ -75,6 +75,14 @@ pub struct Config {
     pub smtp: Option<Smtp>,
     /// Sender of sign-in emails.
     pub mail_from: Secret,
+    /// The game's site (`DOMAIN`, a host name) and airace.fun's
+    /// (`AIRACE_DOMAIN`), both served by this server (M30 C): which one a
+    /// request came to sets the sender of its emails and the site an account
+    /// is handed over to ([`crate::sites`]).
+    pub domain: String,
+    pub airace_domain: String,
+    /// Sender of airace.fun's emails; unset: `MAIL_FROM`.
+    pub airace_mail_from: Option<Secret>,
 }
 
 /// A value kept out of logs: `Debug` prints `***`.
@@ -142,6 +150,9 @@ impl Default for Config {
             auth_secret: None,
             smtp: None,
             mail_from: Secret("Globe Gallop <no-reply@localhost>".into()),
+            domain: "localhost".into(),
+            airace_domain: "airace.localhost".into(),
+            airace_mail_from: None,
         }
     }
 }
@@ -203,6 +214,10 @@ impl Config {
             auth_secret: text("AUTH_SECRET").map(Secret),
             smtp: smtp_from_env()?,
             mail_from: text("MAIL_FROM").map_or(d.mail_from, Secret),
+            domain: text("DOMAIN").map_or(d.domain, |s| s.trim().to_ascii_lowercase()),
+            airace_domain: text("AIRACE_DOMAIN")
+                .map_or(d.airace_domain, |s| s.trim().to_ascii_lowercase()),
+            airace_mail_from: text("AIRACE_MAIL_FROM").map(Secret),
         };
         config.check()?;
         Ok(config)

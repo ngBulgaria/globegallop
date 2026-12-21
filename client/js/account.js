@@ -3,6 +3,7 @@
 // cookie, so this page never sees the token; the game connection sends the
 // cookie by itself.
 
+import { askOtherSite, siteName } from "./handoff.js";
 import { canSave } from "./storage.js";
 
 const $ = (id) => document.getElementById(id);
@@ -35,6 +36,7 @@ const ERRORS = {
   taken: "Someone else has locked that name.",
   bad_name: "That name breaks the name rules.",
   signed_out: "You were signed out. Sign in again.",
+  server: "Something went wrong on our side. Try again.",
 };
 
 function errorText(r) {
@@ -57,7 +59,10 @@ export class Account {
     this.needConsent = needConsent;
     this.state = { enabled: false, signed_in: false, name: null, settings: null };
     this.email = "";
+    this.otherSite = null; // the other site's address (M30 C: one account on both)
     $("acct-open").addEventListener("click", () => this.showForm(true));
+    $("acct-handoff").addEventListener("click", () => this.fromOtherSite());
+    $("acct-airace").addEventListener("change", () => this.setShown($("acct-airace").checked));
     $("acct-send").addEventListener("click", () => this.sendCode());
     $("acct-verify").addEventListener("click", () => this.verify());
     $("acct-logout").addEventListener("click", () => this.logout());
@@ -84,6 +89,7 @@ export class Account {
   async load() {
     const r = await api("GET", "/auth/me");
     if (r.ok) this.state = r.data;
+    if (r.ok) this.otherSite = r.data.other_site ?? null;
     this.render();
     return this.state;
   }
@@ -97,6 +103,42 @@ export class Account {
       $("acct-form").hidden = true;
       $("acct-status").textContent = name ? `Signed in · “${name}” is yours` : "Signed in · pick a name to lock it";
     }
+    $("acct-handoff").hidden = signed_in || !this.otherSite;
+    if (this.otherSite) $("acct-handoff").textContent = `Signed in on ${siteName(this.otherSite)}? Use that account`;
+    $("acct-airace-row").hidden = !signed_in;
+    $("acct-airace").checked = Boolean(this.state.shown_on_airace);
+  }
+
+  /// Brings the sign-in over from the other site (it asks there first).
+  fromOtherSite() {
+    if (!canSave()) {
+      this.needConsent();
+      return;
+    }
+    askOtherSite(this.otherSite);
+  }
+
+  /// Shown on airace.fun or no longer; taking it back gives up a seat in an
+  /// hourly race whose seats are still open.
+  async setShown(agree) {
+    if (
+      !agree &&
+      !confirm(
+        "Take it back? Your name and hourly-race record leave airace.fun, and a seat you hold in an hourly race whose seats are still open is given up.",
+      )
+    ) {
+      $("acct-airace").checked = true;
+      return;
+    }
+    const r = await api("POST", "/featured/consent", { agree });
+    if (!r.ok) {
+      $("acct-airace").checked = !agree;
+      return this.message(errorText(r));
+    }
+    this.state = { ...this.state, shown_on_airace: agree };
+    this.message(agree ? "You're shown on airace.fun." : "You're no longer shown on airace.fun.", true);
+    this.render();
+    this.onChange(this.state);
   }
 
   showForm(open) {

@@ -116,8 +116,20 @@ async fn http(
     json: Option<&str>,
     cookie: Option<&str>,
 ) -> (u16, Option<String>, String) {
+    http_at(addr, "test", method, path, json, cookie).await
+}
+
+/// [`http`] to the site `host` (the `Host` header).
+async fn http_at(
+    addr: SocketAddr,
+    host: &str,
+    method: &str,
+    path: &str,
+    json: Option<&str>,
+    cookie: Option<&str>,
+) -> (u16, Option<String>, String) {
     let mut tcp = TcpStream::connect(addr).await.unwrap();
-    let mut req = format!("{method} {path} HTTP/1.1\r\nHost: test\r\nConnection: close\r\n");
+    let mut req = format!("{method} {path} HTTP/1.1\r\nHost: {host}\r\nConnection: close\r\n");
     if let Some(token) = cookie {
         req += &format!("Cookie: other=1; gallop_account={token}\r\n");
     }
@@ -1176,6 +1188,81 @@ async fn a_seat_needs_consent_once_and_reminders_go_only_to_your_own_address() {
     // Without signing in: no seat at all.
     let (status, _, _) = http(server.addr, "POST", "/featured/seat", Some(&seat("")), None).await;
     assert_eq!(status, 401);
+}
+
+#[tokio::test]
+async fn one_account_on_both_sites_handed_over_once_and_each_site_mails_from_its_own() {
+    // The defaults: the game on localhost, airace.fun on airace.localhost.
+    let server = start(Config::default()).await;
+    let (game, airace) = ("localhost:8080", "airace.localhost:8080");
+    let ada = sign_in(&server, "ada@example.com").await;
+    let last_mail = || server.inbox.lock().unwrap().last().cloned().unwrap();
+    assert_eq!(last_mail().from, "Globe Gallop <no-reply@localhost>");
+    let body = Some(r#"{"email":"bo@example.com"}"#);
+    let (status, _, _) = http_at(server.addr, airace, "POST", "/auth/start", body, None).await;
+    assert_eq!(status, 200);
+    let mail = last_mail();
+    assert_eq!(mail.from, r#""airace.fun" <no-reply@airace.localhost>"#);
+    assert!(
+        mail.subject.ends_with("is your airace.fun code"),
+        "{}",
+        mail.subject
+    );
+    assert!(mail.body.contains("The same account works on localhost."));
+
+    let me = |host, cookie| http_at(server.addr, host, "GET", "/auth/me", None, cookie);
+    let (_, _, body) = me(game, Some(ada.as_str())).await;
+    assert!(
+        body.contains(r#""other_site":"http://airace.localhost:8080""#),
+        "{body}"
+    );
+
+    // Signed in on the game: a link to airace.fun.
+    let start = |cookie| {
+        http_at(
+            server.addr,
+            game,
+            "POST",
+            "/auth/handoff/start",
+            None,
+            cookie,
+        )
+    };
+    assert_eq!(start(None).await.0, 401);
+    let (status, _, body) = start(Some(ada.as_str())).await;
+    assert_eq!(status, 200, "{body}");
+    let url: serde_json::Value = serde_json::from_str(&body).unwrap();
+    let url = url["url"].as_str().unwrap();
+    let token = url
+        .strip_prefix("http://airace.localhost:8080/handoff/#token=")
+        .expect(url);
+    let take = |host| {
+        let body = format!(r#"{{"token":"{token}"}}"#);
+        async move {
+            http_at(
+                server.addr,
+                host,
+                "POST",
+                "/auth/handoff",
+                Some(&body),
+                None,
+            )
+            .await
+        }
+    };
+    let (status, cookie, body) = take(airace).await;
+    assert_eq!(status, 200, "{body}");
+    assert!(body.contains(r#""signed_in":true"#));
+    let there = cookie.expect("a session cookie on airace.fun");
+    assert_ne!(there, ada);
+    let (_, _, body) = me(airace, Some(there.as_str())).await;
+    assert!(
+        body.contains(r#""signed_in":true"#)
+            && body.contains(r#""other_site":"http://localhost:8080""#)
+    );
+    let (status, cookie, body) = take(airace).await;
+    assert_eq!((status, cookie), (400, None), "once: {body}");
+    assert!(body.contains("handoff_expired"));
 }
 
 #[tokio::test]
