@@ -1,4 +1,4 @@
-// The hourly race (M30 A) on the Race page: the races to come, one at the top
+// The hourly race (M30 A) on the Featured page: the races to come, one at the top
 // of every hour, a seat in one (signed in; one at a time, until 10 minutes
 // before its start), and the race on now to watch, or to ride with a seat.
 // The server keeps the schedule (server/src/featured.rs, GET /featured); the
@@ -42,6 +42,12 @@ const shown = new Set();
 
 /// Now, by the server's clock (ms).
 export const serverNow = () => Date.now() + skew;
+
+/// Says why we are back on the Featured page (the hourly room closed).
+export function hourlyMessage(text) {
+  message = text;
+  render();
+}
 
 /// Gets the schedule and shows it.
 export async function refreshHourly() {
@@ -200,7 +206,7 @@ function openSeat() {
   if (live) {
     getReady();
     openPage("room", `race=${live.code}`);
-  } else openPage("race");
+  } else openPage("featured");
 }
 
 /// Riding the endless road with a seat: a banner 10 and 2 minutes before
@@ -239,7 +245,7 @@ export function setupHourly() {
   });
   setInterval(() => {
     if (document.hidden) return;
-    if (pageOpen("race") && !app.started) tick();
+    if (pageOpen("featured") && !app.started) tick();
     if (!app.started) renderSeat();
     seatBanner();
   }, 1000);
