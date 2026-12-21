@@ -92,7 +92,7 @@ pub(crate) fn places(results: &[Value], this: impl Fn(&Value) -> bool) -> Vec<us
 
 /// A record from places, latest first: races, wins, top 3, the average
 /// place (tenths; `null` before the first race) and form.
-fn record(places: &[usize]) -> Value {
+pub(crate) fn record(places: &[usize]) -> Value {
     let average = (!places.is_empty()).then(|| {
         let sum: usize = places.iter().sum();
         (sum * 10 / places.len()) as f64 / 10.0

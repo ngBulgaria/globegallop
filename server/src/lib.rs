@@ -17,6 +17,7 @@ pub mod locks;
 pub mod mail;
 pub mod odds;
 pub mod race_run;
+pub mod records;
 pub mod request;
 pub mod rooms;
 pub mod saves;
@@ -134,6 +135,9 @@ pub fn app(game: GameHandle, auth: Arc<Auth>, config: &Config) -> Router {
         .route("/bets", get(bets::mine).post(bets::place))
         .route("/bets/odds", get(bets::race_odds))
         .route("/bets/quote", post(bets::quote))
+        .route("/records/board", get(records::board))
+        .route("/records/horse", get(records::horse))
+        .route("/records/person", get(records::person))
         // Sign-in requests are tiny.
         .layer(DefaultBodyLimit::max(4096))
         .with_state(state.clone())

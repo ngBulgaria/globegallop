@@ -59,6 +59,8 @@ pub enum ApiError {
     OddsChanged {
         coef_x100: u32,
     },
+    /// No such horse, or nobody shown on airace.fun by that name (M30 E2).
+    NotFound,
     /// Something broke on our side (the database).
     Server,
 }
@@ -89,6 +91,7 @@ impl ApiError {
             ApiError::Taken => StatusCode::CONFLICT,
             ApiError::TooBig => StatusCode::PAYLOAD_TOO_LARGE,
             ApiError::TooSlow => StatusCode::REQUEST_TIMEOUT,
+            ApiError::NotFound => StatusCode::NOT_FOUND,
             ApiError::Server => StatusCode::INTERNAL_SERVER_ERROR,
         }
     }
@@ -134,6 +137,7 @@ impl ApiError {
             ApiError::OwnHorseOnly => "own_horse_only",
             ApiError::NoCoins => "no_coins",
             ApiError::OddsChanged { .. } => "odds_changed",
+            ApiError::NotFound => "not_found",
             ApiError::Server => "server",
         }
     }

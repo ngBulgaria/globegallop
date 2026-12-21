@@ -96,7 +96,7 @@ pub struct Auth {
     verifies_per_ip: WindowLimiter,
     handoffs_per_ip: WindowLimiter,
     name_checks_per_ip: WindowLimiter,
-    boards_per_ip: WindowLimiter,
+    pub(crate) boards_per_ip: WindowLimiter,
     /// The last totals, and when they were read.
     totals: Mutex<Option<(Instant, Totals)>>,
 }
@@ -261,7 +261,7 @@ impl Auth {
 }
 
 /// Answers `Err(TooSoon)` when `limiter` says this address asks too often.
-fn limit(limiter: &WindowLimiter, client: Client) -> Result<(), ApiError> {
+pub(crate) fn limit(limiter: &WindowLimiter, client: Client) -> Result<(), ApiError> {
     limiter.check(client.ip, Instant::now()).map_err(too_soon)
 }
 
