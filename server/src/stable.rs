@@ -35,12 +35,15 @@ pub fn load(dir: &Path) -> Result<Stable, String> {
     Ok(horses.into())
 }
 
-/// The repository's own `horses/` folder (tests).
+/// The repository's own `horses/` folder. For tests only (the server reads
+/// `HORSES_DIR`); public for the end-to-end tests.
+#[doc(hidden)]
 pub fn in_repository() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR")).join("../horses")
 }
 
-/// The repository's stable (tests).
+/// The repository's stable. For tests only, as [`in_repository`].
+#[doc(hidden)]
 pub fn repository() -> Stable {
     load(&in_repository()).expect("the repository's horses")
 }

@@ -417,7 +417,7 @@ impl Rooms {
         if self.rooms.values().any(known) {
             return;
         }
-        let code = self.open_room();
+        let code = self.open_room(Some(featured_code(race.id)));
         let room = self.rooms.get_mut(&code).expect("room just opened");
         room.settings = RoomSettings {
             laps: race.laps,
@@ -616,7 +616,7 @@ impl Rooms {
                 if self.rooms.len() >= self.max_races {
                     return Err(ServerMsg::NoRoom(NoRoom::TooManyRaces));
                 }
-                self.open_room()
+                self.open_room(None)
             }
         };
         let id = self.next_member;
@@ -684,12 +684,16 @@ impl Rooms {
     }
 
     /// An empty room under a code nobody has.
-    fn open_room(&mut self) -> String {
-        let code = loop {
-            let code = random_code();
-            if !self.rooms.contains_key(&code) {
-                break code;
-            }
+    /// A new room under `wanted` if that code is free, else a random one.
+    fn open_room(&mut self, wanted: Option<String>) -> String {
+        let code = match wanted.filter(|c| !self.rooms.contains_key(c)) {
+            Some(code) => code,
+            None => loop {
+                let code = random_code();
+                if !self.rooms.contains_key(&code) {
+                    break code;
+                }
+            },
         };
         let room = Room {
             settings: RoomSettings::default(),
@@ -949,6 +953,21 @@ fn find(rooms: &mut BTreeMap<String, Room>, conn: u64) -> Option<(&String, &mut 
 
 /// Four random letters and digits. From the OS, so a private race's code
 /// can't be worked out from another's.
+/// The hourly race's room code, the same for a race whichever server opens
+/// it (an update in the last 10 minutes keeps everybody's link; the hourly
+/// race is public, so a code anybody can work out is no harm).
+fn featured_code(race: i64) -> String {
+    let n = CODE_CHARS.len() as u64;
+    let mut k = (race as u64).wrapping_mul(0x9E37_79B9) % n.pow(CODE_LEN as u32);
+    (0..CODE_LEN)
+        .map(|_| {
+            let c = CODE_CHARS[(k % n) as usize] as char;
+            k /= n;
+            c
+        })
+        .collect()
+}
+
 fn random_code() -> String {
     (0..CODE_LEN)
         .map(|_| getrandom::u32().expect("no OS randomness") as usize)
@@ -1675,6 +1694,12 @@ mod tests {
             1,
             "one room, however often it is handed over"
         );
+        assert!(
+            r.rooms.contains_key(&featured_code(1)),
+            "the race's own code"
+        );
+        assert_ne!(featured_code(1), featured_code(2));
+        assert_eq!(clean_code(&featured_code(77)), Some(featured_code(77)));
         let json: serde_json::Value = serde_json::from_str(&r.featured_json()).unwrap();
         json["code"].as_str().unwrap().to_string()
     }

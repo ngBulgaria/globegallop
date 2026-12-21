@@ -53,7 +53,8 @@ function render() {
     $("next-time").textContent = clock(next.starts_at_ms);
     $("next-length").textContent =
       `${next.laps} ${next.laps === 1 ? "lap" : "laps"} × ${next.lap_km} km = ${next.laps * next.lap_km} km, about ${minutes(next.laps, next.lap_km)} min`;
-    const people = next.people.map((p) => item(`🏇 ${p ?? "A rider"}`, "person"));
+    // People by name only once they have agreed to it (M30 C); until then "a rider".
+    const people = next.people.map(() => item("🏇 A rider", "person"));
     const horses = next.horses.map((h) => item(h));
     $("field").replaceChildren(...people, ...horses);
     const open = live && live.race === next.id;
@@ -85,7 +86,8 @@ function render() {
     $("results").replaceChildren(
       ...last.lines.slice(0, 6).map((l, k) => {
         const time = l.finish != null ? ` · ${countdown(l.finish * 1000)}` : l.out ? " · left" : "";
-        return item(`${k + 1}. ${l.name ?? "A rider"}${time}`, l.bot ? "" : "person");
+        const name = l.bot ? l.name : "A rider";
+        return item(`${k + 1}. ${name}${time}`, l.bot ? "" : "person");
       }),
     );
   }

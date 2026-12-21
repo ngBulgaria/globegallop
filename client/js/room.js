@@ -135,7 +135,13 @@ async function connect(mine) {
     },
   });
   if (room !== mine || answer?.stay) return;
-  if (answer?.updating) {
+  // The hourly room after an update: the next server opens it again under
+  // the same code within moments, so keep trying.
+  const hourly = mine.view?.featured_race !== undefined;
+  if (answer?.why === "no_such_race" && hourly && mine.lostAt) {
+    mine.updating = true;
+    render();
+  } else if (answer?.updating) {
     // Caught in the middle of an update: the next server has our place.
     mine.updating = true;
     mine.lostAt ||= performance.now();

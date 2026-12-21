@@ -11,7 +11,8 @@ permissions:
 
 jobs:
   only-horses:
-    if: github.head_ref != 'develop'
+    # Only this repository's own develop is let off (a fork may have a branch of that name).
+    if: github.event.pull_request.head.repo.full_name != github.repository || github.head_ref != 'develop'
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     steps:

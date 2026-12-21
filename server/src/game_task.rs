@@ -584,15 +584,24 @@ impl GameTask {
             return;
         }
         let featured = auth.featured.clone();
+        // Tried again for a few minutes, should the database be away.
         tokio::spawn(async move {
             for id in started {
-                if let Err(e) = featured.running(id).await {
-                    warn!("hourly race started, not written down: {e}");
+                for tried in 1..=TRIES {
+                    match featured.running(id).await {
+                        Ok(()) => break,
+                        Err(e) => warn!(tried, "hourly race started, not written down: {e}"),
+                    }
+                    tokio::time::sleep(TRY_AGAIN).await;
                 }
             }
             for (id, results) in over {
-                if let Err(e) = featured.finish(id, &results).await {
-                    warn!("hourly race results not written down: {e}");
+                for tried in 1..=TRIES {
+                    match featured.finish(id, &results).await {
+                        Ok(()) => break,
+                        Err(e) => warn!(tried, "hourly race results not written down: {e}"),
+                    }
+                    tokio::time::sleep(TRY_AGAIN).await;
                 }
             }
         });
@@ -758,6 +767,11 @@ impl GameTask {
         self.window_start = Instant::now();
     }
 }
+
+/// An hourly race's start and results are written down in this many tries,
+/// this far apart.
+const TRIES: u32 = 12;
+const TRY_AGAIN: Duration = Duration::from_secs(15);
 
 /// Now, ms since 1970.
 fn now_ms() -> i64 {
