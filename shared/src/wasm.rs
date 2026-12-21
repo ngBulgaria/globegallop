@@ -788,6 +788,25 @@ impl Game {
         }
     }
 
+    /// The last correction of our predicted rider eased away: how far the
+    /// server moved it along the road (m, negative back; 0 offline). For `?debug`.
+    #[wasm_bindgen(getter)]
+    pub fn last_correction_m(&self) -> f64 {
+        match &self.backend {
+            Backend::Offline { .. } => 0.0,
+            Backend::Online(net) => net.last_correction().0,
+        }
+    }
+
+    /// When that correction came (client time, ms; 0 offline or none yet).
+    #[wasm_bindgen(getter)]
+    pub fn last_correction_at(&self) -> f64 {
+        match &self.backend {
+            Backend::Offline { .. } => 0.0,
+            Backend::Online(net) => net.last_correction().1,
+        }
+    }
+
     // Constants for the client -----------------------------------------------
 
     #[wasm_bindgen(getter)]

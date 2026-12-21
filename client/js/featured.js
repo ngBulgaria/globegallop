@@ -1,5 +1,5 @@
-// The hourly race (M30 A) on the Featured page: the races to come, one at the top
-// of every hour, a seat in one (signed in; one at a time, until 10 minutes
+// The featured race (M30 A) on the Featured page: the races to come, one every
+// 30 minutes (FEATURED_EVERY_S), a seat in one (signed in; one at a time, until 10 minutes
 // before its start), and the race on now to watch, or to ride with a seat.
 // The server keeps the schedule (server/src/featured.rs, GET /featured); the
 // race itself is a room like the others (room.js), which the server runs.
@@ -43,14 +43,14 @@ const shown = new Set();
 /// Now, by the server's clock (ms).
 export const serverNow = () => Date.now() + skew;
 
-/// Says why we are back on the Featured page (the hourly room closed).
-export function hourlyMessage(text) {
+/// Says why we are back on the Featured page (the featured room closed).
+export function featuredMessage(text) {
   message = text;
   render();
 }
 
 /// Gets the schedule and shows it.
-export async function refreshHourly() {
+export async function refreshFeatured() {
   if (options.forceOffline) {
     schedule = null;
     return render();
@@ -78,21 +78,21 @@ const liveFor = (race) => (schedule?.live && schedule.live.race === race.id ? sc
 
 function render() {
   renderSeat();
-  $("hourly-msg").textContent = message;
+  $("featured-msg").textContent = message;
   const signedIn = Boolean(app.account?.signedIn);
-  $("hourly-remind-box").hidden = !signedIn || !schedule;
-  $("hourly-email").hidden = !$("hourly-remind").checked;
+  $("featured-remind-box").hidden = !signedIn || !schedule;
+  $("featured-email").hidden = !$("featured-remind").checked;
   if (!schedule) {
-    $("hourly").replaceChildren();
-    $("hourly-next").textContent = options.forceOffline ? "" : "Can't reach the server.";
-    $("hourly-all").hidden = true;
+    $("featured-races").replaceChildren();
+    $("featured-next").textContent = options.forceOffline ? "" : "Can't reach the server.";
+    $("featured-all").hidden = true;
     return;
   }
   const races = schedule.races;
   const shown = all ? races : races.slice(0, SHOWN);
-  $("hourly").replaceChildren(...shown.map(raceRow));
-  $("hourly-all").hidden = races.length <= SHOWN;
-  $("hourly-all").textContent = all ? "Fewer" : `All ${races.length}`;
+  $("featured-races").replaceChildren(...shown.map(raceRow));
+  $("featured-all").hidden = races.length <= SHOWN;
+  $("featured-all").textContent = all ? "Fewer" : `All ${races.length}`;
   tick();
 }
 
@@ -101,9 +101,9 @@ function tick() {
   if (!schedule) return;
   const next = schedule.races.find((r) => r.starts_at_ms > serverNow() || liveFor(r));
   const live = schedule.live;
-  if (live?.racing) $("hourly-next").textContent = "A race is on now: tap it to watch.";
-  else if (next) $("hourly-next").textContent = `Next race at ${clock(next.starts_at_ms)}, in ${countdown(next.starts_at_ms - serverNow())}.`;
-  else $("hourly-next").textContent = "";
+  if (live?.racing) $("featured-next").textContent = "A race is on now: tap it to watch.";
+  else if (next) $("featured-next").textContent = `Next race at ${clock(next.starts_at_ms)}, in ${countdown(next.starts_at_ms - serverNow())}.`;
+  else $("featured-next").textContent = "";
 }
 
 /// When, how long, who is in; tapping it does what the right-hand side says.
@@ -163,8 +163,9 @@ function askSeat(race) {
   $("seat-ask-title").textContent = signedIn ? "Take a seat?" : "Sign in first";
   $("seat-ask-text").textContent = signedIn
     ? "Riders with a seat are shown on airace.fun, where people bet on the races, with their display name and " +
-      "hourly-race record (races, wins, places). You can take this back on your Profile."
-    : "A seat in the hourly race needs an account: sign in on your Profile.";
+      "featured-race record (races, wins, places), and their betting record if they bet (profit, bets won). You can " +
+      "take this back on your Profile."
+    : "A seat in the featured race needs an account: sign in on your Profile.";
   $("seat-ask-yes").textContent = signedIn ? "Agree and take the seat" : "Go to Profile";
   onAgree = signedIn ? () => seat("featured/seat", race, true) : () => openPage("profile");
   $("seat-ask").hidden = false;
@@ -176,7 +177,7 @@ async function seat(path, race, agree = false) {
   const body = { race };
   if (path === "featured/seat") {
     if (agree) body.agree = true;
-    if ($("hourly-remind").checked) body.remind = $("hourly-email").value;
+    if ($("featured-remind").checked) body.remind = $("featured-email").value;
   }
   message = path === "featured/seat" ? "Taking the seat…" : "Giving up the seat…";
   render();
@@ -184,18 +185,18 @@ async function seat(path, race, agree = false) {
   if (r.ok && r.data.remind) message = "Seat taken: you'll get one email when its room opens.";
   else if (r.ok) message = path === "featured/seat" ? "Seat taken." : "Seat given up.";
   else message = ERRORS[r.data.error] ?? (r.status === 0 ? "Can't reach the server." : "Something went wrong.");
-  await refreshHourly();
+  await refreshFeatured();
 }
 
 /// Your seat on the home page: when, and once its room is open, a tap into
 /// it.
 function renderSeat() {
   const race = seatRace();
-  $("hourly-mine").hidden = !race;
+  $("featured-mine").hidden = !race;
   if (!race) return;
   const live = liveFor(race);
-  $("hourly-mine-when").textContent = `Your hourly race: ${clock(race.starts_at_ms)}`;
-  $("hourly-mine-sub").textContent = live
+  $("featured-mine-when").textContent = `Your featured race: ${clock(race.starts_at_ms)}`;
+  $("featured-mine-sub").textContent = live
     ? "Its room is open: tap to ride"
     : `Its room opens at ${clock(race.starts_at_ms - 10 * 60_000)}, ${countdown(race.starts_at_ms - 10 * 60_000 - serverNow())} from now`;
 }
@@ -219,21 +220,21 @@ function seatBanner() {
     const key = `${race.id}:${minutes}`;
     if (left <= minutes * 60_000 && left > 0 && !shown.has(key)) {
       shown.add(key);
-      showFlash(`Your hourly race starts in ${Math.ceil(left / 60_000)} min: ✕ and tap it on the menu`, 6);
+      showFlash(`Your featured race starts in ${Math.ceil(left / 60_000)} min: ✕ and tap it on the menu`, 6);
     }
   }
 }
 
-export function setupHourly() {
-  $("hourly-all").addEventListener("click", () => {
+export function setupFeatured() {
+  $("featured-all").addEventListener("click", () => {
     all = !all;
     render();
   });
-  $("hourly-remind").addEventListener("change", () => {
-    if ($("hourly-remind").checked && !$("hourly-email").value) $("hourly-email").value = app.account?.email ?? "";
+  $("featured-remind").addEventListener("change", () => {
+    if ($("featured-remind").checked && !$("featured-email").value) $("featured-email").value = app.account?.email ?? "";
     render();
   });
-  $("hourly-mine").addEventListener("click", openSeat);
+  $("featured-mine").addEventListener("click", openSeat);
   const closeAsk = () => ($("seat-ask").hidden = true);
   $("seat-ask-no").addEventListener("click", closeAsk);
   $("seat-ask-yes").addEventListener("click", () => {
@@ -251,6 +252,6 @@ export function setupHourly() {
   }, 1000);
   // Signed in: the seat stays known, for the home page and the banners.
   setInterval(() => {
-    if (app.account?.signedIn && !document.hidden && (mySeat() || !app.started)) refreshHourly();
+    if (app.account?.signedIn && !document.hidden && (mySeat() || !app.started)) refreshFeatured();
   }, SEAT_POLL_MS);
 }

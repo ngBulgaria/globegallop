@@ -1,5 +1,5 @@
-//! The hourly race (M30 A): a race of 12 horses at the top of every hour,
-//! around the clock, which the server runs by itself.
+//! The featured race (M30 A): a race of 12 horses every [`FEATURED_EVERY_S`]
+//! (30 minutes), around the clock, which the server runs by itself.
 //!
 //! The next [`FEATURED_AHEAD`] races are always on the schedule, each with
 //! its length and track drawn when it is added (the track's seed stays secret
@@ -92,7 +92,7 @@ pub(crate) fn places(results: &[Value], this: impl Fn(&Value) -> bool) -> Vec<us
 
 /// A record from places, latest first: races, wins, top 3, the average
 /// place (tenths; `null` before the first race) and form.
-fn record(places: &[usize]) -> Value {
+pub(crate) fn record(places: &[usize]) -> Value {
     let average = (!places.is_empty()).then(|| {
         let sum: usize = places.iter().sum();
         (sum * 10 / places.len()) as f64 / 10.0
@@ -120,7 +120,7 @@ fn riders_in(results: &[Value]) -> Vec<i64> {
     accounts
 }
 
-/// Every length an hourly race can have: (laps, lap km), laps of whole road
+/// Every length a featured race can have: (laps, lap km), laps of whole road
 /// chunks, [`FEATURED_KM_MAX`] at most.
 pub fn lengths() -> Vec<(u32, u32)> {
     let chunk_km = (CHUNK_LENGTH / 1000.0) as u32;
@@ -226,12 +226,12 @@ pub struct Reminder {
 
 impl Reminder {
     pub fn subject(&self) -> String {
-        format!("Your hourly race starts in {} minutes", self.minutes)
+        format!("Your featured race starts in {} minutes", self.minutes)
     }
 
     pub fn text(&self) -> String {
         format!(
-            "Seats are closed and the room of your hourly race is open:\n\n{}\n\n\
+            "Seats are closed and the room of your featured race is open:\n\n{}\n\n\
              Be in it before the start to ride. If you aren't, an AI horse rides in your place.\n\n\
              You asked for this email when you took your seat. We kept your address only to send it, \
              and have deleted it now.\n",
@@ -255,7 +255,7 @@ pub enum SeatError {
 
 impl From<sqlx::Error> for SeatError {
     fn from(e: sqlx::Error) -> Self {
-        warn!("hourly race seats: {e}");
+        warn!("featured race seats: {e}");
         SeatError::Db
     }
 }
@@ -444,7 +444,11 @@ impl Featured {
         bets::refund(&mut tx, id, Refund::NotIn(&keys), now).await?;
         tx.commit().await?;
         self.forget();
-        info!(race = id, people = seated.len(), "hourly race: field fixed");
+        info!(
+            race = id,
+            people = seated.len(),
+            "featured race: field fixed"
+        );
         Ok(())
     }
 
@@ -491,7 +495,7 @@ impl Featured {
         }
         tx.commit().await?;
         self.forget();
-        info!(race = id, "hourly race over");
+        info!(race = id, "featured race over");
         Ok(())
     }
 
@@ -660,7 +664,7 @@ impl Featured {
         Ok(at.is_some_and(|(at,)| at.is_some()))
     }
 
-    /// `account` agrees that its display name and hourly-race record are
+    /// `account` agrees that its display name and featured-race record are
     /// shown on airace.fun (kept: asked once).
     pub async fn agree(&self, account: i64, now: i64) -> Result<()> {
         sqlx::query(
@@ -830,7 +834,7 @@ impl Featured {
     /// The horses' and the people's records from the last [`RECORD_RACES`]
     /// races: races, wins, top 3, and the last [`FORM_RACES`] places, latest
     /// first. People by their display name now (taking a seat means being
-    /// shown), only the hourly races (nothing of the game's own stats), best
+    /// shown), only the featured races (nothing of the game's own stats), best
     /// first; no account ids.
     pub async fn records(&self) -> Result<(Vec<Value>, Vec<Value>)> {
         let rows: Vec<(String,)> = sqlx::query_as(
@@ -948,10 +952,10 @@ pub fn spawn(featured: Arc<Featured>, mailer: Mailer, sites: Sites, game: GameHa
                     continue;
                 }
                 match featured.void_missed(now - START_GRACE_S, true).await {
-                    Ok(n) if n > 0 => info!(races = n, "hourly races missed while away: void"),
+                    Ok(n) if n > 0 => info!(races = n, "featured races missed while away: void"),
                     Ok(_) => {}
                     Err(e) => {
-                        warn!("hourly race schedule: {e}");
+                        warn!("featured race schedule: {e}");
                         continue;
                     }
                 }
@@ -970,7 +974,7 @@ pub fn spawn(featured: Arc<Featured>, mailer: Mailer, sites: Sites, game: GameHa
                         }
                     }
                 }
-                Err(e) => warn!("hourly race schedule: {e}"),
+                Err(e) => warn!("featured race schedule: {e}"),
             }
             match featured.reminders_due(now).await {
                 Ok(reminders) => {
@@ -1008,7 +1012,7 @@ pub async fn schedule(
         .schedule(now(), account)
         .await
         .map_err(|e| {
-            warn!("hourly race schedule: {e}");
+            warn!("featured race schedule: {e}");
             ApiError::Server
         })?;
     body["live"] = serde_json::from_str(&app.game.featured.get()).unwrap_or_default();
@@ -1036,7 +1040,7 @@ pub async fn take_seat(
 ) -> Result<Response, ApiError> {
     let auth = &app.auth;
     let server = |e: sqlx::Error| {
-        warn!("hourly race seats: {e}");
+        warn!("featured race seats: {e}");
         ApiError::Server
     };
     // No consent, no seat.
@@ -1097,7 +1101,7 @@ pub async fn consent(
 ) -> Result<Response, ApiError> {
     let featured = &app.auth.featured;
     let server = |e: sqlx::Error| {
-        warn!("hourly race consent: {e}");
+        warn!("featured race consent: {e}");
         ApiError::Server
     };
     let now = now();
@@ -1333,7 +1337,7 @@ mod tests {
             (Some(1), json!([1]))
         );
         assert_eq!(s["stable"][0]["races"], 0, "Copper Comet didn't run");
-        // People: by their display name, with their hourly races only.
+        // People: by their display name, with their featured races only.
         let riders = s["riders"].as_array().unwrap();
         let names: Vec<&str> = riders.iter().map(|r| r["name"].as_str().unwrap()).collect();
         assert_eq!(names, ["R4", "R2"], "the better record first");

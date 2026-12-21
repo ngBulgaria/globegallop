@@ -17,6 +17,7 @@ pub mod locks;
 pub mod mail;
 pub mod odds;
 pub mod race_run;
+pub mod records;
 pub mod request;
 pub mod rooms;
 pub mod saves;
@@ -99,7 +100,7 @@ pub const SECURITY_HEADERS: [(&str, &str); 5] = [
 
 /// `/ws` is the game connection, `/healthz` the health check, `/riders` who
 /// is in the game (the watch search), `/races` the open race rooms,
-/// `/featured` the hourly race's schedule and seats (see [`featured`]), `/bets`
+/// `/featured` the featured race's schedule and seats (see [`featured`]), `/bets`
 /// play money and bets on it (see [`bets`]), `/auth`,
 /// `/account` and `/names` the sign-in API and `/leaderboard` and `/totals`
 /// (the About page) the numbers kept for them (see [`auth`]), `/sw.js` the
@@ -134,6 +135,9 @@ pub fn app(game: GameHandle, auth: Arc<Auth>, config: &Config) -> Router {
         .route("/bets", get(bets::mine).post(bets::place))
         .route("/bets/odds", get(bets::race_odds))
         .route("/bets/quote", post(bets::quote))
+        .route("/records/board", get(records::board))
+        .route("/records/horse", get(records::horse))
+        .route("/records/person", get(records::person))
         // Sign-in requests are tiny.
         .layer(DefaultBodyLimit::max(4096))
         .with_state(state.clone())

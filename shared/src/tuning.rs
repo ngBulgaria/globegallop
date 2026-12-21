@@ -535,9 +535,9 @@ pub const RACE_ROLL_OUT: f32 = 5.0;
 /// is worth something).
 pub const RACE_PULL_MAX: f32 = 0.2;
 
-// ---- The hourly race (M30 A) ----------------------------------------------------
+// ---- The featured race (M30 A) ----------------------------------------------------
 
-/// Horses in every hourly race: the stable's AI horses, people in some of
+/// Horses in every featured race: the stable's AI horses, people in some of
 /// their places.
 pub const FEATURED_HORSES: usize = 12;
 /// Places for people, at most (so at least 6 AI horses ride).
@@ -547,17 +547,17 @@ pub const FEATURED_SEATS: usize = 6;
 pub const FEATURED_EVERY_S: i64 = 30 * 60;
 /// Races on the schedule: the next 24 hours.
 pub const FEATURED_AHEAD: usize = (24 * 3600 / FEATURED_EVERY_S) as usize;
-/// The longest an hourly race can be, km (its length is drawn from every
+/// The longest a featured race can be, km (its length is drawn from every
 /// allowed laps × lap km up to this; user, 2026-12-21: "cap it up to 12km").
 pub const FEATURED_KM_MAX: u32 = 12;
 /// Seats close and the field is fixed this long before the start, seconds.
 pub const FEATURED_FIELD_FIXED_S: u32 = 600;
-/// An hourly race ends this long after GO whatever happens, seconds, so it
+/// A featured race ends this long after GO whatever happens, seconds, so it
 /// is over, results and all, before the next one's field is fixed (12 km take
 /// about 10 min; the next field is fixed 20 min after the start).
 pub const FEATURED_LIMIT_S: f32 = 15.0 * 60.0;
 
-// ---- Play money and bets on the hourly race (M30 D) -----------------------------
+// ---- Play money and bets on the featured race (M30 D) -----------------------------
 
 /// Coins a wallet starts with.
 pub const BET_START_COINS: i64 = 1000;
@@ -566,7 +566,7 @@ pub const BET_TOPUP_COINS: i64 = 100;
 /// The house's margin: a coefficient pays this share less than the chance
 /// it was worked out from would be worth.
 pub const BET_MARGIN: f32 = 0.08;
-/// The odds go by the runners' places in this many of the last hourly races
+/// The odds go by the runners' places in this many of the last featured races
 /// (about two days).
 pub const BET_FORM_RACES: usize = 100;
 /// A runner counts as having ridden this many average races besides its own,

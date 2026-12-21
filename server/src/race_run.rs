@@ -53,7 +53,7 @@ pub(crate) struct RaceRun {
     names: BTreeMap<u32, String>,
     /// The signed-in players' accounts, by rider id, those who left too.
     accounts: BTreeMap<u32, i64>,
-    /// The hourly race's horses' numbers in the stable, by rider id.
+    /// The featured race's horses' numbers in the stable, by rider id.
     horses: BTreeMap<u32, u32>,
     /// The table as of the last tick, and what happened in it.
     view: RaceView,
@@ -67,14 +67,14 @@ pub(crate) struct RaceRun {
     over_for: u64,
 }
 
-/// An AI horse of the hourly race's stable on the grid (M30 B).
+/// An AI horse of the featured race's stable on the grid (M30 B).
 pub(crate) type HorseEntry = Horse;
 
 /// Who rides the race's bots.
 pub(crate) enum Bots {
     /// So many, their skill from the level (a room's race).
     Level(u32, BotLevel),
-    /// These horses, in this order, under their names (the hourly race).
+    /// These horses, in this order, under their names (the featured race).
     Horses(Vec<HorseEntry>),
 }
 
@@ -98,7 +98,7 @@ impl RaceRun {
         )
     }
 
-    /// The hourly race (M30 A): the players and the stable's horses, which
+    /// The featured race (M30 A): the players and the stable's horses, which
     /// race on whoever leaves (see [`Race::featured`]).
     pub(crate) fn featured(
         rules: RaceRules,
@@ -225,14 +225,14 @@ impl RaceRun {
         self.players.get_mut(&id).or(spectator)
     }
 
-    /// Is this the hourly race?
+    /// Is this the featured race?
     pub(crate) fn is_featured(&self) -> bool {
         self.race.is_featured()
     }
 
     /// Everyone who started, in race order: their name (none: a guest
     /// without one), whether a bot rode, their account, their time (none:
-    /// not finished) and whether they left. For the hourly race's results.
+    /// not finished) and whether they left. For the featured race's results.
     pub(crate) fn results(&self) -> Vec<ResultLine> {
         let line = |l: &gallop_shared::race::RaceLine| ResultLine {
             name: self.names.get(&l.id).cloned(),
@@ -298,7 +298,7 @@ impl RaceRun {
 
     /// A player is out of the race: their horse goes, and unless they
     /// finished they are listed as not finished. Once the last player has
-    /// gone the race is over, for its spectators too (but the hourly race
+    /// gone the race is over, for its spectators too (but the featured race
     /// is its horses' own). A spectator just goes.
     pub(crate) fn retire(&mut self, id: u32) {
         if self.players.remove(&id).is_some() {
@@ -609,7 +609,7 @@ mod tests {
         assert!(table.lines[1].out && table.lines[1].id == 12);
     }
 
-    /// The hourly race of the repository's 12 horses on `seed`, to its end:
+    /// The featured race of the repository's 12 horses on `seed`, to its end:
     /// the horses' numbers in place order, and the winner's time.
     fn horses_race(rules: RaceRules, seed: u32) -> (Vec<u32>, f32) {
         let stable = crate::stable::repository();
@@ -623,7 +623,7 @@ mod tests {
     }
 
     #[test]
-    fn the_same_hourly_race_twice_is_the_same() {
+    fn the_same_featured_race_twice_is_the_same() {
         let rules = RaceRules::new(1, 3);
         let (order, time) = horses_race(rules, 8);
         assert_eq!(order.len(), 12, "all 12 horses, by number");

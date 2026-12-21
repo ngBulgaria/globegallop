@@ -58,7 +58,7 @@ pub struct Account {
     /// `None` until they have ridden online once.
     pub place: Option<f32>,
     /// They agreed to be shown on airace.fun (M30: needed for a seat in the
-    /// hourly race; they can take it back).
+    /// featured race; they can take it back).
     pub shown_on_airace: bool,
 }
 
@@ -200,7 +200,7 @@ pub struct Accounts {
 }
 
 impl Accounts {
-    /// The database's connections, for the hourly race's schedule.
+    /// The database's connections, for the featured race's schedule.
     pub fn db(&self) -> PgPool {
         self.db.clone()
     }

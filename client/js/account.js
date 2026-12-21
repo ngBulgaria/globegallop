@@ -119,12 +119,12 @@ export class Account {
   }
 
   /// Shown on airace.fun or no longer; taking it back gives up a seat in an
-  /// hourly race whose seats are still open.
+  /// featured race whose seats are still open.
   async setShown(agree) {
     if (
       !agree &&
       !confirm(
-        "Take it back? Your name and hourly-race record leave airace.fun, and a seat you hold in an hourly race whose seats are still open is given up.",
+        "Take it back? Your name and your featured-race and betting records leave airace.fun, and a seat you hold in a featured race whose seats are still open is given up.",
       )
     ) {
       $("acct-airace").checked = true;

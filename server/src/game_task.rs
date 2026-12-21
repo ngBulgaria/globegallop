@@ -99,7 +99,7 @@ pub(crate) enum Command {
         id: u32,
         conn: u64,
     },
-    /// The hourly race whose field is fixed: its room opens (once).
+    /// The featured race whose field is fixed: its room opens (once).
     Featured(FeaturedRace),
     /// Saves every signed-in player's progress now and answers when the
     /// writes are done.
@@ -122,7 +122,7 @@ pub struct GameHandle {
     pub(crate) commands: mpsc::Sender<Command>,
     pub stats: Arc<Stats>,
     /// Everyone riding (`/riders`), the open races (`/races`) and the
-    /// hourly race's room (`/featured`).
+    /// featured race's room (`/featured`).
     pub roster: Arc<Listing>,
     pub races: Arc<Listing>,
     pub featured: Arc<Listing>,
@@ -575,7 +575,7 @@ impl GameTask {
         }
     }
 
-    /// Hourly races that started or ended go into the schedule, off the
+    /// Featured races that started or ended go into the schedule, off the
     /// game task.
     fn featured_news(&mut self) {
         let (started, over) = (self.rooms.featured_started(), self.rooms.featured_over());
@@ -590,7 +590,7 @@ impl GameTask {
                 for tried in 1..=TRIES {
                     match featured.running(id).await {
                         Ok(()) => break,
-                        Err(e) => warn!(tried, "hourly race started, not written down: {e}"),
+                        Err(e) => warn!(tried, "featured race started, not written down: {e}"),
                     }
                     tokio::time::sleep(TRY_AGAIN).await;
                 }
@@ -599,7 +599,7 @@ impl GameTask {
                 for tried in 1..=TRIES {
                     match featured.finish(id, &results).await {
                         Ok(()) => break,
-                        Err(e) => warn!(tried, "hourly race results not written down: {e}"),
+                        Err(e) => warn!(tried, "featured race results not written down: {e}"),
                     }
                     tokio::time::sleep(TRY_AGAIN).await;
                 }
@@ -768,7 +768,7 @@ impl GameTask {
     }
 }
 
-/// An hourly race's start and results are written down in this many tries,
+/// A featured race's start and results are written down in this many tries,
 /// this far apart.
 const TRIES: u32 = 12;
 const TRY_AGAIN: Duration = Duration::from_secs(15);

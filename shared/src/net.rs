@@ -66,6 +66,10 @@ pub struct NetClient {
     /// (client time, ms), along the road and sideways; gone after `EASE_MS`.
     ease: (f64, f32),
     eased_at: f64,
+    /// The last correction eased away: how far the server moved our rider
+    /// along the road from where we had predicted (m; negative: back), and
+    /// when (client time, ms). For `?debug`: a big one pulls the picture back.
+    last_correction: (f64, f64),
     has_state: bool,
     around: Surroundings,
     gaps: (Option<f32>, Option<f32>),
@@ -114,6 +118,7 @@ impl NetClient {
             me,
             ease: (0.0, 0.0),
             eased_at: 0.0,
+            last_correction: (0.0, 0.0),
             has_state: false,
             around: Surroundings::default(),
             gaps: (None, None),
@@ -388,6 +393,7 @@ impl NetClient {
             let (s, x) = self.eased(now_ms);
             self.ease = (s - ds, x - dx);
             self.eased_at = now_ms;
+            self.last_correction = (ds, now_ms);
             self.prev_me.s += ds;
             self.prev_me.x += dx;
         }
@@ -432,6 +438,12 @@ impl NetClient {
         let shown = self.my_tick() - 1.0 + alpha as f64;
         out.extend(self.others_now(now_ms, shown));
         out
+    }
+
+    /// The last correction eased away: (metres along the road, negative
+    /// back; when, client ms). For `?debug`.
+    pub fn last_correction(&self) -> (f64, f64) {
+        self.last_correction
     }
 
     /// What is left at `now_ms` of `ease`.

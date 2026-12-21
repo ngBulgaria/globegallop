@@ -32,10 +32,10 @@ pub enum ApiError {
     TooBig,
     /// The request took too long to arrive or to answer.
     TooSlow,
-    /// The hourly race's seats are closed (or there is no such race).
+    /// The featured race's seats are closed (or there is no such race).
     SeatsClosed,
     SeatsFull,
-    /// They have a seat in another hourly race still to come.
+    /// They have a seat in another featured race still to come.
     HaveSeat,
     /// They have no seat in that race.
     NoSeat,
@@ -46,7 +46,7 @@ pub enum ApiError {
     /// A sign-in handed over from the other site that was used, too late, or
     /// made for another site.
     HandoffExpired,
-    /// The hourly race has started (or there is no such race): no more bets.
+    /// The featured race has started (or there is no such race): no more bets.
     BetsClosed,
     /// Not a bet: an unknown kind, the wrong runners, a stake below 1.
     BadBet,
@@ -59,6 +59,8 @@ pub enum ApiError {
     OddsChanged {
         coef_x100: u32,
     },
+    /// No such horse, or nobody shown on airace.fun by that name (M30 E2).
+    NotFound,
     /// Something broke on our side (the database).
     Server,
 }
@@ -89,6 +91,7 @@ impl ApiError {
             ApiError::Taken => StatusCode::CONFLICT,
             ApiError::TooBig => StatusCode::PAYLOAD_TOO_LARGE,
             ApiError::TooSlow => StatusCode::REQUEST_TIMEOUT,
+            ApiError::NotFound => StatusCode::NOT_FOUND,
             ApiError::Server => StatusCode::INTERNAL_SERVER_ERROR,
         }
     }
@@ -134,6 +137,7 @@ impl ApiError {
             ApiError::OwnHorseOnly => "own_horse_only",
             ApiError::NoCoins => "no_coins",
             ApiError::OddsChanged { .. } => "odds_changed",
+            ApiError::NotFound => "not_found",
             ApiError::Server => "server",
         }
     }

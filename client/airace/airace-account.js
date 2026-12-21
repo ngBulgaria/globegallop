@@ -2,12 +2,13 @@
 // same server. Signed out: bring the sign-in over from globegallop.fun (its hand-off
 // page asks there first, js/handoff.js), or sign in with an email code here. Signed
 // in: who you are, whether you're shown on airace.fun (needed for a seat in the
-// hourly race), sign out. The session is an HttpOnly cookie, as on the game.
+// featured race), sign out. The session is an HttpOnly cookie, as on the game.
 // Signing in or out tells the bets (bets.js): the wallet and your bets.
 
 import { api } from "/js/account.js";
 import { askOtherSite, siteName } from "/js/handoff.js";
 import { betsAccount } from "/airace/bets.js";
+import { personLink } from "/airace/records.js";
 
 const $ = (id) => document.getElementById(id);
 
@@ -52,6 +53,10 @@ function render() {
       : `Signed in. Pick your name on ${siteName(otherSite)}.`;
     $("acct-airace").checked = Boolean(state.shown_on_airace);
   }
+  // Your page (M30 E2): only while you're shown on airace.fun.
+  const page = signedIn && state.shown_on_airace && state.name;
+  $("acct-page").hidden = !page;
+  if (page) $("acct-page").href = personLink(state.name);
   if (state) betsAccount(signedIn);
 }
 
@@ -103,7 +108,7 @@ async function setShown(agree) {
   if (
     !agree &&
     !confirm(
-      "Take it back? Your name and hourly-race record leave airace.fun, and a seat you hold in an hourly race whose seats are still open is given up.",
+      "Take it back? Your name and your featured-race and betting records leave airace.fun, and a seat you hold in a featured race whose seats are still open is given up.",
     )
   ) {
     $("acct-airace").checked = true;

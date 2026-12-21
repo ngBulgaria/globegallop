@@ -147,7 +147,7 @@ impl Bot {
     }
 
     /// A bot that rides as well as `skill` (0 weak .. 1 strong), for a horse
-    /// of the hourly race's stable (M30 A).
+    /// of the featured race's stable (M30 A).
     pub fn with_skill(seed: u64, skill: f32) -> Self {
         Self {
             skill: skill.clamp(0.0, 1.0),
@@ -155,7 +155,7 @@ impl Bot {
         }
     }
 
-    /// A horse of the hourly race's stable (M30 B): it rides by `style`
+    /// A horse of the featured race's stable (M30 B): it rides by `style`
     /// in a race that ends at `finish_s`.
     pub fn horse(seed: u64, skill: f32, style: Style, finish_s: f64) -> Self {
         Self {

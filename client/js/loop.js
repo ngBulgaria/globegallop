@@ -78,6 +78,7 @@ function runFrame(now) {
 
   const riders = parseRiders(game.riders(now, Math.min(1, accumulator / dt)), game.rider_stride);
   const me = riders[0];
+  if (fpsEl) noteBackward(me, now);
   noteStreak();
   const events = game.take_events();
   if (events.length) handleEvents(events, riders);
@@ -225,6 +226,29 @@ const fpsEl = options.debug
 let fpsFrames = 0;
 let fpsSince = performance.now();
 
+/// ?debug: frames where our own rider is drawn further back along the road
+/// than the frame before (mounted, riding, not a jump to elsewhere), each
+/// logged with the last correction from the server: does a big correction
+/// eased away (shared/src/net.rs on_snapshot) pull the picture back?
+const backward = { last: null, count: 0, worst: 0 };
+const BACK_MIN = 0.001; // m: less is rounding
+const BACK_JUMP = 50; // m: more is a respawn or a new rider, not a step back
+function noteBackward(me, now) {
+  const last = backward.last;
+  backward.last = { id: me.id, s: me.s, mounted: me.mounted };
+  if (!last || !app.started || app.watchMode || last.id !== me.id || !last.mounted || !me.mounted) return;
+  const back = last.s - me.s;
+  if (back < BACK_MIN || back > BACK_JUMP) return;
+  backward.count++;
+  backward.worst = Math.max(backward.worst, back);
+  const game = app.game;
+  const ago = game.last_correction_at ? `${Math.round(now - game.last_correction_at)} ms ago` : "none yet";
+  console.debug(
+    `backward frame: ${(back * 100).toFixed(1)} cm at ${me.speed.toFixed(1)} m/s; ` +
+      `last correction ${game.last_correction_m.toFixed(2)} m, ${ago}`,
+  );
+}
+
 function countFrame(now) {
   if (!fpsEl) return;
   fpsFrames++;
@@ -232,7 +256,8 @@ function countFrame(now) {
     const cap = pacer.every > 1 ? ` (${Math.round(pacer.hz)} Hz ÷${pacer.every})` : "";
     const game = app.game;
     const behind = game.is_online ? ` · others ${Math.round(game.others_behind_ms(now))} ms back` : "";
-    fpsEl.textContent = `${Math.round((fpsFrames * 1000) / (now - fpsSince))} fps${cap} · ${app.game.nearby} near · sharpness ${app.renderer.ratio.toFixed(2)} · ${app.renderer.look.name}${behind}${app.renderer.chunks.worker ? "" : " · world built in the page"}`;
+    const back = backward.count ? ` · ${backward.count} backward frames (worst ${(backward.worst * 100).toFixed(0)} cm)` : "";
+    fpsEl.textContent = `${Math.round((fpsFrames * 1000) / (now - fpsSince))} fps${cap} · ${app.game.nearby} near · sharpness ${app.renderer.ratio.toFixed(2)} · ${app.renderer.look.name}${behind}${back}${app.renderer.chunks.worker ? "" : " · world built in the page"}`;
     fpsFrames = 0;
     fpsSince = now;
   }

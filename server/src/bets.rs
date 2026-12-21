@@ -1,4 +1,4 @@
-//! Play money and bets on the hourly race (M30 D).
+//! Play money and bets on the featured race (M30 D).
 //!
 //! Every signed-in account has a wallet: [`BET_START_COINS`] the first time it
 //! is looked at, topped up to [`BET_TOPUP_COINS`] the first time each day (UTC)
@@ -456,7 +456,7 @@ impl Featured {
         }))
     }
 
-    /// Each runner's strength from its places in the last hourly races.
+    /// Each runner's strength from its places in the last featured races.
     async fn strengths(&self, conn: &mut PgConnection, runners: &[Runner]) -> Result<Vec<f64>> {
         let rows: Vec<(String,)> = sqlx::query_as(
             "SELECT results::text FROM featured_races WHERE state = 'over' AND results IS NOT NULL
@@ -662,28 +662,8 @@ impl Featured {
         .bind(MINE_SHOWN)
         .fetch_all(&self.db)
         .await?;
-        let seats: Vec<i64> = (rows.iter())
-            .flat_map(|r| r.4.iter())
-            .filter_map(|k| k.strip_prefix('s')?.parse().ok())
-            .collect();
-        let people: Vec<(i64, String)> = sqlx::query_as(
-            "SELECT s.id, a.display_name FROM featured_seats s JOIN accounts a ON a.id = s.account_id
-             WHERE s.id = ANY($1) AND a.display_name IS NOT NULL AND a.shown_on_airace_at IS NOT NULL",
-        )
-        .bind(&seats)
-        .fetch_all(&self.db)
-        .await?;
-        let name = |key: &str| -> Option<String> {
-            if let Some(n) = key.strip_prefix('h').and_then(|n| n.parse::<u32>().ok()) {
-                return self
-                    .stable
-                    .iter()
-                    .find(|h| h.number == n)
-                    .map(|h| h.name.clone());
-            }
-            let seat: i64 = key.strip_prefix('s')?.parse().ok()?;
-            people.iter().find(|p| p.0 == seat).map(|p| p.1.clone())
-        };
+        let namer = self.namer(rows.iter().flat_map(|r| r.4.iter())).await?;
+        let name = |key: &str| namer.name(key);
         let bets: Vec<Value> = (rows.into_iter())
             .map(|(id, race, at, kind, picks, stake, coef, state, payout, placed)| {
                 let picks: Vec<Value> =
@@ -696,6 +676,46 @@ impl Featured {
             })
             .collect();
         Ok(json!({ "coins": coins, "bets": bets }))
+    }
+}
+
+/// Names for runner keys: `h3` the horse's, `s17` the display name of whoever
+/// sat in seat 17 if they are shown on airace.fun (else none).
+pub(crate) struct Namer {
+    horses: Vec<(u32, String)>,
+    people: Vec<(i64, String)>,
+}
+
+impl Namer {
+    pub(crate) fn name(&self, key: &str) -> Option<String> {
+        if let Some(n) = key.strip_prefix('h').and_then(|n| n.parse::<u32>().ok()) {
+            return self.horses.iter().find(|h| h.0 == n).map(|h| h.1.clone());
+        }
+        let seat: i64 = key.strip_prefix('s')?.parse().ok()?;
+        self.people
+            .iter()
+            .find(|p| p.0 == seat)
+            .map(|p| p.1.clone())
+    }
+}
+
+impl Featured {
+    /// A [`Namer`] for these runner keys (the people in their seats looked up once).
+    pub(crate) async fn namer(&self, keys: impl Iterator<Item = &String>) -> Result<Namer> {
+        let seats: Vec<i64> = keys
+            .filter_map(|k| k.strip_prefix('s')?.parse().ok())
+            .collect();
+        let people: Vec<(i64, String)> = sqlx::query_as(
+            "SELECT s.id, a.display_name FROM featured_seats s JOIN accounts a ON a.id = s.account_id
+             WHERE s.id = ANY($1) AND a.display_name IS NOT NULL AND a.shown_on_airace_at IS NOT NULL",
+        )
+        .bind(&seats)
+        .fetch_all(&self.db)
+        .await?;
+        let horses = (self.stable.iter())
+            .map(|h| (h.number, h.name.clone()))
+            .collect();
+        Ok(Namer { horses, people })
     }
 }
 

@@ -173,10 +173,10 @@
             <button class="menu-btn" type="button" data-page="spectate"><span class="icon">👁</span>Spectate</button>
             <button class="menu-btn" type="button" data-page="leaderboard"><span class="icon">🏆</span>Leaderboard</button>
           </div>
-          <!-- Your seat in the hourly race (hourly.js). -->
-          <button id="hourly-mine" class="menu-btn chip" type="button" hidden>
+          <!-- Your seat in the featured race (featured.js). -->
+          <button id="featured-mine" class="menu-btn chip" type="button" hidden>
             <span class="icon">⏰</span>
-            <span class="chip-text"><b id="hourly-mine-when"></b><small id="hourly-mine-sub"></small></span>
+            <span class="chip-text"><b id="featured-mine-when"></b><small id="featured-mine-sub"></small></span>
             <span class="chip-more">›</span>
           </button>
           <!-- Who you are: opens the profile (lobby.js). -->
@@ -192,7 +192,7 @@
           </div>
         </section>
 
-        <!-- The featured race every 30 minutes (hourly.js). -->
+        <!-- The featured race every 30 minutes (featured.js). -->
         <section id="page-featured" class="page" hidden>
           <div class="page-head">
             <button class="page-back" type="button" aria-label="Back">‹</button>
@@ -200,13 +200,13 @@
           </div>
           <p class="page-note">12 horses every 30 minutes, around the clock: AI riders and up to 6 people. Take a
             seat in a race to come (signed in), or watch the one on now. People bet on them at airace.fun.</p>
-          <p id="hourly-next" class="page-note" aria-live="polite"></p>
-          <p id="hourly-msg" class="name-hint" aria-live="polite"></p>
-          <ul id="hourly" class="board"></ul>
-          <button id="hourly-all" class="menu-btn" type="button" hidden>All</button>
-          <div id="hourly-remind-box" class="hourly-remind" hidden>
-            <label><input id="hourly-remind" type="checkbox"> Email me when the room of my race opens</label>
-            <input id="hourly-email" type="email" placeholder="The address you signed in with" autocomplete="email"
+          <p id="featured-next" class="page-note" aria-live="polite"></p>
+          <p id="featured-msg" class="name-hint" aria-live="polite"></p>
+          <ul id="featured-races" class="board"></ul>
+          <button id="featured-all" class="menu-btn" type="button" hidden>All</button>
+          <div id="featured-remind-box" class="featured-remind" hidden>
+            <label><input id="featured-remind" type="checkbox"> Email me when the room of my race opens</label>
+            <input id="featured-email" type="email" placeholder="The address you signed in with" autocomplete="email"
               inputmode="email" spellcheck="false" autocapitalize="off" hidden>
             <small>Asked when you take a seat. Your address is kept only until that one email is sent.</small>
           </div>
@@ -312,7 +312,7 @@
               <button id="acct-delete" class="link" type="button">Delete account</button>
               <label id="acct-airace-row" class="acct-airace" hidden>
                 <input id="acct-airace" type="checkbox">
-                Show my name and hourly-race record on airace.fun (needed for a seat in the hourly race)
+                Show my name, featured-race record and betting record on airace.fun (needed for a seat in the featured race)
               </label>
             </div>
             <p id="acct-msg" class="name-hint"></p>
@@ -437,7 +437,7 @@
     </div>
   </div>
 
-  <!-- Taking a seat in the hourly race (hourly.js): signed out, or consent not given yet. -->
+  <!-- Taking a seat in the featured race (featured.js): signed out, or consent not given yet. -->
   <div id="seat-ask" class="panel" hidden>
     <div class="settings-box quit-box" role="dialog" aria-labelledby="seat-ask-title">
       <h2 id="seat-ask-title">Take a seat?</h2>

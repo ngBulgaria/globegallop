@@ -1,4 +1,4 @@
-//! The stable (M30 B): the hourly race's 12 AI horses, one JSON file each in
+//! The stable (M30 B): the featured race's 12 AI horses, one JSON file each in
 //! the `horses/` folder (`HORSES_DIR`), changed only by reviewed pull
 //! requests. Read once at start; the server doesn't start with a horse out of
 //! the rules ([`gallop_shared::horses::check_stable`]). The horses are then
