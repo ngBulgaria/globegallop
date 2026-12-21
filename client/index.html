@@ -182,6 +182,14 @@
             <button class="page-back" type="button" aria-label="Back">‹</button>
             <h2>Race</h2>
           </div>
+          <h3>Hourly race</h3>
+          <p class="page-note">12 horses at the top of every hour, around the clock: AI riders, and up to 6 people with a
+            seat. Take a seat in one of the races to come (signed in), or watch the one on now.</p>
+          <p id="hourly-next" class="page-note" aria-live="polite"></p>
+          <ul id="hourly" class="board"></ul>
+          <button id="hourly-all" class="menu-btn" type="button" hidden>All 24</button>
+          <p id="hourly-msg" class="name-hint"></p>
+          <h3>Your own race</h3>
           <button id="race-create" class="play" type="button">Create a race</button>
           <form id="race-form" class="field" autocomplete="off">
             <label for="race-code">Or join with a code</label>
@@ -200,11 +208,11 @@
         <section id="page-room" class="page" hidden>
           <div class="page-head">
             <button class="page-back" type="button" aria-label="Leave the race">‹</button>
-            <h2>Race <span id="room-code" class="room-code"></span></h2>
+            <h2><span id="room-kind">Race</span> <span id="room-code" class="room-code"></span></h2>
           </div>
           <div id="room-body" class="page" hidden>
             <button id="room-share" class="menu-btn" type="button">Share link</button>
-            <div class="room-settings">
+            <div id="room-settings" class="room-settings">
               <label>Laps <select id="room-laps"><option>1</option><option>2</option><option selected>3</option><option>4</option><option>5</option><option>6</option><option>7</option><option>8</option><option>9</option><option>10</option></select></label>
               <label>Km per lap <select id="room-km"><option selected>3</option><option>6</option><option>9</option><option>12</option></select></label>
               <label>Bots <select id="room-bots"><option>0</option><option>1</option><option>2</option><option>3</option><option>4</option><option selected>5</option><option>6</option><option>7</option><option>8</option><option>9</option><option>10</option><option>11</option></select></label>

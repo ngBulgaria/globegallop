@@ -12,6 +12,7 @@ use std::collections::BTreeMap;
 use std::net::IpAddr;
 
 use gallop_shared::bot::{Bot, BotLevel};
+use gallop_shared::horses::{HORSE_SKILL, Horse};
 use gallop_shared::protocol::{RaceStart, Snapshot};
 use gallop_shared::race::{Race, RaceRules, RaceView};
 use gallop_shared::rider::Input;
@@ -50,6 +51,10 @@ pub(crate) struct RaceRun {
     watchers: BTreeMap<u32, Watcher>,
     bots: BTreeMap<u32, Bot>,
     names: BTreeMap<u32, String>,
+    /// The signed-in players' accounts, by rider id, those who left too.
+    accounts: BTreeMap<u32, i64>,
+    /// The hourly race's horses' numbers in the stable, by rider id.
+    horses: BTreeMap<u32, u32>,
     /// The table as of the last tick, and what happened in it.
     view: RaceView,
     events: Vec<Event>,
@@ -62,22 +67,68 @@ pub(crate) struct RaceRun {
     over_for: u64,
 }
 
+/// An AI horse of the hourly race's stable on the grid (M30 B).
+pub(crate) type HorseEntry = Horse;
+
+/// Who rides the race's bots.
+pub(crate) enum Bots {
+    /// So many, their skill from the level (a room's race).
+    Level(u32, BotLevel),
+    /// These horses, in this order, under their names (the hourly race).
+    Horses(Vec<HorseEntry>),
+}
+
 impl RaceRun {
     /// Everyone on the grid, the players in random order ahead of the bots.
     pub(crate) fn new(
         rules: RaceRules,
         seed: u32,
         tick_rate: u32,
-        mut entries: Vec<Entry>,
+        entries: Vec<Entry>,
         bots: u32,
         level: BotLevel,
+    ) -> Self {
+        Self::with_bots(
+            rules,
+            seed,
+            tick_rate,
+            entries,
+            Bots::Level(bots, level),
+            false,
+        )
+    }
+
+    /// The hourly race (M30 A): the players and the stable's horses, which
+    /// race on whoever leaves (see [`Race::featured`]).
+    pub(crate) fn featured(
+        rules: RaceRules,
+        seed: u32,
+        tick_rate: u32,
+        entries: Vec<Entry>,
+        horses: Vec<HorseEntry>,
+    ) -> Self {
+        Self::with_bots(rules, seed, tick_rate, entries, Bots::Horses(horses), true)
+    }
+
+    fn with_bots(
+        rules: RaceRules,
+        seed: u32,
+        tick_rate: u32,
+        mut entries: Vec<Entry>,
+        bots: Bots,
+        featured: bool,
     ) -> Self {
         let mut rng = Rng::new(seed as u64);
         for k in (1..entries.len()).rev() {
             entries.swap(k, rng.range_usize(0, k));
         }
         let ids: Vec<u32> = entries.iter().map(|e| e.id).collect();
-        let (race, mut sim) = Race::new(rules, seed as u64, tick_rate, &ids, bots as usize);
+        let count = match &bots {
+            Bots::Level(n, _) => *n as usize,
+            Bots::Horses(horses) => horses.len(),
+        };
+        let (race, mut sim) = Race::new(rules, seed as u64, tick_rate, &ids, count);
+        let race = if featured { race.featured() } else { race };
         let mut progress = BTreeMap::new();
         for e in &entries {
             let metres = e.account.map_or(0.0, |a| a.progress_m.max(0.0));
@@ -86,15 +137,38 @@ impl RaceRun {
             }
             progress.insert(e.id, metres);
         }
-        let bots = sim.riders.iter().filter(|r| !ids.contains(&r.id));
-        let bots = bots.map(|r| {
-            (
-                r.id,
-                Bot::of_level((seed as u64) << 32 | r.id as u64, level),
-            )
-        });
+        let mut names: BTreeMap<u32, String> = (entries.iter())
+            .filter_map(|e| Some((e.id, e.name.clone()?)))
+            .collect();
+        let bot_ids = sim
+            .riders
+            .iter()
+            .map(|r| r.id)
+            .filter(|id| !ids.contains(id));
+        let mut numbers = BTreeMap::new();
+        let bots = bot_ids
+            .enumerate()
+            .map(|(k, id)| {
+                let seed = (seed as u64) << 32 | id as u64;
+                let bot = match &bots {
+                    Bots::Level(_, level) => Bot::of_level(seed, *level),
+                    Bots::Horses(horses) => {
+                        names.insert(id, horses[k].name.clone());
+                        numbers.insert(id, horses[k].number);
+                        let finish = rules.line(rules.laps);
+                        Bot::horse(seed, HORSE_SKILL, horses[k].style(), finish)
+                    }
+                };
+                (id, bot)
+            })
+            .collect();
+        let accounts = (entries.iter())
+            .filter_map(|e| Some((e.id, e.account?.id)))
+            .collect();
         Self {
-            bots: bots.collect(),
+            bots,
+            accounts,
+            horses: numbers,
             view: race.view(),
             race,
             sim,
@@ -103,10 +177,7 @@ impl RaceRun {
             progress,
             spectators: BTreeMap::new(),
             watchers: BTreeMap::new(),
-            names: entries
-                .iter()
-                .filter_map(|e| Some((e.id, e.name.clone()?)))
-                .collect(),
+            names,
             players: entries
                 .iter()
                 .map(|e| (e.id, Player::new(e.account, e.address)))
@@ -152,6 +223,26 @@ impl RaceRun {
     fn member(&mut self, id: u32) -> Option<&mut Player> {
         let spectator = self.spectators.get_mut(&id);
         self.players.get_mut(&id).or(spectator)
+    }
+
+    /// Is this the hourly race?
+    pub(crate) fn is_featured(&self) -> bool {
+        self.race.is_featured()
+    }
+
+    /// Everyone who started, in race order: their name (none: a guest
+    /// without one), whether a bot rode, their account, their time (none:
+    /// not finished) and whether they left. For the hourly race's results.
+    pub(crate) fn results(&self) -> Vec<ResultLine> {
+        let line = |l: &gallop_shared::race::RaceLine| ResultLine {
+            name: self.names.get(&l.id).cloned(),
+            bot: l.bot,
+            horse: self.horses.get(&l.id).copied(),
+            account: self.accounts.get(&l.id).copied(),
+            finish: l.finish,
+            out: l.out,
+        };
+        self.view.lines.iter().map(line).collect()
     }
 
     /// How far the race is; `None` once it is over.
@@ -207,11 +298,12 @@ impl RaceRun {
 
     /// A player is out of the race: their horse goes, and unless they
     /// finished they are listed as not finished. Once the last player has
-    /// gone the race is over, for its spectators too. A spectator just goes.
+    /// gone the race is over, for its spectators too (but the hourly race
+    /// is its horses' own). A spectator just goes.
     pub(crate) fn retire(&mut self, id: u32) {
         if self.players.remove(&id).is_some() {
             self.race.retire(&mut self.sim, id);
-            if self.players.is_empty() {
+            if self.players.is_empty() && !self.race.is_featured() {
                 self.race.stop();
             }
             self.table_due = true;
@@ -299,6 +391,18 @@ impl RaceRun {
         }
         self.table_due = false;
     }
+}
+
+/// One rider in a race's results.
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) struct ResultLine {
+    pub(crate) name: Option<String>,
+    pub(crate) bot: bool,
+    /// The horse's number in the stable (M30 B).
+    pub(crate) horse: Option<u32>,
+    pub(crate) account: Option<i64>,
+    pub(crate) finish: Option<f32>,
+    pub(crate) out: bool,
 }
 
 /// Steps each race a tick (M27 E); with more than one and `threads` above
@@ -503,5 +607,62 @@ mod tests {
         assert!(!r.has(12) && !sent.contains_key(&12));
         let table = sent[&11][0].race.clone().unwrap();
         assert!(table.lines[1].out && table.lines[1].id == 12);
+    }
+
+    /// The hourly race of the repository's 12 horses on `seed`, to its end:
+    /// the horses' numbers in place order, and the winner's time.
+    fn horses_race(rules: RaceRules, seed: u32) -> (Vec<u32>, f32) {
+        let stable = crate::stable::repository();
+        let mut run = RaceRun::featured(rules, seed, RATE, vec![], stable.to_vec());
+        while run.racing().is_some() {
+            run.step();
+        }
+        let results = run.results();
+        let order = results.iter().map(|l| l.horse.unwrap()).collect();
+        (order, results[0].finish.unwrap())
+    }
+
+    #[test]
+    fn the_same_hourly_race_twice_is_the_same() {
+        let rules = RaceRules::new(1, 3);
+        let (order, time) = horses_race(rules, 8);
+        assert_eq!(order.len(), 12, "all 12 horses, by number");
+        assert_eq!(horses_race(rules, 8), (order.clone(), time));
+        assert_ne!(
+            horses_race(rules, 9).0,
+            order,
+            "another track, another race"
+        );
+    }
+
+    /// How the strategies fare: `cargo test --release -p gallop-server
+    /// stable_balance -- --ignored --nocapture`.
+    #[test]
+    #[ignore]
+    fn stable_balance() {
+        let stable = crate::stable::repository();
+        let mut wins = [0; 12];
+        let mut top3 = [0; 12];
+        let mut places = [0; 12];
+        let races = 48;
+        for k in 0..races {
+            let lengths = crate::featured::lengths();
+            let (laps, km) = lengths[k as usize % lengths.len()];
+            let (order, _) = horses_race(RaceRules::new(laps, km), 1000 + k);
+            for (place, &n) in order.iter().enumerate() {
+                let h = n as usize - 1;
+                places[h] += place + 1;
+                wins[h] += (place == 0) as u32;
+                top3[h] += (place < 3) as u32;
+            }
+        }
+        for (h, horse) in stable.iter().enumerate() {
+            let strategy = horse.strategy.name();
+            let average = places[h] as f32 / races as f32;
+            println!(
+                "{:>2} {:<16} {strategy:<13} wins {:>2}  top3 {:>2}  avg place {average:.1}",
+                horse.number, horse.name, wins[h], top3[h]
+            );
+        }
     }
 }

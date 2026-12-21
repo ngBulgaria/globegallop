@@ -14,23 +14,33 @@
 //! One race at a time. Whoever joins meanwhile spectates it and can ride in
 //! the next one (a private race lets nobody new in until it is over); a racer goes back to the room when they like. What signed-in
 //! players rode is saved to their account.
+//!
+//! The hourly race (M30 A, [`crate::featured`]) has a room of its own, which
+//! the server opens once the field is fixed: no creator, no Ready. Those with
+//! a seat ride, everyone else watches; it starts on time whoever is there,
+//! with the stable's horses in every other place, and closes once its
+//! results have been up for a while.
 
 use std::collections::BTreeMap;
 use std::net::IpAddr;
 
+use gallop_shared::bot::BotLevel;
 use gallop_shared::protocol::{
     Mode, NoRoom, RoomAction, RoomView, RoomWelcome, ServerMsg, SessionToken, WatchPick,
 };
 use gallop_shared::rider::Input;
-use gallop_shared::room::{CODE_CHARS, CODE_LEN, MemberView, Racing, RoomSettings, clean_code};
-use gallop_shared::tuning::RACE_RIDERS_MAX;
+use gallop_shared::room::{
+    CODE_CHARS, CODE_LEN, FeaturedView, MemberView, Racing, RoomSettings, clean_code,
+};
+use gallop_shared::tuning::{FEATURED_HORSES, RACE_RIDERS_MAX};
 use serde_json::json;
 
 use crate::config::Config;
+use crate::featured::FeaturedRace;
 use crate::game::{Save, SavedAccount, UnseatLog};
 use crate::handover::{HandedMember, HandedRoom};
 use crate::limits::Block;
-use crate::race_run::{Entry, RaceRun, step_all};
+use crate::race_run::{Entry, RaceRun, ResultLine, step_all};
 
 /// Seconds a finished race stays to be looked at by those who haven't gone
 /// back to the room.
@@ -93,6 +103,8 @@ struct Room {
     touched: u64,
     /// The server is about to update: no race starts.
     updating: bool,
+    /// The hourly race this room is for, and whether it has started.
+    featured: Option<(FeaturedRace, bool)>,
 }
 
 impl Room {
@@ -113,7 +125,80 @@ impl Room {
             members: members.collect(),
             racing: self.run.as_ref().and_then(RaceRun::racing),
             updating: self.updating,
+            featured: self.featured.as_ref().map(|(race, _)| FeaturedView {
+                race_id: race.id as u64,
+                starts_at_ms: race.starts_at_ms.max(0) as u64,
+            }),
         }
+    }
+
+    /// Has `account` a seat in this hourly race?
+    fn seated(&self, account: Option<SavedAccount>) -> bool {
+        let seats = self.featured.as_ref().map(|(race, _)| &race.seats);
+        account.is_some_and(|a| seats.is_some_and(|s| s.iter().any(|seat| seat.account == a.id)))
+    }
+
+    /// The hourly race starts: those with a seat who are here and riding, and
+    /// the stable's horses in all the other places (a seat nobody came for
+    /// goes back to the horse that made way). Everyone else watches.
+    fn start_featured(&mut self, tick_rate: u32, saves: &mut Vec<Save>) {
+        let Some((race, started)) = &mut self.featured else {
+            return;
+        };
+        *started = true;
+        let race = race.clone();
+        self.save(None, saves);
+        let seated = |m: &Member| {
+            m.account
+                .is_some_and(|a| race.seats.iter().any(|s| s.account == a.id))
+        };
+        let riding = |m: &Member| !m.sits_out && m.conn.is_some() && seated(m);
+        let rode: Vec<i64> = (self.members.iter())
+            .filter(|m| riding(m))
+            .filter_map(|m| m.account.map(|a| a.id))
+            .collect();
+        let mut entries: Vec<Entry> = Vec::new();
+        for m in self.members.iter_mut() {
+            let account = m.account.map_or(-1, |a| a.id);
+            let first = !entries
+                .iter()
+                .any(|e| e.account.is_some_and(|a| a.id == account));
+            if rode.contains(&account) && first {
+                entries.push(Entry {
+                    id: m.id,
+                    name: m.name.clone(),
+                    account: m.account,
+                    address: m.address,
+                });
+            } else {
+                m.sits_out = true;
+            }
+        }
+        let mut horses = race.horses.clone();
+        horses.extend(
+            race.seats
+                .iter()
+                .filter(|s| !rode.contains(&s.account))
+                .map(|s| s.horse),
+        );
+        horses.sort_unstable();
+        horses.dedup();
+        horses.truncate(FEATURED_HORSES.saturating_sub(entries.len()));
+        let horses = horses.into_iter().map(|h| race.stable[h].clone());
+        let mut run = RaceRun::featured(
+            race.rules(),
+            race.seed,
+            tick_rate,
+            entries,
+            horses.collect(),
+        );
+        for m in &mut self.members {
+            m.told_start = false;
+            if m.sits_out {
+                run.spectate(m.id);
+            }
+        }
+        self.run = Some(run);
     }
 
     /// Did the creator remove `who`? Known by their account; a guest by their
@@ -212,28 +297,43 @@ impl Room {
         self.save(Some(id), saves);
         if let Some(run) = &mut self.run {
             run.retire(id);
-            if run.is_empty() {
+            if run.is_empty() && !run.is_featured() {
                 self.run = None;
             }
         }
     }
 
     /// One tick of the race, once it has stepped (`before`: how far it was
-    /// before that).
-    fn ride(&mut self, before: Option<Racing>, log: &mut UnseatLog, saves: &mut Vec<Save>) {
-        let Some(run) = &mut self.run else { return };
+    /// before that). An hourly race's results go into `over` when it ends;
+    /// its room closes once they have been up for a while (`true`).
+    fn ride(
+        &mut self,
+        before: Option<Racing>,
+        log: &mut UnseatLog,
+        saves: &mut Vec<Save>,
+        over: &mut Vec<(i64, Vec<ResultLine>)>,
+    ) -> bool {
+        let Some(run) = &mut self.run else {
+            return false;
+        };
         run.count(log);
         let (now, over_for) = (run.racing(), run.over_for());
+        let ended = before.is_some() && now.is_none();
+        if ended && let Some((race, _)) = &self.featured {
+            over.push((race.id, run.results()));
+        }
         if now != before {
             self.changed(); // the leader's lap, or the race is over
         }
-        if before.is_some() && now.is_none() {
+        if ended {
             self.save(None, saves);
         }
         if over_for >= LINGER {
             self.run = None;
             self.changed();
+            return self.featured.is_some();
         }
+        false
     }
 
     /// Takes a member out; if it was the creator, the one who has been here
@@ -241,7 +341,7 @@ impl Room {
     fn remove(&mut self, id: u32, saves: &mut Vec<Save>) {
         self.quit_race(id, saves);
         self.members.retain(|m| m.id != id);
-        if self.creator == id {
+        if self.creator == id && self.featured.is_none() {
             let here = self.members.iter().find(|m| m.conn.is_some());
             if let Some(next) = here.or(self.members.first()) {
                 self.creator = next.id;
@@ -278,6 +378,14 @@ pub struct Rooms {
     updating: bool,
     /// Threads the races step on side by side: as many as there are cores.
     threads: usize,
+    /// Now, ms since 1970 (the hourly race starts on the clock).
+    now_ms: i64,
+    /// Members an hourly race's room takes: its riders and spectators.
+    featured_places: usize,
+    /// Hourly races that started, and those over with their results, still
+    /// to be written down.
+    featured_started: Vec<i64>,
+    featured_over: Vec<(i64, Vec<ResultLine>)>,
 }
 
 impl Rooms {
@@ -295,7 +403,59 @@ impl Rooms {
             out: Vec::new(),
             updating: false,
             threads: std::thread::available_parallelism().map_or(1, |n| n.get()),
+            now_ms: 0,
+            featured_places: RACE_RIDERS_MAX + config.max_spectators as usize,
+            featured_started: Vec::new(),
+            featured_over: Vec::new(),
         }
+    }
+
+    /// The hourly race whose field is fixed gets its room, unless it has
+    /// one (the schedule hands it over every few seconds).
+    pub fn feature(&mut self, race: FeaturedRace) {
+        let known = |r: &Room| r.featured.as_ref().is_some_and(|(f, _)| f.id == race.id);
+        if self.rooms.values().any(known) {
+            return;
+        }
+        let code = self.open_room(Some(featured_code(race.id)));
+        let room = self.rooms.get_mut(&code).expect("room just opened");
+        room.settings = RoomSettings {
+            laps: race.laps,
+            lap_km: race.lap_km,
+            bots: race.horses.len() as u32,
+            bot_level: BotLevel::Medium,
+            private: false,
+        }
+        .cleaned();
+        room.featured = Some((race, false));
+    }
+
+    /// Hourly races started since the last call.
+    pub fn featured_started(&mut self) -> Vec<i64> {
+        std::mem::take(&mut self.featured_started)
+    }
+
+    /// Hourly races over since the last call, with their results.
+    pub(crate) fn featured_over(&mut self) -> Vec<(i64, Vec<ResultLine>)> {
+        std::mem::take(&mut self.featured_over)
+    }
+
+    /// The hourly race's room, for the pages (`/featured`): its code, the
+    /// race and whether it runs; `null` when there is none.
+    pub fn featured_json(&self) -> String {
+        let room = self.rooms.iter().find(|(_, r)| r.featured.is_some());
+        let Some((code, room)) = room else {
+            return "null".into();
+        };
+        let (race, started) = room.featured.as_ref().expect("found above");
+        json!({
+            "code": code,
+            "race": race.id,
+            "started": started,
+            "racing": room.run.as_ref().is_some_and(|run| run.racing().is_some()),
+            "watching": room.members.len(),
+        })
+        .to_string()
     }
 
     /// The server is about to update: no race starts from now on, and
@@ -317,7 +477,9 @@ impl Rooms {
     /// The rooms for the next server: their members, settings and creator,
     /// without the race (none should be on).
     pub fn hand_over(&self) -> Vec<HandedRoom> {
-        let rooms = self.rooms.iter().map(|(code, room)| HandedRoom {
+        // The hourly race's room is opened again from the schedule.
+        let rooms = self.rooms.iter().filter(|(_, r)| r.featured.is_none());
+        let rooms = rooms.map(|(code, room)| HandedRoom {
             code: code.clone(),
             settings: room.settings,
             creator: room.creator,
@@ -369,6 +531,7 @@ impl Rooms {
                 run: None,
                 touched: self.tick,
                 updating: self.updating,
+                featured: None,
             };
             self.next_member =
                 (room.members.iter().map(|m| m.id + 1)).fold(self.next_member, u32::max);
@@ -439,7 +602,12 @@ impl Rooms {
         }
         let code = match code {
             Some(code) => {
-                if self.rooms[&code].members.len() >= RACE_RIDERS_MAX {
+                let room = &self.rooms[&code];
+                let places = match room.featured {
+                    Some(_) => self.featured_places,
+                    None => RACE_RIDERS_MAX,
+                };
+                if room.members.len() >= places {
                     return Err(ServerMsg::NoRoom(NoRoom::RaceFull));
                 }
                 code
@@ -448,12 +616,14 @@ impl Rooms {
                 if self.rooms.len() >= self.max_races {
                     return Err(ServerMsg::NoRoom(NoRoom::TooManyRaces));
                 }
-                self.open_room()
+                self.open_room(None)
             }
         };
         let id = self.next_member;
         self.next_member += 1;
         let room = self.rooms.get_mut(&code).expect("room just found");
+        // In the hourly race only those with a seat ride.
+        let sits_out = room.featured.is_some() && !room.seated(who.account);
         room.members.push(Member {
             id,
             token: who.new_token,
@@ -461,14 +631,14 @@ impl Rooms {
             account: who.account,
             address: who.address,
             ready: false,
-            sits_out: false,
+            sits_out,
             conn: Some(who.conn),
             away_since: 0,
             told: false,
             told_start: false,
             handed: false,
         });
-        if room.members.len() == 1 {
+        if room.members.len() == 1 && room.featured.is_none() {
             room.creator = id;
         }
         room.spectate(room.members.len() - 1);
@@ -514,12 +684,16 @@ impl Rooms {
     }
 
     /// An empty room under a code nobody has.
-    fn open_room(&mut self) -> String {
-        let code = loop {
-            let code = random_code();
-            if !self.rooms.contains_key(&code) {
-                break code;
-            }
+    /// A new room under `wanted` if that code is free, else a random one.
+    fn open_room(&mut self, wanted: Option<String>) -> String {
+        let code = match wanted.filter(|c| !self.rooms.contains_key(c)) {
+            Some(code) => code,
+            None => loop {
+                let code = random_code();
+                if !self.rooms.contains_key(&code) {
+                    break code;
+                }
+            },
         };
         let room = Room {
             settings: RoomSettings::default(),
@@ -529,6 +703,7 @@ impl Rooms {
             run: None,
             touched: self.tick,
             updating: self.updating,
+            featured: None,
         };
         self.rooms.insert(code.clone(), room);
         code
@@ -572,8 +747,19 @@ impl Rooms {
             return;
         };
         let me = room.members[at].id;
-        let creator = room.creator == me;
+        let creator = room.creator == me && room.featured.is_none();
         let mut removed = None;
+        if room.featured.is_some() {
+            // Ride (those with a seat) or watch; go back to the room; leave.
+            let may = match action {
+                RoomAction::SitOut(false) => room.seated(room.members[at].account),
+                RoomAction::SitOut(true) | RoomAction::QuitRace | RoomAction::Leave => true,
+                _ => false,
+            };
+            if !may {
+                return;
+            }
+        }
         match action {
             RoomAction::Ready(ready) if !creator => {
                 let m = &mut room.members[at];
@@ -634,13 +820,27 @@ impl Rooms {
         }
     }
 
-    /// Once a tick: the races move on (`log`: which knock-offs counted
-    /// lately, on every road), members who stayed away too long go, and rooms nobody
-    /// touched for a long time close.
-    pub fn tick(&mut self, log: &mut UnseatLog) {
+    /// Once a tick: hourly races due start (`now_ms`: the time, ms since
+    /// 1970), the races move on (`log`: which knock-offs counted lately, on
+    /// every road), members who stayed away too long go, and rooms nobody
+    /// touched for a long time close, as does an hourly race's once its
+    /// results have been up for a while.
+    pub fn tick(&mut self, log: &mut UnseatLog, now_ms: i64) {
         self.tick += 1;
+        self.now_ms = now_ms;
         let (tick, grace) = (self.tick, self.grace_ticks);
         let save = tick.is_multiple_of(self.save_every);
+        for room in self.rooms.values_mut() {
+            let due = room.featured.as_ref().is_some_and(|(race, started)| {
+                !started && !room.updating && now_ms >= race.starts_at_ms
+            });
+            if due {
+                room.start_featured(self.tick_rate, &mut self.saves);
+                room.changed();
+                let (race, _) = room.featured.as_ref().expect("due above");
+                self.featured_started.push(race.id);
+            }
+        }
         // The races step, side by side if there are several (M27 E); then,
         // room after room, what they change beyond themselves.
         let mut runs: Vec<&mut RaceRun> = (self.rooms.values_mut())
@@ -653,7 +853,11 @@ impl Rooms {
             if room.run.is_some() {
                 room.touched = tick;
                 let before = before.pop().expect("every race stepped above");
-                room.ride(before, log, &mut self.saves);
+                let over = &mut self.featured_over;
+                if room.ride(before, log, &mut self.saves, over) {
+                    let conns = room.members.drain(..).filter_map(|m| m.conn);
+                    self.out.extend(conns.map(|c| (c, NoRoom::Over)));
+                }
                 if save {
                     room.save(None, &mut self.saves);
                 }
@@ -662,7 +866,7 @@ impl Rooms {
             while let Some(id) = room.members.iter().find(|m| late(m)).map(|m| m.id) {
                 room.remove(id, &mut self.saves);
             }
-            if tick - room.touched >= self.idle_ticks {
+            if room.featured.is_none() && tick - room.touched >= self.idle_ticks {
                 let conns = room.members.drain(..).filter_map(|m| m.conn);
                 self.out.extend(conns.map(|c| (c, NoRoom::Idle)));
             }
@@ -670,8 +874,13 @@ impl Rooms {
         self.close_empty();
     }
 
+    /// Closes the rooms nobody is in, but an hourly race's until it has run.
     fn close_empty(&mut self) {
-        self.rooms.retain(|_, r| !r.members.is_empty());
+        let wanted = |r: &Room| {
+            let featured = r.featured.as_ref();
+            featured.is_some_and(|(_, started)| !started || r.run.is_some())
+        };
+        self.rooms.retain(|_, r| !r.members.is_empty() || wanted(r));
     }
 
     /// Sends what is due with `send(conn, message)`, which says whether it
@@ -714,7 +923,8 @@ impl Rooms {
         let open = self
             .rooms
             .iter()
-            .filter(|(_, r)| !r.settings.private && r.members.iter().any(|m| m.conn.is_some()));
+            .filter(|(_, r)| r.featured.is_none() && !r.settings.private)
+            .filter(|(_, r)| r.members.iter().any(|m| m.conn.is_some()));
         let list: Vec<_> = open
             .map(|(code, r)| {
                 let creator = r.members.iter().find(|m| m.id == r.creator);
@@ -743,6 +953,21 @@ fn find(rooms: &mut BTreeMap<String, Room>, conn: u64) -> Option<(&String, &mut 
 
 /// Four random letters and digits. From the OS, so a private race's code
 /// can't be worked out from another's.
+/// The hourly race's room code, the same for a race whichever server opens
+/// it (an update in the last 10 minutes keeps everybody's link; the hourly
+/// race is public, so a code anybody can work out is no harm).
+fn featured_code(race: i64) -> String {
+    let n = CODE_CHARS.len() as u64;
+    let mut k = (race as u64).wrapping_mul(0x9E37_79B9) % n.pow(CODE_LEN as u32);
+    (0..CODE_LEN)
+        .map(|_| {
+            let c = CODE_CHARS[(k % n) as usize] as char;
+            k /= n;
+            c
+        })
+        .collect()
+}
+
 fn random_code() -> String {
     (0..CODE_LEN)
         .map(|_| getrandom::u32().expect("no OS randomness") as usize)
@@ -790,7 +1015,7 @@ mod tests {
     }
 
     fn tick(r: &mut Rooms) {
-        r.tick(&mut UnseatLog::new(1));
+        r.tick(&mut UnseatLog::new(1), 0);
     }
 
     /// A room made on connection 1; its code.
@@ -1141,7 +1366,7 @@ mod tests {
     fn second(r: &mut Rooms, log: &mut UnseatLog) -> Vec<(u64, ServerMsg)> {
         let mut all = Vec::new();
         for _ in 0..20 {
-            r.tick(log);
+            r.tick(log, 0);
             all.extend(sent(r));
         }
         all
@@ -1191,7 +1416,7 @@ mod tests {
                     r.queue_input(conn, seq, input, 0);
                 }
             }
-            r.tick(&mut log);
+            r.tick(&mut log, 0);
             for (_, msg) in sent(&mut r) {
                 if let ServerMsg::Snapshot(snap) = msg
                     && let Some(race) = snap.race
@@ -1428,5 +1653,173 @@ mod tests {
         r.act(1, RoomAction::Settings(RoomSettings::default()));
         r.disconnect(1);
         assert_eq!(r.list_json(), "[]", "nobody is there");
+    }
+
+    /// The hourly race of one 3 km lap at 10 s (ms since 1970), Ada
+    /// (account 5) seated in place of horse 3.
+    fn hourly() -> FeaturedRace {
+        FeaturedRace {
+            id: 1,
+            starts_at_ms: 10_000,
+            laps: 1,
+            lap_km: 3,
+            seed: 7,
+            horses: (0..FEATURED_HORSES).filter(|&h| h != 3).collect(),
+            seats: vec![crate::featured::Seat {
+                account: 5,
+                horse: 3,
+            }],
+            stable: crate::stable::repository(),
+        }
+    }
+
+    fn signed_in(conn: u64, account: i64) -> Newcomer {
+        Newcomer {
+            account: Some(SavedAccount {
+                id: account,
+                progress_m: 0.0,
+                tally: Default::default(),
+                place: None,
+            }),
+            ..newcomer(conn)
+        }
+    }
+
+    /// The hourly race's room, opened; its code.
+    fn hourly_room(r: &mut Rooms) -> String {
+        r.feature(hourly());
+        r.feature(hourly());
+        assert_eq!(
+            r.room_count(),
+            1,
+            "one room, however often it is handed over"
+        );
+        assert!(
+            r.rooms.contains_key(&featured_code(1)),
+            "the race's own code"
+        );
+        assert_ne!(featured_code(1), featured_code(2));
+        assert_eq!(clean_code(&featured_code(77)), Some(featured_code(77)));
+        let json: serde_json::Value = serde_json::from_str(&r.featured_json()).unwrap();
+        json["code"].as_str().unwrap().to_string()
+    }
+
+    fn at(r: &mut Rooms, log: &mut UnseatLog, now_ms: i64) -> Vec<(u64, ServerMsg)> {
+        r.tick(log, now_ms);
+        sent(r)
+    }
+
+    #[test]
+    fn the_hourly_race_starts_on_time_with_those_who_have_a_seat() {
+        let mut r = rooms();
+        let mut log = UnseatLog::new(1);
+        let code = hourly_room(&mut r);
+        assert_eq!(r.list_json(), "[]", "not among the rooms people make");
+        let join = Mode::JoinRace(code.clone());
+        let ada = r
+            .enter(&join, signed_in(1, 5), true)
+            .unwrap()
+            .welcome
+            .member_id;
+        let bob = r
+            .enter(&join, signed_in(2, 6), true)
+            .unwrap()
+            .welcome
+            .member_id;
+        r.enter(&join, newcomer(3), true).unwrap();
+        let v = view(&r, &code);
+        assert_eq!(v.featured.unwrap().starts_at_ms, 10_000);
+        assert_eq!(v.creator, 0, "nobody's room");
+        let rides: Vec<bool> = v.members.iter().map(|m| !m.sits_out).collect();
+        assert_eq!(rides, vec![true, false, false], "only Ada has a seat");
+        // No creator's powers, and only a seat lets you ride.
+        r.act(2, RoomAction::SitOut(false));
+        r.act(2, RoomAction::Ready(true));
+        r.act(1, RoomAction::Start);
+        let settings = RoomSettings {
+            laps: 9,
+            ..v.settings
+        };
+        r.act(1, RoomAction::Settings(settings));
+        let v = view(&r, &code);
+        assert!(v.members[1].sits_out && v.settings.laps == 1 && v.racing.is_none());
+
+        // Not before its time, then whoever is there.
+        at(&mut r, &mut log, 9_999);
+        assert!(view(&r, &code).racing.is_none() && r.featured_started().is_empty());
+        let sent = at(&mut r, &mut log, 10_000);
+        assert_eq!(r.featured_started(), vec![1]);
+        let run = r.rooms[&code].run.as_ref().unwrap();
+        let lines = run.start(ada).race.lines;
+        assert_eq!(lines.len(), FEATURED_HORSES, "always 12 horses");
+        let people: Vec<u32> = lines.iter().filter(|l| !l.bot).map(|l| l.id).collect();
+        assert_eq!(people, vec![ada]);
+        assert_eq!(run.start(bob).rider_id, 0, "Bob watches");
+        for conn in [1, 2, 3] {
+            assert_eq!(kinds(&sent, conn)[..2], ["room", "start"]);
+        }
+        // Who comes now watches.
+        let late = r
+            .enter(&join, signed_in(4, 7), true)
+            .unwrap()
+            .welcome
+            .member_id;
+        assert!(r.rooms[&code].run.as_ref().unwrap().spectates(late));
+    }
+
+    #[test]
+    fn a_seat_nobody_came_for_goes_back_to_the_horse() {
+        let mut r = rooms();
+        let mut log = UnseatLog::new(1);
+        let code = hourly_room(&mut r);
+        r.enter(&Mode::JoinRace(code.clone()), newcomer(3), true)
+            .unwrap();
+        at(&mut r, &mut log, 10_000);
+        let run = r.rooms[&code].run.as_ref().unwrap();
+        let lines = run.start(1).race.lines;
+        assert_eq!(lines.len(), FEATURED_HORSES);
+        assert!(lines.iter().all(|l| l.bot));
+        let names: Vec<_> = run.results().into_iter().filter_map(|l| l.name).collect();
+        assert!(
+            names.contains(&crate::stable::repository()[3].name),
+            "{names:?}"
+        );
+    }
+
+    #[test]
+    fn the_hourly_race_runs_to_the_end_without_anybody_and_then_closes() {
+        let mut r = Rooms::new(&Config {
+            reconnect_grace_s: 3.0,
+            ..Config::default()
+        });
+        let mut log = UnseatLog::new(20);
+        let code = hourly_room(&mut r);
+        let join = Mode::JoinRace(code.clone());
+        r.enter(&join, signed_in(1, 5), true).unwrap();
+        r.enter(&join, newcomer(2), true).unwrap();
+        let mut now = 10_000;
+        at(&mut r, &mut log, now);
+        // Ada leaves, Bob stops watching: the horses race on.
+        r.act(1, RoomAction::Leave);
+        r.act(2, RoomAction::QuitRace);
+        assert!(r.racing());
+        assert!(r.hand_over().is_empty(), "the schedule opens it again");
+        let mut over = Vec::new();
+        let mut last = Vec::new();
+        while r.room_count() > 0 {
+            now += 50;
+            last = at(&mut r, &mut log, now);
+            over.extend(r.featured_over());
+            assert!(now < 10_000 + 20 * 60_000, "the race never ends");
+        }
+        let (id, results) = &over[0];
+        assert_eq!((*id, over.len()), (1, 1));
+        assert_eq!(results.len(), FEATURED_HORSES);
+        assert!(results[0].finish.is_some() && results[0].bot);
+        let ada = results.iter().find(|l| l.account == Some(5)).unwrap();
+        assert!(ada.out && !ada.bot);
+        // Whoever is still there at the end is told it is over.
+        assert_eq!(last, vec![(2, ServerMsg::NoRoom(NoRoom::Over))]);
+        assert_eq!(r.featured_json(), "null");
     }
 }

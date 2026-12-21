@@ -27,7 +27,7 @@ pub use crate::watch::WatchPick;
 
 /// Bump whenever any message type changes in an incompatible way.
 /// The server answers a mismatching client with [`ServerMsg::UpdateRequired`].
-pub const PROTOCOL_VERSION: u32 = 28;
+pub const PROTOCOL_VERSION: u32 = 29;
 
 /// Players receive riders, orbs and spell objects within this distance
 /// (metres along the road).
@@ -572,6 +572,10 @@ mod tests {
                     laps: 3,
                 }),
                 updating: true,
+                featured: Some(crate::room::FeaturedView {
+                    race_id: 9,
+                    starts_at_ms: 1_798_000_000_000,
+                }),
             }),
             ServerMsg::Updating,
             ServerMsg::RaceStart(Box::new(RaceStart {
@@ -581,6 +585,7 @@ mod tests {
                 race,
             })),
             ServerMsg::NoRoom(NoRoom::RaceFull),
+            ServerMsg::NoRoom(NoRoom::Over),
         ] {
             let bytes = encode(&msg).unwrap();
             assert_eq!(decode::<ServerMsg>(&bytes).unwrap(), msg);

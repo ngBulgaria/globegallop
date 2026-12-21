@@ -160,7 +160,7 @@ services:
   # Dev only: a fake mail server. Nothing leaves the machine; read the mail at
   # http://localhost:8025. SMTP on 1025 is also published so ./dev.sh can use it.
   mailpit:
-    image: axllent/mailpit:v1.34  # pinned to a minor version: patches only; bump on purpose
+    image: axllent/mailpit:v1.35  # pinned to a minor version: patches only; bump on purpose
     profiles: [dev]
     restart: unless-stopped
     logging: *logging

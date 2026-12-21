@@ -11,6 +11,7 @@ use gallop_server::auth::Auth;
 use gallop_server::config::Config;
 use gallop_server::game::GameServer;
 use gallop_server::mail::Mailer;
+use gallop_server::stable;
 use gallop_shared::PROTOCOL_VERSION;
 use metrics_exporter_prometheus::PrometheusBuilder;
 use tracing::{error, info};
@@ -54,12 +55,17 @@ async fn main() {
     if !mailer.enabled() {
         info!("SMTP_HOST is not set: sign-in is off");
     }
-    let auth = Arc::new(Auth::new(accounts, mailer));
+    let stable = stable::load(&config.horses_dir).unwrap_or_else(|e| {
+        error!("the stable (HORSES_DIR): {e}");
+        std::process::exit(1);
+    });
+    let auth = Arc::new(Auth::new(accounts, mailer, stable));
     // Expired sign-in codes and sessions: swept at start and every hour.
     auth.spawn_sweeper(Duration::from_secs(3600));
     auth.spawn_save_retries();
 
     let game = gallop_server::spawn_game(GameServer::new(&config), &config, Some(auth.clone()));
+    gallop_server::featured::spawn(auth.featured.clone(), game.clone());
     let app = gallop_server::app(game.clone(), auth, &config);
 
     let addr = SocketAddr::from(([0, 0, 0, 0], config.port));

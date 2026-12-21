@@ -135,6 +135,9 @@ pub struct Race {
     /// Riders who finished: who steers for them, and the tick they leave.
     finished: BTreeMap<u32, (Bot, u32)>,
     seed: u64,
+    /// An hourly race (M30 A): the AI horses are what it is about, so it
+    /// goes on without players and the first finish of anyone starts the end.
+    featured: bool,
 }
 
 impl Race {
@@ -189,8 +192,23 @@ impl Race {
             over: false,
             finished: BTreeMap::new(),
             seed,
+            featured: false,
         };
         (race, sim)
+    }
+
+    /// Makes this an hourly race (M30 A): it ends [`RACE_END_AFTER`] after
+    /// the first finish, a bot's too, or [`FEATURED_LIMIT_S`] after GO, and
+    /// players leaving don't end it.
+    pub fn featured(mut self) -> Self {
+        self.featured = true;
+        self.limit = self.limit.min((FEATURED_LIMIT_S as f64 * self.rate) as u32);
+        self
+    }
+
+    /// Is this an hourly race?
+    pub fn is_featured(&self) -> bool {
+        self.featured
     }
 
     /// Still on the grid, waiting for GO.
@@ -222,9 +240,10 @@ impl Race {
         if sim.riders.len() > 1 {
             sim.remove_rider(id);
         }
-        // With no player left to finish, the bots needn't either.
+        // With no player left to finish, the bots needn't either (but an
+        // hourly race is the bots' own).
         let mut players = self.entrants.iter().filter(|e| !e.bot).peekable();
-        if players.peek().is_some() && players.all(|e| e.out) {
+        if !self.featured && players.peek().is_some() && players.all(|e| e.out) {
             self.over = true;
         }
     }
@@ -309,7 +328,7 @@ impl Race {
             let bot = Bot::new(self.seed ^ ((r.id as u64) << 32));
             let leaves = self.ticks + (RACE_ROLL_OUT as f64 * self.rate) as u32;
             self.finished.insert(r.id, (bot, leaves));
-            if !e.bot && self.ends_at.is_none() {
+            if (!e.bot || self.featured) && self.ends_at.is_none() {
                 self.ends_at = Some(self.ticks + (RACE_END_AFTER as f64 * self.rate) as u32);
             }
         }
@@ -525,6 +544,29 @@ mod tests {
         // Still first in the table, at the line.
         let first = ride.race.view().lines[0];
         assert_eq!((first.id, first.s), (id, ride.race.rules.line(1)));
+    }
+
+    #[test]
+    fn an_hourly_race_ends_a_minute_after_anyone_finishes_and_goes_on_without_players() {
+        let mut ride = Ride::new(RaceRules::new(2, 3), 5, 1, 2);
+        ride.race = ride.race.featured();
+        assert!(ride.race.is_featured());
+        ride.secs(RACE_COUNTDOWN);
+        let ids: Vec<u32> = ride.sim.riders.iter().map(|r| r.id).collect();
+        // The only player leaves: the AI horses race on.
+        ride.race.retire(&mut ride.sim, ids[0]);
+        ride.secs(1.0);
+        assert!(!ride.race.over());
+        // A bot's finish starts the last minute.
+        ride.near_finish(ids[1], 1.0, GALLOP_SPEED);
+        ride.secs(1.0);
+        let ends_in = ride.race.view().ends_in.unwrap();
+        assert!((58.9..60.0).contains(&ends_in), "{ends_in}");
+        ride.secs(60.0);
+        assert!(ride.race.over());
+        // And it never runs past its limit, however long the track.
+        let long = Ride::new(RaceRules::new(10, 12), 5, 0, 2).race.featured();
+        assert_eq!(long.end(), (FEATURED_LIMIT_S * RATE as f32) as u32);
     }
 
     #[test]

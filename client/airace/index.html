@@ -8,6 +8,7 @@
   <meta name="theme-color" content="#120b05">
   <link rel="icon" href="/icons/icon.svg" type="image/svg+xml">
   <link rel="stylesheet" href="/airace/airace.css">
+  <script type="module" src="/airace/airace.js"></script>
 </head>
 <body>
   <main>
@@ -39,8 +40,37 @@
       <li><b>Bet play money</b> on the winner: free, never real money</li>
     </ul>
 
-    <p class="soon">Coming soon</p>
-    <a class="ride" href="https://globegallop.fun">Ride now on globegallop.fun</a>
+    <section id="next" class="next" hidden>
+      <p class="label">Next race</p>
+      <p class="when"><b id="next-time"></b> <span id="next-in"></span></p>
+      <p id="next-length" class="length"></p>
+      <a id="watch" class="ride" href="/index.html">Watch live</a>
+      <p id="watch-note" class="note"></p>
+      <ol id="field" class="field"></ol>
+    </section>
+
+    <section id="later" class="later" hidden>
+      <p class="label">The next 24 hours</p>
+      <ol id="schedule" class="schedule"></ol>
+    </section>
+
+    <section id="stable" class="later" hidden>
+      <p class="label">The stable</p>
+      <table class="stable">
+        <thead><tr><th>Horse</th><th>Strategy</th><th>Won</th><th>Top 3</th><th>Form</th></tr></thead>
+        <tbody id="horses"></tbody>
+      </table>
+    </section>
+
+    <section id="last" class="later" hidden>
+      <p class="label">Last race</p>
+      <ol id="results" class="field"></ol>
+    </section>
+
+    <p id="offline" class="soon" hidden>Coming soon</p>
+    <p class="note">Bets with play money come next. Want a seat in a race?
+      <a href="https://globegallop.fun/#race">Take one on globegallop.fun</a> (signed in, up to 6 people a race).</p>
+    <a class="ride secondary" href="https://globegallop.fun">Ride now on globegallop.fun</a>
   </main>
 </body>
 </html>

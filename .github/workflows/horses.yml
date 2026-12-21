@@ -1,0 +1,42 @@
+# The hourly race's horses (horses/) change only by pull requests that change nothing else, so each such change can be
+# reviewed on its own (the merges of develop into main aside). Whether the horses are within the rules is a test, run by
+# the Check workflow.
+name: Horses
+
+on:
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  only-horses:
+    # Only this repository's own develop is let off (a fork may have a branch of that name).
+    if: github.event.pull_request.head.repo.full_name != github.repository || github.head_ref != 'develop'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+
+      - name: A change to horses/ changes nothing else
+        env:
+          BASE: ${{ github.event.pull_request.base.sha }}
+          HEAD: ${{ github.event.pull_request.head.sha }}
+        run: |
+          changed=$(git diff --name-only "$BASE...$HEAD")
+          printf 'Changed:\n%s\n' "$changed"
+          if printf '%s\n' "$changed" | grep -q '^horses/'; then
+            others=$(printf '%s\n' "$changed" | grep -v '^horses/' || true)
+            if [ -n "$others" ]; then
+              printf '::error::A pull request that changes horses/ may change nothing else:\n%s\n' "$others"
+              exit 1
+            fi
+            bad=$(printf '%s\n' "$changed" | grep '^horses/' | grep -v '^horses/[0-9][0-9]-[a-z-]*\.json$' || true)
+            if [ -n "$bad" ]; then
+              printf '::error::Only horses/NN-name.json files:\n%s\n' "$bad"
+              exit 1
+            fi
+          fi

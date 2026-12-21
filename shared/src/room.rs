@@ -127,6 +127,17 @@ pub struct RoomView {
     pub racing: Option<Racing>,
     /// The server is about to update: no race starts until it is back.
     pub updating: bool,
+    /// The hourly race (M30 A), which the server runs: no creator, no Ready;
+    /// it starts on time.
+    pub featured: Option<FeaturedView>,
+}
+
+/// What a room that is an hourly race adds.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct FeaturedView {
+    pub race_id: u64,
+    /// When it starts (the countdown's start), ms since 1970 (UTC).
+    pub starts_at_ms: u64,
 }
 
 /// How far a room's race is, for those waiting for the next one.
@@ -144,9 +155,10 @@ impl RoomView {
     }
 
     /// Does somebody ride, is every rider but the creator here and ready, no
-    /// race on, and no update coming?
+    /// race on, and no update coming? (Never: the hourly race starts on time.)
     pub fn can_start(&self) -> bool {
-        self.racing.is_none()
+        self.featured.is_none()
+            && self.racing.is_none()
             && !self.updating
             && self.riders().next().is_some()
             && (self.riders()).all(|m| m.id == self.creator || (m.ready && !m.away))
@@ -175,6 +187,8 @@ pub enum NoRoom {
     Removed,
     /// Nobody touched the room for a long time.
     Idle,
+    /// The hourly race is over and its room closed (M30 A).
+    Over,
 }
 
 #[cfg(test)]
@@ -237,6 +251,7 @@ mod tests {
             members: vec![member(1, false, false)],
             racing: None,
             updating: false,
+            featured: None,
         };
         assert!(room.can_start(), "alone against bots");
         room.updating = true;
@@ -266,5 +281,12 @@ mod tests {
             m.sits_out = true;
         }
         assert!(!room.can_start(), "nobody rides");
+        room.members[0].sits_out = false;
+        assert!(room.can_start());
+        room.featured = Some(FeaturedView {
+            race_id: 1,
+            starts_at_ms: 0,
+        });
+        assert!(!room.can_start(), "the hourly race starts on time");
     }
 }

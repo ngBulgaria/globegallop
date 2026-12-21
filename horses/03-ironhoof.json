@@ -1,0 +1,9 @@
+{
+  "number": 3,
+  "name": "Ironhoof",
+  "strategy": "brawler",
+  "settings": {
+    "kicks": 6,
+    "stomps": 3
+  }
+}

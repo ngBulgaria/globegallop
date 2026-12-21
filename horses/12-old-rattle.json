@@ -1,0 +1,9 @@
+{
+  "number": 12,
+  "name": "Old Rattle",
+  "strategy": "risk_taker",
+  "settings": {
+    "bends": 1.1,
+    "boosts": 3
+  }
+}

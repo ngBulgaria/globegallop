@@ -12,6 +12,7 @@
 
 use serde::{Deserialize, Serialize};
 
+use crate::horses::Style;
 use crate::magic::EntityKind;
 use crate::magic::Spell;
 use crate::obstacles::ObstacleKind;
@@ -113,6 +114,10 @@ pub struct Bot {
     lane_timer: f32,
     /// Seconds the current spell has been held.
     held_for: f32,
+    /// How it rides beyond its skill (M30 B: a horse's strategy; the
+    /// default for everyone else), and where its race ends (0: no race).
+    style: Style,
+    finish_s: f64,
 }
 
 impl Bot {
@@ -128,6 +133,8 @@ impl Bot {
             wander_timer: 0.0,
             lapse: 0.0,
             rng,
+            style: Style::default(),
+            finish_s: 0.0,
         }
     }
 
@@ -137,6 +144,30 @@ impl Bot {
         let (from, to) = level.skills();
         bot.skill = from + (to - from) * bot.skill;
         bot
+    }
+
+    /// A bot that rides as well as `skill` (0 weak .. 1 strong), for a horse
+    /// of the hourly race's stable (M30 A).
+    pub fn with_skill(seed: u64, skill: f32) -> Self {
+        Self {
+            skill: skill.clamp(0.0, 1.0),
+            ..Self::new(seed)
+        }
+    }
+
+    /// A horse of the hourly race's stable (M30 B): it rides by `style`
+    /// in a race that ends at `finish_s`.
+    pub fn horse(seed: u64, skill: f32, style: Style, finish_s: f64) -> Self {
+        Self {
+            style,
+            finish_s,
+            ..Self::with_skill(seed, skill)
+        }
+    }
+
+    /// Still holding back (a closer, early in the race: no slingshot)?
+    fn holding_back(&self, r: &Rider) -> bool {
+        self.finish_s > 0.0 && r.s < self.style.go_at as f64 * self.finish_s
     }
 
     /// How well it rides, 0 (weak) to 1 (strong).
@@ -160,7 +191,8 @@ impl Bot {
         }
         let careless = self.update_moods(sim.dt);
         let target_x = self.wanted_line(sim, me) + self.wander;
-        let bend = bend_speed(sim, me, self.at(BOT_BEND_STEER), self.at(BOT_BEND_LOOK));
+        let share = self.at(BOT_BEND_STEER) * self.style.bends;
+        let bend = bend_speed(sim, me, share, self.at(BOT_BEND_LOOK));
         let mut plan = if careless {
             Plan {
                 target_x,
@@ -171,6 +203,12 @@ impl Bot {
             let look = (self.at(BOT_OBSTACLE_LOOK), self.at(BOT_HERD_LOOK));
             avoid_obstacles(sim, me, target_x, bend, look)
         };
+        if self.holding_back(r) {
+            // Close behind someone: stay in their wake rather than pass.
+            if let Some((o, _)) = draft_target(sim, me, SLING_FROM) {
+                plan.want = plan.want.min(o.speed);
+            }
+        }
         let bridge = cross_bridge(sim, me, &mut plan);
         let steer = steering(sim, me, plan.target_x, careless);
 
@@ -230,8 +268,8 @@ impl Bot {
     fn wanted_line(&self, sim: &Sim, me: usize) -> f32 {
         let r = &sim.riders[me];
         let look = self.at(BOT_BONUS_LOOK);
-        let orb = orb_ahead(sim, me, look).filter(|_| r.held.is_none());
-        let bonus = bonus_ahead(sim, me, look);
+        let orb = orb_ahead(sim, me, look * self.style.orbs).filter(|_| r.held.is_none());
+        let bonus = bonus_ahead(sim, me, look * self.style.boosts);
         let first = match (orb, bonus) {
             (Some(o), Some(b)) => Some(if b.1 < o.1 { b } else { o }),
             (o, b) => o.or(b),
@@ -239,13 +277,16 @@ impl Bot {
         if let Some((x, _)) = first {
             return x;
         }
-        let Some((o, ds)) = draft_target(sim, me, self.at(BOT_DRAFT_LOOK)) else {
+        let Some((o, ds)) = draft_target(sim, me, self.at(BOT_DRAFT_LOOK) * self.style.draft)
+        else {
             return self.lane;
         };
         // Pull out for the slingshot, keeping out once it fires; else sit
         // dead centre.
-        let charged = r.tow >= self.at(BOT_SLING_AT) || r.slingshot > 0.0;
-        if ds < PASS_FROM || (charged && ds <= SLING_FROM) {
+        let sling_at = (self.style.sling_at).unwrap_or_else(|| self.at(BOT_SLING_AT));
+        let holding = self.holding_back(r);
+        let charged = (r.tow >= sling_at && !holding) || r.slingshot > 0.0;
+        if (ds < PASS_FROM && !holding) || (charged && ds <= SLING_FROM) {
             // To the side with more room.
             let side = if o.x > 0.0 { -1.0 } else { 1.0 };
             (o.x + side * PASS_GAP).clamp(-LANE_LIMIT, LANE_LIMIT)
@@ -262,7 +303,9 @@ impl Bot {
         }
         let side = sim.kick_aim(me, steer);
         sim.kick_target(me, side, r.thunder).is_some()
-            && self.rng.chance(KICK_PER_S * self.aggression * sim.dt)
+            && self
+                .rng
+                .chance(KICK_PER_S * self.aggression * self.style.kicks * sim.dt)
     }
 
     /// Casts the held spell when it helps: Shield with a rider close
@@ -296,8 +339,8 @@ impl Bot {
                 .rocket_target(me)
                 .is_some_and(|(_, d)| d <= BOT_ROCKET_RANGE),
         };
-        let cast = (useful && self.rng.chance(self.at(BOT_CAST_CHANCE)))
-            || self.held_for > self.at(BOT_HOLD_AT_MOST);
+        let chance = (self.at(BOT_CAST_CHANCE) * self.style.cast).min(1.0);
+        let cast = (useful && self.rng.chance(chance)) || self.held_for > self.at(BOT_HOLD_AT_MOST);
         if cast {
             self.held_for = 0.0;
         }
@@ -320,7 +363,10 @@ impl Bot {
                 && (r.x - o.x).abs() < STOMP_HALF_WIDTH * 0.7
                 && (ahead - lands_at).abs() < 0.6
         });
-        lined_up && self.rng.chance(STOMP_CHANCE * self.aggression)
+        lined_up
+            && self
+                .rng
+                .chance(STOMP_CHANCE * self.aggression * self.style.stomps)
     }
 }
 
@@ -825,6 +871,62 @@ mod tests {
             .filter(|e| matches!(e, Event::JumpStarted { .. }))
             .count();
         assert!(jumps >= 1, "no jumps in 2 minutes");
+    }
+
+    /// Eight bots in a pack, riding by `style` (seeds 0-7), for two minutes:
+    /// their events, and the share of the time they rode in a wake with a
+    /// tow charge.
+    fn pack_with(style: Style, finish_s: f64) -> (Vec<Event>, f32) {
+        let mut sim = Sim::new(World::generate(3), 3, 20);
+        for k in 0..8 {
+            sim.add_rider_at(10.0 + k as f64 * 4.0, (k % 4) as f32 * 2.5 - 3.75);
+        }
+        let mut bots: Vec<Bot> = (0..8)
+            .map(|k| Bot::horse(k, Bot::new(k).skill(), style, finish_s))
+            .collect();
+        let (mut events, mut towed) = (Vec::new(), 0);
+        let ticks = 20 * 120;
+        for _ in 0..ticks {
+            events.extend(run_bots(&mut sim, &mut bots, 1));
+            towed += sim.riders.iter().filter(|r| r.tow > 0.5).count();
+        }
+        (events, towed as f32 / (ticks * 8) as f32)
+    }
+
+    #[test]
+    fn a_horse_rides_by_its_strategy() {
+        let kicks = |events: &[Event]| {
+            let kick = |e: &&Event| matches!(e, Event::KickStarted { .. });
+            events.iter().filter(kick).count()
+        };
+        // A plain style is the plain bot.
+        let (events, plain_towed) = pack_with(Style::default(), 0.0);
+        let mut sim = Sim::new(World::generate(3), 3, 20);
+        for k in 0..8 {
+            sim.add_rider_at(10.0 + k as f64 * 4.0, (k % 4) as f32 * 2.5 - 3.75);
+        }
+        let mut bots: Vec<Bot> = (0..8).map(Bot::new).collect();
+        assert_eq!(events, run_bots(&mut sim, &mut bots, 20 * 120));
+        // Brawlers kick far more.
+        let brawl = Style {
+            kicks: 10.0,
+            ..Style::default()
+        };
+        let (plain, brawlers) = (kicks(&events), kicks(&pack_with(brawl, 0.0).0));
+        assert!(brawlers > plain * 3, "brawlers {brawlers}, plain {plain}");
+        // Closers stay in a wake, charged, until late in the race (all
+        // through two minutes of a 60 km race), then pass like the others.
+        let closer = Style {
+            go_at: 0.9,
+            ..Style::default()
+        };
+        let held = pack_with(closer, 60_000.0).1;
+        let late = pack_with(closer, 100.0).1;
+        assert!(
+            held > plain_towed * 1.5,
+            "towed: held {held}, plain {plain_towed}"
+        );
+        assert!(late < held, "towed: late {late}, held {held}");
     }
 
     #[test]

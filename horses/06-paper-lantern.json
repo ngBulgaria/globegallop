@@ -1,0 +1,9 @@
+{
+  "number": 6,
+  "name": "Paper Lantern",
+  "strategy": "caster",
+  "settings": {
+    "orbs": 2.5,
+    "cast": 3
+  }
+}

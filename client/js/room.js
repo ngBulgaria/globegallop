@@ -15,6 +15,7 @@ import {
 import { app, $, options, KEYS, coarsePointer, UPDATING_MESSAGE } from "./app.js";
 import { CLOSE_REPLACED, openSocket } from "./connection.js";
 import { raceLength, waitingFor } from "./format.js";
+import { clock, countdown, mySeat, refreshHourly, serverNow } from "./hourly.js";
 import { showFlash } from "./hud.js";
 import { getReady, leaveFullscreen, saveName, startRace } from "./lobby.js";
 import { resetClock } from "./loop.js";
@@ -38,6 +39,7 @@ const WHY = {
   too_many_tries: "Too many tries: wait a few minutes.",
   removed: "The race's creator removed you.",
   idle: "The race closed: nobody did anything for a long time.",
+  over: "The hourly race is over. The next one opens 10 minutes before its start.",
   full: "The server is full right now. Try again in a while.",
   unreachable: "Can't reach the server. Races with others need it.",
   lost: "The connection to the race was lost.",
@@ -133,7 +135,13 @@ async function connect(mine) {
     },
   });
   if (room !== mine || answer?.stay) return;
-  if (answer?.updating) {
+  // The hourly room after an update: the next server opens it again under
+  // the same code within moments, so keep trying.
+  const hourly = mine.view?.featured_race !== undefined;
+  if (answer?.why === "no_such_race" && hourly && mine.lostAt) {
+    mine.updating = true;
+    render();
+  } else if (answer?.updating) {
     // Caught in the middle of an update: the next server has our place.
     mine.updating = true;
     mine.lostAt ||= performance.now();
@@ -238,6 +246,7 @@ function endRoom(why) {
 /// The room page opens, from a link, the list or a reload (or we made the
 /// race and are in it already).
 export function refreshRoom() {
+  refreshHourly(); // a seat in the hourly race
   const code = codeIn(location.hash);
   if (code && room?.code === code) return render();
   if (code) return enterRoom(code);
@@ -252,9 +261,10 @@ function codeIn(text) {
 
 // ---- The Race page ---------------------------------------------------------------
 
-/// Shows the Race page and gets the open races.
+/// Shows the Race page and gets the hourly races and the open ones.
 export async function refreshRaces() {
   render();
+  refreshHourly();
   let races = null;
   if (!options.forceOffline) {
     try {
@@ -314,11 +324,15 @@ function render() {
   $("race-create").textContent = room ? "Creating…" : "Create a race";
   const view = room?.view;
   $("room-body").hidden = !view;
-  $("room-code").textContent = room?.code ?? "";
+  const featured = view?.featured_race !== undefined;
+  $("room-kind").textContent = featured ? "Hourly race" : "Race";
+  $("room-code").textContent = featured ? "" : room?.code ?? "";
   if (!view) {
     $("room-note").textContent = room ? "Joining…" : "";
     return;
   }
+  if (featured) return renderHourly(view);
+  for (const id of ["room-settings", "room-ready", "room-yes", "room-spectate"]) $(id).hidden = false;
   const creator = view.creator === room.me;
   const connected = room.socket !== null;
   showSettings(view, creator && connected);
@@ -339,6 +353,53 @@ function render() {
   $("room-start").hidden = !creator;
   $("room-start").disabled = !connected || !view.can_start;
   $("room-note").textContent = roomNote(view, creator, connected);
+}
+
+/// The hourly race's room: who rides (those with a seat), the AI horses in
+/// the other places, when it starts. A seat rides or watches; no Ready, no Start.
+function renderHourly(view) {
+  const connected = room.socket !== null;
+  const seated = mySeat() === view.featured_race;
+  const riders = view.members.filter((m) => !m.sits_out);
+  const watching = view.members.length - riders.length;
+  $("room-settings").hidden = true;
+  $("room-length").textContent = raceLength(view.laps, view.lap_km);
+  const horses = Math.max(0, 12 - riders.length);
+  $("room-members").replaceChildren(
+    ...riders.map((m) => memberRow(m, view, false)),
+    ...(horses ? [botsRow(horses, "AI")] : []),
+    ...(watching ? [watchingRow(watching)] : []),
+  );
+  const me = whoAmI();
+  // With a seat you may watch instead, and ride again.
+  const mayRide = seated || (me && !me.sits_out);
+  $("room-wait").hidden = true;
+  $("room-yes").hidden = !mayRide;
+  $("room-yes").textContent = "Ride";
+  $("room-spectate").hidden = !mayRide;
+  $("room-ready").hidden = !mayRide;
+  for (const button of $("room-ready").children) {
+    const on = button.id === (me?.sits_out ? "room-spectate" : "room-yes");
+    button.setAttribute("aria-pressed", String(on));
+    button.disabled = !connected;
+  }
+  $("room-start").hidden = true;
+  $("room-note").textContent = hourlyNote(view, connected, me && !me.sits_out);
+}
+
+function hourlyNote(view, connected, riding) {
+  if (!connected) return room.updating ? UPDATING_MESSAGE : "Connection lost: reconnecting…";
+  if (view.racing_lap) return `On now: lap ${view.racing_lap} of ${view.racing_laps}.`;
+  const left = view.starts_at_ms - serverNow();
+  const when = left > 0 ? `Starts at ${clock(view.starts_at_ms)}, in ${countdown(left)}.` : "Starting…";
+  return `${when} ${riding ? "You ride: stay on this page." : "You watch it from the start."}`;
+}
+
+function watchingRow(n) {
+  const li = document.createElement("li");
+  li.className = "bots";
+  li.textContent = `👁 ${n} watching`;
+  return li;
 }
 
 /// What everyone is waiting for.
@@ -381,6 +442,7 @@ function memberRow(m, view, mayRemove) {
   const state = document.createElement("span");
   state.className = "member-state";
   if (m.away) state.textContent = "Reconnecting…";
+  else if (view.featured_race !== undefined) state.textContent = m.racing ? "🏇 Racing" : "🏇 Rides";
   else if (m.racing && !view.racing_lap) state.textContent = "At the results";
   else if (m.racing) state.textContent = m.spectating ? "👁 Spectating" : "🏇 Racing";
   else if (m.sits_out) state.textContent = m.id === view.creator ? "👑 Spectating" : "👁 Spectating";
@@ -405,7 +467,9 @@ function memberRow(m, view, mayRemove) {
 function botsRow(bots, level) {
   const li = document.createElement("li");
   li.className = "bots";
-  li.textContent = `+ ${bots} ${level} ${bots === 1 ? "bot" : "bots"}`;
+  li.textContent = level === "AI"
+    ? `+ ${bots} AI ${bots === 1 ? "horse" : "horses"}`
+    : `+ ${bots} ${level} ${bots === 1 ? "bot" : "bots"}`;
   return li;
 }
 
@@ -450,7 +514,8 @@ export function setupRoom() {
   });
   $("room-yes").addEventListener("click", () => {
     getReady();
-    act(whoAmI()?.id === room?.view?.creator ? encode_room_sit_out(false) : encode_room_ready(true));
+    const featured = room?.view?.featured_race !== undefined;
+    act(featured || whoAmI()?.id === room?.view?.creator ? encode_room_sit_out(false) : encode_room_ready(true));
   });
   $("room-spectate").addEventListener("click", () => {
     getReady();
@@ -465,4 +530,8 @@ export function setupRoom() {
   setInterval(() => {
     if (pageOpen("race") && !app.started && !document.hidden) refreshRaces();
   }, LIST_EVERY_MS);
+  // The hourly race's countdown.
+  setInterval(() => {
+    if (pageOpen("room") && room?.view?.featured_race !== undefined && !app.started && !document.hidden) render();
+  }, 1000);
 }

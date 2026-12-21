@@ -35,12 +35,14 @@ use crate::accounts::{
     NameError, Period, SESSION_TTL_S, Totals, inbox_of, normalize_email,
 };
 use crate::api_error::{ApiError, reply};
+use crate::featured::Featured;
 use crate::game::{Save, SavedAccount};
 use crate::limits::WindowLimiter;
 use crate::locks::lock;
 use crate::mail::{MailError, Mailer};
 use crate::request::{Client, SignedIn};
 use crate::saves::{SaveQueue, with_waiting};
+use crate::stable::Stable;
 
 /// The session cookie.
 pub const COOKIE: &str = "gallop_account";
@@ -73,6 +75,8 @@ pub struct RiderAccount {
 
 pub struct Auth {
     accounts: Accounts,
+    /// The hourly race's schedule, in the same database.
+    pub featured: Arc<Featured>,
     saves: SaveQueue,
     mailer: Mailer,
     emails_per_ip: WindowLimiter,
@@ -89,8 +93,9 @@ pub struct Auth {
 }
 
 impl Auth {
-    pub fn new(accounts: Accounts, mailer: Mailer) -> Self {
+    pub fn new(accounts: Accounts, mailer: Mailer, stable: Stable) -> Self {
         Self {
+            featured: Arc::new(Featured::new(accounts.db(), stable)),
             accounts,
             saves: SaveQueue::default(),
             mailer,
@@ -563,7 +568,11 @@ mod tests {
     use super::*;
 
     async fn auth() -> Auth {
-        Auth::new(crate::test_db::accounts().await, Mailer::memory().0)
+        Auth::new(
+            crate::test_db::accounts().await,
+            Mailer::memory().0,
+            crate::stable::repository(),
+        )
     }
 
     #[tokio::test]

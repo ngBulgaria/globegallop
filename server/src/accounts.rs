@@ -195,6 +195,11 @@ pub struct Accounts {
 }
 
 impl Accounts {
+    /// The database's connections, for the hourly race's schedule.
+    pub fn db(&self) -> PgPool {
+        self.db.clone()
+    }
+
     /// Connects to the database at `url` (waiting for it to come up) and
     /// brings its tables up to date. Without `secret`, a key is generated
     /// once and kept in the database: fine for development, but in

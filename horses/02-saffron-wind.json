@@ -1,0 +1,9 @@
+{
+  "number": 2,
+  "name": "Saffron Wind",
+  "strategy": "closer",
+  "settings": {
+    "draft": 2.5,
+    "go_at": 0.7
+  }
+}

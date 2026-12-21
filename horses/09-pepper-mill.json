@@ -1,0 +1,9 @@
+{
+  "number": 9,
+  "name": "Pepper Mill",
+  "strategy": "brawler",
+  "settings": {
+    "kicks": 3,
+    "stomps": 5
+  }
+}

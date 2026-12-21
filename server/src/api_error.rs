@@ -32,6 +32,13 @@ pub enum ApiError {
     TooBig,
     /// The request took too long to arrive or to answer.
     TooSlow,
+    /// The hourly race's seats are closed (or there is no such race).
+    SeatsClosed,
+    SeatsFull,
+    /// They have a seat in another hourly race still to come.
+    HaveSeat,
+    /// They have no seat in that race.
+    NoSeat,
     /// Something broke on our side (the database).
     Server,
 }
@@ -44,7 +51,11 @@ impl ApiError {
             | ApiError::WrongCode { .. }
             | ApiError::Expired
             | ApiError::BadName
-            | ApiError::BadSettings => StatusCode::BAD_REQUEST,
+            | ApiError::BadSettings
+            | ApiError::NoSeat => StatusCode::BAD_REQUEST,
+            ApiError::SeatsClosed | ApiError::SeatsFull | ApiError::HaveSeat => {
+                StatusCode::CONFLICT
+            }
             ApiError::TooSoon { .. } => StatusCode::TOO_MANY_REQUESTS,
             ApiError::SignedOut => StatusCode::UNAUTHORIZED,
             ApiError::Taken => StatusCode::CONFLICT,
@@ -80,6 +91,10 @@ impl ApiError {
             ApiError::BadSettings => "bad_settings",
             ApiError::TooBig => "too_big",
             ApiError::TooSlow => "too_slow",
+            ApiError::SeatsClosed => "seats_closed",
+            ApiError::SeatsFull => "seats_full",
+            ApiError::HaveSeat => "have_seat",
+            ApiError::NoSeat => "no_seat",
             ApiError::Server => "server",
         }
     }

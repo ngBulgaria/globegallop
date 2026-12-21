@@ -8,7 +8,7 @@ import { canSave } from "./storage.js";
 const $ = (id) => document.getElementById(id);
 
 /// JSON request; resolves to { ok, status, data } (status 0: no server).
-async function api(method, path, body) {
+export async function api(method, path, body) {
   try {
     const res = await fetch(path, {
       method,

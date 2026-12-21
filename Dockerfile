@@ -53,11 +53,13 @@ RUN mkdir /handover && chown gallop /handover
 WORKDIR /app
 COPY --from=build /usr/local/bin/gallop-server /app/gallop-server
 COPY --from=build /src/client /app/client
+COPY horses /app/horses
 
 # The commit it was built from: GitHub's build sets it; /healthz shows it.
 ARG GIT_COMMIT=dev
 ENV PORT=8080 \
     CLIENT_DIR=/app/client \
+    HORSES_DIR=/app/horses \
     GIT_COMMIT=$GIT_COMMIT
 EXPOSE 8080
 USER gallop

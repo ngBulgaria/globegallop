@@ -1,0 +1,9 @@
+{
+  "number": 10,
+  "name": "Velvet Storm",
+  "strategy": "shadow",
+  "settings": {
+    "draft": 1.5,
+    "slingshot_at": 0.8
+  }
+}

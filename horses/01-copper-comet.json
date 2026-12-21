@@ -1,0 +1,9 @@
+{
+  "number": 1,
+  "name": "Copper Comet",
+  "strategy": "front_runner",
+  "settings": {
+    "bends": 1.05,
+    "slingshot_at": 0.4
+  }
+}

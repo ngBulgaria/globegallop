@@ -8,6 +8,8 @@ pub struct Config {
     pub port: u16,
     /// Directory with the static client files.
     pub client_dir: PathBuf,
+    /// Directory with the hourly race's horses (M30 B).
+    pub horses_dir: PathBuf,
     /// Seed for deterministic world generation.
     pub world_seed: u32,
     /// Simulation ticks per second.
@@ -111,6 +113,7 @@ impl Default for Config {
         Self {
             port: 8080,
             client_dir: "client".into(),
+            horses_dir: "horses".into(),
             world_seed: 1,
             tick_rate: 20,
             min_players_bots: 0,
@@ -149,6 +152,7 @@ impl Config {
         let config = Self {
             port: var("PORT", d.port)?,
             client_dir: env::var("CLIENT_DIR").map_or(d.client_dir, PathBuf::from),
+            horses_dir: env::var("HORSES_DIR").map_or(d.horses_dir, PathBuf::from),
             world_seed: var("WORLD_SEED", d.world_seed)?,
             tick_rate: var("TICK_RATE", d.tick_rate)?.max(1),
             min_players_bots: var("MIN_PLAYERS_BOTS", d.min_players_bots)?,
