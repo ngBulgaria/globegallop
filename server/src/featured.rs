@@ -1012,15 +1012,20 @@ mod tests {
     use super::*;
 
     #[test]
-    fn lengths_go_up_to_42_km_in_whole_chunks() {
-        let all = lengths();
-        assert!(
-            all.iter()
-                .all(|&(laps, km)| laps * km <= 42 && km % 3 == 0 && laps >= 1)
-        );
-        assert!(all.contains(&(1, 3)) && all.contains(&(7, 6)) && all.contains(&(3, 12)));
-        assert!(!all.contains(&(4, 12)) && !all.contains(&(11, 3)));
-        assert_eq!(all.len(), 10 + 7 + 4 + 3);
+    fn lengths_go_up_to_12_km_in_whole_chunks() {
+        let mut all = lengths();
+        all.sort_unstable();
+        let expected = [
+            (1, 3),
+            (1, 6),
+            (1, 9),
+            (1, 12),
+            (2, 3),
+            (2, 6),
+            (3, 3),
+            (4, 3),
+        ];
+        assert_eq!(all, expected);
     }
 
     #[test]
