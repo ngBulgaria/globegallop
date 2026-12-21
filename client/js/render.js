@@ -512,13 +512,12 @@ export class Renderer {
   }
 
   /// The camera riding behind and above me (the game's own view): following
-  /// me sideways a moment late, leaning into bends (camera.js), a little
-  /// gait bob, a shake when hit. Returns the road position it stands at, mine,
-  /// and the floating origin.
+  /// me sideways a moment late, leaning into bends (camera.js), a shake when
+  /// hit. Returns the road position it stands at, mine, and the floating origin.
   placeChase(me, frameDt) {
     const { track, camera } = this;
     // Camera: behind and above me, following me sideways a moment late,
-    // leaning into bends (camera.js), a little gait bob, a shake when hit.
+    // leaning into bends (camera.js), a shake when hit.
     const camU = me.s - CAMERA_BACK;
     if (this.lastCamU !== null && Math.abs(camU - this.lastCamU) > 50) this.camY = null; // respawned
     this.lastCamU = camU;
@@ -526,8 +525,9 @@ export class Renderer {
     track.focus(camU);
     track.road.keepNear(camU);
     this.gatherNear(camU);
-    const myAnim = this.anim.get(me.id);
-    const bob = me.mounted ? [0.01, 0.03, 0.05, 0.07][me.gait] * Math.sin(myAnim.phase * 2) : 0;
+    // No gait bob: the horse hops with its stride (models.js BOUNCE), the
+    // view stays steady (2026-12-21: was up to 7 cm at twice the stride rate,
+    // a tremble of the whole view at a gallop).
     this.shake = Math.max(0, this.shake - frameDt);
     const jolt = this.shake / SHAKE_TIME;
     const side = me.x * CAMERA_FOLLOW;
@@ -553,7 +553,7 @@ export class Renderer {
       this.camY += (camTarget - this.camY) * k;
       this.lookY += (lookTarget - this.lookY) * k;
     }
-    camera.position.set((Math.random() - 0.5) * 0.4 * jolt, this.camY + bob + (Math.random() - 0.5) * 0.25 * jolt, 0);
+    camera.position.set((Math.random() - 0.5) * 0.4 * jolt, this.camY + (Math.random() - 0.5) * 0.25 * jolt, 0);
     camera.lookAt(T.x - origin.x, this.lookY, T.z - origin.z);
     camera.rotateZ(-this.lean); // rolling right is turning about the view clockwise
     camera.updateMatrixWorld();
