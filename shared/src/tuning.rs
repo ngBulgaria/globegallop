@@ -542,16 +542,20 @@ pub const RACE_PULL_MAX: f32 = 0.2;
 pub const FEATURED_HORSES: usize = 12;
 /// Places for people, at most (so at least 6 AI horses ride).
 pub const FEATURED_SEATS: usize = 6;
-/// Races on the schedule, one an hour.
-pub const FEATURED_AHEAD: usize = 24;
+/// A race starts every this many seconds, around the clock (user,
+/// 2026-12-21: "switch to race every 30 min").
+pub const FEATURED_EVERY_S: i64 = 30 * 60;
+/// Races on the schedule: the next 24 hours.
+pub const FEATURED_AHEAD: usize = (24 * 3600 / FEATURED_EVERY_S) as usize;
 /// The longest an hourly race can be, km (its length is drawn from every
 /// allowed laps × lap km up to this; user, 2026-12-21: "cap it up to 12km").
 pub const FEATURED_KM_MAX: u32 = 12;
 /// Seats close and the field is fixed this long before the start, seconds.
 pub const FEATURED_FIELD_FIXED_S: u32 = 600;
 /// An hourly race ends this long after GO whatever happens, seconds, so it
-/// is over before the next one's field is fixed (42 km take about 33 min).
-pub const FEATURED_LIMIT_S: f32 = 45.0 * 60.0;
+/// is over, results and all, before the next one's field is fixed (12 km take
+/// about 10 min; the next field is fixed 20 min after the start).
+pub const FEATURED_LIMIT_S: f32 = 15.0 * 60.0;
 
 // ---- Play money and bets on the hourly race (M30 D) -----------------------------
 
@@ -563,7 +567,7 @@ pub const BET_TOPUP_COINS: i64 = 100;
 /// it was worked out from would be worth.
 pub const BET_MARGIN: f32 = 0.08;
 /// The odds go by the runners' places in this many of the last hourly races
-/// (about four days).
+/// (about two days).
 pub const BET_FORM_RACES: usize = 100;
 /// A runner counts as having ridden this many average races besides its own,
 /// so a new horse or person starts even and one race doesn't swing it.

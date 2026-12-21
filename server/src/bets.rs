@@ -32,7 +32,7 @@ use tracing::warn;
 
 use crate::AppState;
 use crate::api_error::{ApiError, reply};
-use crate::featured::{Featured, last_out, make_way, now, places};
+use crate::featured::{Featured, last_out, make_way, now, places, turn};
 use crate::odds::{self, Kind, Outcome};
 use crate::race_run::ResultLine;
 use crate::request::SignedIn;
@@ -414,7 +414,7 @@ impl Featured {
             .await?;
             let backed = backed(conn, race, &self.stable).await?;
             let last = last_out(&mut *conn).await?;
-            let out = make_way(seats.len(), &backed, &last, (starts_at / 3600) as u64);
+            let out = make_way(seats.len(), &backed, &last, turn(starts_at));
             let horses = (0..FEATURED_HORSES).filter(|h| !out.contains(h)).collect();
             (horses, seats)
         } else {

@@ -1,9 +1,10 @@
 use super::*;
+use gallop_shared::tuning::FEATURED_EVERY_S;
 
 /// The top of some hour, seconds since 1970.
 const NOON: i64 = 1_798_200_000;
 /// The first race on the schedule planned at [`NOON`] starts then.
-const START: i64 = NOON + 3600;
+const START: i64 = NOON + FEATURED_EVERY_S;
 /// Its field is fixed then.
 const FIXED: i64 = START - 600;
 
@@ -390,7 +391,9 @@ async fn bets_on_a_seat_given_up_a_rider_who_did_not_come_or_a_void_race_come_ba
     f.finish(race, &results).await.unwrap();
     assert_eq!(states(settled(&f, 2).await)[..4], ["refunded"; 4]);
     // The second race is void: everything on it comes back.
-    f.void_missed(START + 3600 + 61, false).await.unwrap();
+    f.void_missed(START + FEATURED_EVERY_S + 61, false)
+        .await
+        .unwrap();
     assert_eq!(states(settled(&f, 2).await), ["refunded"; 6]);
     assert_eq!(coins(&f, 2).await, 1000);
     ledger_adds_up(&f).await;
