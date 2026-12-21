@@ -28,8 +28,8 @@ use axum::http::{HeaderMap, StatusCode};
 use axum::response::Response;
 use gallop_shared::race::RaceRules;
 use gallop_shared::tuning::{
-    FEATURED_AHEAD, FEATURED_FIELD_FIXED_S, FEATURED_HORSES, FEATURED_KM_MAX, FEATURED_SEATS,
-    RACE_LAP_CHUNKS_MAX, RACE_LAPS_MAX,
+    FEATURED_AHEAD, FEATURED_EVERY_S, FEATURED_FIELD_FIXED_S, FEATURED_HORSES, FEATURED_KM_MAX,
+    FEATURED_SEATS, RACE_LAP_CHUNKS_MAX, RACE_LAPS_MAX,
 };
 use gallop_shared::world::CHUNK_LENGTH;
 use serde::Deserialize;
@@ -53,7 +53,7 @@ use crate::stable::Stable;
 type Result<T, E = sqlx::Error> = std::result::Result<T, E>;
 
 /// A race whose field is fixed may still start this late (seconds): the
-/// server was updating at the top of the hour. Later it is void.
+/// server was updating when the race was due. Later it is void.
 pub const START_GRACE_S: i64 = 60;
 /// How often the schedule is looked after.
 const EVERY: Duration = Duration::from_secs(5);
@@ -62,7 +62,7 @@ const EVERY: Duration = Duration::from_secs(5);
 const CACHE_S: i64 = 5;
 /// Results shown on the schedule.
 const RESULTS_SHOWN: i64 = 3;
-/// A horse's record covers this many races (about three weeks), its form
+/// A horse's record covers this many races (about ten days), its form
 /// the last few it ran.
 const RECORD_RACES: i64 = 500;
 const FORM_RACES: usize = 5;
@@ -139,7 +139,7 @@ pub fn lengths() -> Vec<(u32, u32)> {
 /// Which horses make way for `seats` people, the first seat's first: the
 /// least backed (`backed`: coins on each), ties: the one that sat out
 /// longest ago (`last_out`, seconds; never first), then by `turn` (the
-/// race's hour), so it isn't always the same horses. Nothing secret goes in.
+/// race's start slot), so it isn't always the same horses. Nothing secret goes in.
 pub fn make_way(
     seats: usize,
     backed: &[i64; FEATURED_HORSES],
@@ -315,10 +315,11 @@ impl Featured {
         Ok(())
     }
 
-    /// Puts every hour of the next [`FEATURED_AHEAD`] on the schedule that
-    /// isn't yet, each with a length and a track of its own.
+    /// Puts every start of the next [`FEATURED_AHEAD`] (one every
+    /// [`FEATURED_EVERY_S`]) on the schedule that isn't yet, each with a
+    /// length and a track of its own.
     pub async fn plan(&self, now: i64) -> Result<()> {
-        let hour = now - now.rem_euclid(3600);
+        let slot = now - now.rem_euclid(FEATURED_EVERY_S);
         let lengths = lengths();
         let mut new = 0;
         for k in 1..=FEATURED_AHEAD as i64 {
@@ -327,7 +328,7 @@ impl Featured {
                 "INSERT INTO featured_races (starts_at, laps, lap_km, seed)
                  VALUES (to_timestamp($1), $2, $3, $4) ON CONFLICT (starts_at) DO NOTHING",
             )
-            .bind(hour + k * 3600)
+            .bind(slot + k * FEATURED_EVERY_S)
             .bind(laps as i32)
             .bind(lap_km as i32)
             .bind(random() as i64)
@@ -425,7 +426,7 @@ impl Featured {
         .await?;
         let last_out = last_out(&mut *tx).await?;
         let backed = bets::backed(&mut tx, id, &self.stable).await?;
-        let out = make_way(seated.len(), &backed, &last_out, (starts_at / 3600) as u64);
+        let out = make_way(seated.len(), &backed, &last_out, turn(starts_at));
         let horses: Vec<usize> = (0..FEATURED_HORSES).filter(|h| !out.contains(h)).collect();
         let seats: Vec<Value> = (seated.iter().zip(&out))
             .map(|((seat, account, name), horse)| {
@@ -781,7 +782,7 @@ impl Featured {
                     seats.iter().filter(|s| s.0 == id).collect();
                 let (horses, people): (Vec<usize>, Vec<Value>) = if state == "planned" {
                     let money = backed.get(&id).unwrap_or(&[0; FEATURED_HORSES]);
-                    let out = make_way(here.len(), money, &last, (at / 3600) as u64);
+                    let out = make_way(here.len(), money, &last, turn(at));
                     let horses = (0..FEATURED_HORSES).filter(|h| !out.contains(h)).collect();
                     (horses, here.iter().map(|s| json!(s.2)).collect())
                 } else {
@@ -894,8 +895,9 @@ pub(crate) async fn last_out<'e>(
 ) -> Result<[Option<i64>; FEATURED_HORSES]> {
     let rows: Vec<(i64, String)> = sqlx::query_as(
         "SELECT extract(epoch FROM starts_at)::bigint, field::text FROM featured_races
-         WHERE field IS NOT NULL ORDER BY starts_at DESC LIMIT 48",
+         WHERE field IS NOT NULL ORDER BY starts_at DESC LIMIT $1",
     )
+    .bind(2 * FEATURED_AHEAD as i64)
     .fetch_all(db)
     .await?;
     let mut last = [None; FEATURED_HORSES];
@@ -912,6 +914,11 @@ pub(crate) async fn last_out<'e>(
         }
     }
     Ok(last)
+}
+
+/// Whose turn it is to make way, ties aside: the race's start slot.
+pub(crate) fn turn(starts_at: i64) -> u64 {
+    starts_at.div_euclid(FEATURED_EVERY_S) as u64
 }
 
 fn random() -> u32 {
@@ -1166,6 +1173,8 @@ mod tests {
 
     /// The top of some hour, seconds since 1970.
     const NOON: i64 = 1_798_200_000; // a whole hour
+    /// One race after the other.
+    const EVERY: i64 = FEATURED_EVERY_S;
 
     #[tokio::test]
     async fn the_next_24_hours_are_always_on_the_schedule_and_seats_follow_the_rules() {
@@ -1175,18 +1184,21 @@ mod tests {
         let s = f.schedule(NOON + 10, None).await.unwrap();
         let races = s["races"].as_array().unwrap();
         assert_eq!(races.len(), FEATURED_AHEAD, "planned once");
-        assert_eq!(races[0]["starts_at_ms"], (NOON + 3600) * 1000);
-        assert_eq!(races[23]["starts_at_ms"], (NOON + 24 * 3600) * 1000);
+        assert_eq!(races[0]["starts_at_ms"], (NOON + EVERY) * 1000);
+        assert_eq!(
+            races[FEATURED_AHEAD - 1]["starts_at_ms"],
+            (NOON + FEATURED_AHEAD as i64 * EVERY) * 1000
+        );
         assert!(!s.to_string().contains("seed"), "the track stays secret");
         assert_eq!(
             races[0]["horses"].as_array().unwrap().len(),
             FEATURED_HORSES
         );
-        // An hour on, one more.
-        f.plan(NOON + 3600).await.unwrap();
+        // A race later, one more.
+        f.plan(NOON + EVERY).await.unwrap();
         let s = f.schedule(NOON + 3601, None).await.unwrap();
         let last = &s["races"].as_array().unwrap().last().unwrap()["starts_at_ms"];
-        assert_eq!(*last, (NOON + 25 * 3600) * 1000);
+        assert_eq!(*last, (NOON + (FEATURED_AHEAD as i64 + 1) * EVERY) * 1000);
 
         let id = |s: &Value, k: usize| s["races"][k]["id"].as_i64().unwrap();
         let s = f.schedule(NOON + 10, None).await.unwrap();
@@ -1211,7 +1223,7 @@ mod tests {
         assert_eq!(f.give_up(6, first, now).await, Err(SeatError::NoSeat));
         f.take_seat(6, second, now).await.unwrap();
         // Ten minutes before the start the seats close.
-        let late = NOON + 3600 - 600;
+        let late = NOON + EVERY - 600;
         assert_eq!(f.take_seat(7, first, late).await, Err(SeatError::Closed));
         assert_eq!(f.give_up(1, first, late).await, Err(SeatError::Closed));
         assert_eq!(f.take_seat(7, 999_999, now).await, Err(SeatError::Closed));
@@ -1230,7 +1242,7 @@ mod tests {
         f.take_seat(1, first, NOON).await.unwrap();
         f.take_seat(2, second, NOON).await.unwrap();
         // The first race's field is fixed.
-        let later = NOON + 3600 - 300;
+        let later = NOON + EVERY - 300;
         assert_eq!(f.due(later).await.unwrap().len(), 1);
         let people = |s: &Value, k: usize| s["races"][k]["people"].clone();
         let s = f.schedule(later, None).await.unwrap();
@@ -1269,21 +1281,21 @@ mod tests {
         f.take_seat(4, first, NOON).await.unwrap();
         f.take_seat(2, first, NOON + 1).await.unwrap();
         assert!(
-            f.due(NOON + 3600 - 601).await.unwrap().is_empty(),
+            f.due(NOON + EVERY - 601).await.unwrap().is_empty(),
             "not yet"
         );
-        let due = f.due(NOON + 3600 - 600).await.unwrap();
+        let due = f.due(NOON + EVERY - 600).await.unwrap();
         assert_eq!(due.len(), 1);
         let race = &due[0];
-        assert_eq!((race.id, race.starts_at_ms), (first, (NOON + 3600) * 1000));
+        assert_eq!((race.id, race.starts_at_ms), (first, (NOON + EVERY) * 1000));
         let seated: Vec<i64> = race.seats.iter().map(|s| s.account).collect();
         assert_eq!(seated, vec![4, 2], "first come first");
         assert_eq!(race.horses.len(), FEATURED_HORSES - 2);
         assert!(race.seats.iter().all(|s| !race.horses.contains(&s.horse)));
         assert!(lengths().contains(&(race.laps, race.lap_km)));
         // Handed to the game again and again, fixed once.
-        assert_eq!(f.due(NOON + 3600 - 500).await.unwrap(), due);
-        let s = f.schedule(NOON + 3600 - 500, Some(4)).await.unwrap();
+        assert_eq!(f.due(NOON + EVERY - 500).await.unwrap(), due);
+        let s = f.schedule(NOON + EVERY - 500, Some(4)).await.unwrap();
         assert_eq!(s["races"][0]["state"], "fixed");
         assert_eq!(s["races"][0]["people"], json!(["R4", "R2"]));
         assert_eq!(s["races"][0]["open"], false);
@@ -1304,7 +1316,7 @@ mod tests {
             line("R2", false, Some(2), None),
         ];
         f.finish(first, &results).await.unwrap();
-        let s = f.schedule(NOON + 3600 + 900, Some(4)).await.unwrap();
+        let s = f.schedule(NOON + EVERY + 900, Some(4)).await.unwrap();
         let done = &s["results"][0];
         assert_eq!(done["id"], first);
         assert_eq!(done["lines"][0]["name"], "Ironhoof");
@@ -1336,7 +1348,7 @@ mod tests {
             .await
             .unwrap();
         f.forget();
-        let s = f.schedule(NOON + 3600 + 900, Some(4)).await.unwrap();
+        let s = f.schedule(NOON + EVERY + 900, Some(4)).await.unwrap();
         assert_eq!(s["riders"].as_array().unwrap().len(), 1);
         let lines = &s["results"][0]["lines"];
         assert_eq!(
@@ -1372,15 +1384,15 @@ mod tests {
     async fn a_race_taken_for_void_while_it_ran_keeps_its_results() {
         let f = schedule().await;
         f.plan(NOON).await.unwrap();
-        let race = f.due(NOON + 3600 - 600).await.unwrap().remove(0);
+        let race = f.due(NOON + EVERY - 600).await.unwrap().remove(0);
         // Its start wasn't written down: a minute on, it is taken for void.
         assert_eq!(
-            f.void_missed(NOON + 3600 + 61 - START_GRACE_S, false)
+            f.void_missed(NOON + EVERY + 61 - START_GRACE_S, false)
                 .await
                 .unwrap(),
             1
         );
-        let s = f.schedule(NOON + 3600 + 61, None).await.unwrap();
+        let s = f.schedule(NOON + EVERY + 61, None).await.unwrap();
         assert_ne!(s["races"][0]["id"], race.id);
         let line = ResultLine {
             name: Some("Ironhoof".into()),
@@ -1392,11 +1404,11 @@ mod tests {
         };
         f.finish(race.id, &[line]).await.unwrap();
         // Within the cache's seconds, the new results show at once.
-        let s = f.schedule(NOON + 3600 + 62, None).await.unwrap();
+        let s = f.schedule(NOON + EVERY + 62, None).await.unwrap();
         assert_eq!(s["results"][0]["id"], race.id);
         assert_eq!(
             s["now_ms"],
-            (NOON + 3600 + 62) * 1000,
+            (NOON + EVERY + 62) * 1000,
             "each answer's own clock"
         );
     }
@@ -1435,7 +1447,7 @@ mod tests {
         assert_eq!(reminders(&f).await, vec![("a@x.org".to_string(), first)]);
         // Nothing before the room opens.
         assert!(f.reminders_due(NOON + 3000).await.unwrap().is_empty());
-        let open = NOON + 3600 - 600;
+        let open = NOON + EVERY - 600;
         f.due(open).await.unwrap();
         let sent = f.reminders_due(open).await.unwrap();
         assert_eq!(sent.len(), 1);
@@ -1454,8 +1466,8 @@ mod tests {
         f.remind(3, second, "c@x.org", "https://g.fun")
             .await
             .unwrap();
-        f.void_missed(NOON + 3 * 3600, false).await.unwrap();
-        assert!(f.reminders_due(NOON + 3 * 3600).await.unwrap().is_empty());
+        f.void_missed(NOON + 3 * EVERY, false).await.unwrap();
+        assert!(f.reminders_due(NOON + 3 * EVERY).await.unwrap().is_empty());
         assert!(reminders(&f).await.is_empty());
     }
 
@@ -1486,16 +1498,16 @@ mod tests {
     async fn a_race_the_server_was_not_there_for_is_void() {
         let f = schedule().await;
         f.plan(NOON).await.unwrap();
-        // Two hours later: the first race was never run.
-        let later = NOON + 2 * 3600 + 30;
+        // Two races later: the first was never run.
+        let later = NOON + 2 * EVERY + 30;
         assert_eq!(
             f.void_missed(later - START_GRACE_S, false).await.unwrap(),
             1
         );
-        // The one at the top of this hour may still start (an update).
+        // The one due just now may still start (an update).
         let due = f.due(later).await.unwrap();
         assert_eq!(due.len(), 1);
-        assert_eq!(due[0].starts_at_ms, (NOON + 2 * 3600) * 1000);
+        assert_eq!(due[0].starts_at_ms, (NOON + 2 * EVERY) * 1000);
         f.running(due[0].id).await.unwrap();
         // A restart while it runs: it is void too.
         assert_eq!(

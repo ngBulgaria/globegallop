@@ -10,7 +10,7 @@ import { showFlash } from "./hud.js";
 import { getReady } from "./lobby.js";
 import { openPage, pageOpen } from "./menu.js";
 
-const SHOWN = 6; // races listed until "All 24"
+const SHOWN = 6; // races listed until "All"
 const ERRORS = {
   seats_closed: "The seats for that race are closed.",
   seats_full: "That race is full.",
