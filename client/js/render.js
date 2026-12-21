@@ -24,10 +24,13 @@ import {
 } from "./models.js";
 import { AutoQuality, ratiosFor } from "./quality.js";
 import { LOOKS, SHADOWS_ALL, SHADOWS_RIDERS, ladder, snapToTexels, startLevel } from "./graphics.js";
-import { LEAN_RATE, SIDE_RATE, SPEED_FOV, SPEED_FOV_RATE, bendLean, ease, speedWiden } from "./camera.js";
+import {
+  Director, LEAN_RATE, SETTLE_RATE, SIDE_RATE, SPEED_FOV, SPEED_FOV_RATE, bendLean, ease, speedWiden,
+} from "./camera.js";
 import { WIND_CALM, WIND_RAIN, swaying, tuftGeometry, tuftMaterial, tuftMesh, waterMaterial, wind } from "./nature.js";
 
 const DRAW_BEHIND = 40; // m behind the camera
+const DRAW_BEHIND_BROADCAST = 110; // m: from up high the pack behind the leader is in view
 const SHOW_FROM = 500; // m of road ahead built before a new world is shown to somebody riding
 const CAMERA_HEIGHT = 5.0; // m above the road
 const CAMERA_BACK = 8.5; // m behind the player
@@ -371,6 +374,7 @@ export class Renderer {
   /// The view's angle now: wider for a moment after a slingshot, and a
   /// little wider at speed (camera.js).
   wantedFov() {
+    if (this.broadcastFov) return this.broadcastFov;
     return this.baseFov + SLINGSHOT_FOV * this.fovKickAmount() + SPEED_FOV * (this.wide ?? 0);
   }
 
@@ -461,9 +465,58 @@ export class Renderer {
     const now = performance.now() / 1000;
     this.fovKick = Math.max(0, (this.fovKick ?? 0) - frameDt);
     this.wide = ease(this.wide ?? 0, me.mounted ? speedWiden(me.speed, this.world.topSpeed) : 0, SPEED_FOV_RATE, frameDt);
+    if (!view.broadcast) this.broadcastFov = null;
     const fov = this.wantedFov();
     if (Math.abs(fov - camera.fov) > 0.01) this.setFov(fov);
 
+    const { camU, meU, origin } = view.broadcast ? this.placeBroadcast(me, frameDt) : this.placeChase(me, frameDt);
+    this.origin = origin;
+    this.camU = camU;
+
+    // A jump to where nothing is built (a respawn far away, someone else
+    // to watch): covered for a moment while the near chunks are built over a
+    // few frames, not all in one.
+    if (!this.covered && this.chunks.missing(camU)) this.cover(true);
+    const behind = view.broadcast ? DRAW_BEHIND_BROADCAST : DRAW_BEHIND;
+    const built = this.chunks.update(camU, behind, this.look.drawAhead, origin, this.covered);
+    this.uncover(built, view.playing);
+    this.sky.update(0, this.camY, 0, 0, track.lowest, track.paletteAt(meU), this.scene.fog, track.treesAt(meU));
+    this.sky.drift(frameDt);
+    this.placeSun(meU);
+    this.sky.moveCloudShadows(origin, frameDt);
+    const pal = track.paletteAt(meU);
+    if (pal !== this.rimPalette) {
+      this.rimPalette = pal;
+      const c = pal.srgb.skyHorizon;
+      rim.color.value.setRGB(c[0] / 255, c[1] / 255, c[2] / 255, THREE.SRGBColorSpace).multiplyScalar(RIM);
+    }
+    // The wind: plants, tufts and rivers move on; it blows harder in rain.
+    wind.time.value += frameDt;
+    const gale = WIND_CALM + (WIND_RAIN - WIND_CALM) * (view.rain ?? 0);
+    wind.strength.value += (gale - wind.strength.value) * Math.min(1, frameDt * WIND_CHANGE);
+
+    this.blobCount = 0;
+    this.drawRiders(view, now);
+    this.kickUpDust(view, frameDt);
+    this.drawOrbs(view.orbs ?? [], now);
+    this.drawVines(view.entities ?? []);
+    this.drawHazards(view.entities ?? []);
+    this.drawStampedes(view.entities ?? [], now);
+    this.drawRockets(view.entities ?? [], now);
+    this.blobs.count = this.blobCount;
+    this.blobs.instanceMatrix.needsUpdate = true;
+
+    this.gl.render(this.scene, camera);
+    if (this.look.glow) this.glow.apply(this.gl);
+    this.drawOverlay(view, frameDt, now);
+  }
+
+  /// The camera riding behind and above me (the game's own view): following
+  /// me sideways a moment late, leaning into bends (camera.js), a little
+  /// gait bob, a shake when hit. Returns the road position it stands at, mine,
+  /// and the floating origin.
+  placeChase(me, frameDt) {
+    const { track, camera } = this;
     // Camera: behind and above me, following me sideways a moment late,
     // leaning into bends (camera.js), a little gait bob, a shake when hit.
     const camU = me.s - CAMERA_BACK;
@@ -504,44 +557,55 @@ export class Renderer {
     camera.lookAt(T.x - origin.x, this.lookY, T.z - origin.z);
     camera.rotateZ(-this.lean); // rolling right is turning about the view clockwise
     camera.updateMatrixWorld();
-    this.origin = origin;
-    this.camU = camU;
+    return { camU, meU, origin };
+  }
 
-    // A jump to where nothing is built (a respawn far away, someone else
-    // to watch): covered for a moment while the near chunks are built over a
-    // few frames, not all in one.
-    if (!this.covered && this.chunks.missing(camU)) this.cover(true);
-    const built = this.chunks.update(camU, DRAW_BEHIND, this.look.drawAhead, origin, this.covered);
-    this.uncover(built, view.playing);
-    this.sky.update(0, this.camY, 0, 0, track.lowest, track.paletteAt(meU), this.scene.fog, track.treesAt(meU));
-    this.sky.drift(frameDt);
-    this.placeSun(meU);
-    this.sky.moveCloudShadows(origin, frameDt);
-    const pal = track.paletteAt(meU);
-    if (pal !== this.rimPalette) {
-      this.rimPalette = pal;
-      const c = pal.srgb.skyHorizon;
-      rim.color.value.setRGB(c[0] / 255, c[1] / 255, c[2] / 255, THREE.SRGBColorSpace).multiplyScalar(RIM);
+  /// The broadcast's camera picked (0-2), or Auto again (null).
+  pickCamera(index) {
+    this.director ??= new Director();
+    this.director.pick(index);
+  }
+
+  /// The broadcast camera on now (its name), and whether it cuts by itself.
+  get cameraNow() {
+    return this.director ? { index: this.director.index, auto: this.director.auto } : null;
+  }
+
+  /// The broadcast (airace.fun, M30 E3): one of three cameras up high over the
+  /// rider followed (the leader), cutting between them on Auto and zooming
+  /// slowly in and out (camera.js Director). Between cuts it drifts after the
+  /// leader; a cut jumps.
+  placeBroadcast(me, frameDt) {
+    const { track, camera } = this;
+    this.director ??= new Director();
+    const shot = this.director.shot(performance.now() / 1000);
+    const jump = shot.cut || !this.tv || Math.abs(me.s - this.tv.s) > 50; // a cut, or a new leader far off
+    if (jump) this.tv = { s: me.s, x: me.x, back: shot.back, side: shot.side, up: shot.up, ahead: shot.ahead };
+    else {
+      const tv = this.tv;
+      tv.s = me.s;
+      tv.x = ease(tv.x, me.x, SIDE_RATE, frameDt);
+      for (const k of ["back", "side", "up", "ahead"]) tv[k] = ease(tv[k], shot[k], SETTLE_RATE, frameDt);
     }
-    // The wind: plants, tufts and rivers move on; it blows harder in rain.
-    wind.time.value += frameDt;
-    const gale = WIND_CALM + (WIND_RAIN - WIND_CALM) * (view.rain ?? 0);
-    wind.strength.value += (gale - wind.strength.value) * Math.min(1, frameDt * WIND_CHANGE);
-
-    this.blobCount = 0;
-    this.drawRiders(view, now);
-    this.kickUpDust(view, frameDt);
-    this.drawOrbs(view.orbs ?? [], now);
-    this.drawVines(view.entities ?? []);
-    this.drawHazards(view.entities ?? []);
-    this.drawStampedes(view.entities ?? [], now);
-    this.drawRockets(view.entities ?? [], now);
-    this.blobs.count = this.blobCount;
-    this.blobs.instanceMatrix.needsUpdate = true;
-
-    this.gl.render(this.scene, camera);
-    if (this.look.glow) this.glow.apply(this.gl);
-    this.drawOverlay(view, frameDt, now);
+    const tv = this.tv;
+    const camU = me.s - tv.back;
+    this.lastCamU = camU;
+    track.focus(camU);
+    track.road.keepNear(camU);
+    this.gatherNear(camU);
+    const across = tv.x * 0.5 + tv.side;
+    const P = track.place(camU, across, 0, this.p);
+    const origin = { x: P.x, z: P.z };
+    // Over the land beside the road the height counts from the ground there.
+    this.camY = Math.max(P.y, track.groundAt(camU, across)) + tv.up;
+    const T = track.place(me.s + tv.ahead, tv.x * 0.7, 0, this.lookAt);
+    this.lookY = T.y + LOOK_HEIGHT;
+    camera.position.set(0, this.camY, 0);
+    camera.lookAt(T.x - origin.x, this.lookY, T.z - origin.z);
+    camera.updateMatrixWorld();
+    this.broadcastFov = (shot.fov * this.baseFov) / FOV; // wider on an upright screen, as the game's view
+    if (Math.abs(this.broadcastFov - camera.fov) > 0.01) this.setFov(this.broadcastFov);
+    return { camU, meU: me.s, origin };
   }
 
   /// The ramps and hazard sites on the road around the camera (looked up

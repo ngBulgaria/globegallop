@@ -29,6 +29,7 @@ import { setupHourly } from "./hourly.js";
 import { setupRoom } from "./room.js";
 import { setupUpdates } from "./updates.js";
 import { startLoop } from "./loop.js";
+import { setupTv } from "./tv.js";
 
 try {
   await init();
@@ -80,5 +81,6 @@ setupRoom();
 setupHourly();
 setupMenu();
 setupUpdates();
+setupTv();
 startLoop();
 resumeAfterUpdate();

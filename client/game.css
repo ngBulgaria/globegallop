@@ -1064,3 +1064,44 @@ body.left-handed .actions {
 .hourly-remind input[type="checkbox"] { width: 20px; height: 20px; }
 .hourly-remind input[type="email"] { min-height: 40px; padding: 6px 10px; border-radius: 10px; font: inherit; }
 .hourly-remind small { opacity: 0.65; font-size: 12px; }
+
+/* The broadcast (M30 E3, ?tv: airace.fun's front page shows this page in a frame): the race and its numbers only. */
+html.tv #touch, html.tv #hud-settings, html.tv #mute, html.tv #hud-quit, html.tv #consent, html.tv #tip,
+html.tv #join-online, html.tv #watch-find, html.tv #watch-prev, html.tv #watch-next, html.tv #watch-search-open,
+html.tv #watch-leave, html.tv #watch-keys, html.tv #results .settings-buttons, html.tv #install, html.tv #ios-install,
+html.tv #rotate, html.tv .brand, html.tv .page-back, html.tv #page-home, html.tv #page-featured, html.tv #page-race,
+html.tv #hourly-mine, html.tv #settings, html.tv #quit, html.tv #seat-ask { display: none !important; }
+.tv-cams {
+  position: fixed;
+  right: 10px;
+  bottom: 10px;
+  z-index: 30;
+  display: flex;
+  gap: 4px;
+  padding: 4px;
+  border-radius: 12px;
+  background: rgba(0, 0, 0, 0.45);
+}
+.tv-cams button {
+  min-width: 40px;
+  min-height: 36px;
+  padding: 4px 10px;
+  border: 0;
+  border-radius: 9px;
+  background: transparent;
+  color: #fff;
+  font: 800 14px system-ui, sans-serif;
+  cursor: pointer;
+}
+.tv-cams button[aria-pressed="true"] { background: #f2a541; color: #2a1606; }
+.tv-over {
+  position: fixed;
+  inset: 0;
+  z-index: 40;
+  display: grid;
+  place-items: center;
+  margin: 0;
+  background: rgba(18, 11, 5, 0.85);
+  color: #fff7ea;
+  font: 800 22px system-ui, sans-serif;
+}

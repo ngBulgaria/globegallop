@@ -64,7 +64,8 @@ function render() {
     const open = live && live.race === next.id;
     $("watch").href = open ? `/index.html#race=${live.code}` : "/index.html";
     $("watch").setAttribute("aria-disabled", String(!open));
-    $("watch").textContent = open && live.racing ? "Watch live" : "Watch";
+    $("watch").textContent = open ? "Full screen" : "Watch";
+    showTv(open ? live.code : null);
     $("watch-note").textContent = open
       ? live.racing ? "On now." : "The field is set: the room is open."
       : "Opens 10 minutes before the start.";
@@ -166,6 +167,28 @@ function renderStable() {
     h.form.length ? h.form.join("-") : "new",
   ]);
 }
+
+/// The race on now in the frame, from when its room opens (the field fixed,
+/// 10 minutes before the start) until it closes (the frame says so).
+let tvCode = null;
+let tvOver = null; // the room the frame said is over (the schedule may still name it a moment)
+function showTv(code) {
+  if (code === tvOver) code = null;
+  if (code === tvCode) return;
+  tvCode = code;
+  $("tv-box").hidden = !code;
+  // A new address loads the page afresh (a different hash alone wouldn't).
+  $("tv").src = code ? `/index.html?tv=${Date.now()}#race=${code}` : "about:blank";
+}
+
+addEventListener("message", (e) => {
+  if (e.origin !== location.origin || e.source !== $("tv").contentWindow) return;
+  if (e.data?.type === "tv-over") {
+    tvOver = tvCode;
+    showTv(null);
+    load(); // the next race
+  }
+});
 
 /// The countdown, every second.
 function tick() {

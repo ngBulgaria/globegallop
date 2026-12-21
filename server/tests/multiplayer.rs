@@ -1454,7 +1454,8 @@ async fn every_response_carries_the_security_headers() {
             assert!(head.contains(&line), "{path} lacks {name}:\n{head}");
         }
     }
-    assert!(gallop_server::CONTENT_SECURITY_POLICY.contains("frame-ancestors 'none'"));
+    // In a frame only on our own site (airace.fun's front page, M30 E3).
+    assert!(gallop_server::CONTENT_SECURITY_POLICY.contains("frame-ancestors 'self'"));
 }
 
 #[tokio::test]

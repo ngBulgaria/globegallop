@@ -71,8 +71,9 @@ pub const HEALTHY_TICK_AGE: Duration = Duration::from_secs(1);
 /// What pages may load and do: only files from this server, WebAssembly
 /// (`wasm-unsafe-eval`: compiling the game's WASM, nothing else), canvas
 /// pictures (`data:`/`blob:`), the game connection (`connect-src 'self'`
-/// covers `ws(s)://` on the same host), and never inside another site's
-/// frame. No inline scripts or styles anywhere in the client.
+/// covers `ws(s)://` on the same host), and inside a frame only on the same
+/// site (airace.fun's front page shows the race on now in the game's page,
+/// M30 E3), never another's. No inline scripts or styles anywhere in the client.
 pub const CONTENT_SECURITY_POLICY: &str = "default-src 'self'; \
     script-src 'self' 'wasm-unsafe-eval'; \
     style-src 'self'; \
@@ -82,13 +83,13 @@ pub const CONTENT_SECURITY_POLICY: &str = "default-src 'self'; \
     object-src 'none'; \
     base-uri 'none'; \
     form-action 'self'; \
-    frame-ancestors 'none'";
+    frame-ancestors 'self'";
 
 /// Headers on every response (HSTS comes from Caddy, which owns HTTPS).
 pub const SECURITY_HEADERS: [(&str, &str); 5] = [
     ("content-security-policy", CONTENT_SECURITY_POLICY),
     ("x-content-type-options", "nosniff"),
-    ("x-frame-options", "DENY"),
+    ("x-frame-options", "SAMEORIGIN"),
     ("referrer-policy", "no-referrer"),
     (
         "permissions-policy",
