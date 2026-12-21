@@ -1,0 +1,9 @@
+{
+  "number": 4,
+  "name": "Blue Thistle",
+  "strategy": "shadow",
+  "settings": {
+    "draft": 2.5,
+    "slingshot_at": 1.0
+  }
+}

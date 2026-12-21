@@ -9,6 +9,7 @@ pub mod bot;
 pub mod by_road;
 pub mod hazards;
 pub mod herds;
+pub mod horses;
 pub mod magic;
 pub mod names;
 pub mod net;

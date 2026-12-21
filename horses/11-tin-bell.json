@@ -1,0 +1,9 @@
+{
+  "number": 11,
+  "name": "Tin Bell",
+  "strategy": "caster",
+  "settings": {
+    "orbs": 1.5,
+    "cast": 2
+  }
+}

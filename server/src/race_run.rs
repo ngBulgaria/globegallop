@@ -12,6 +12,7 @@ use std::collections::BTreeMap;
 use std::net::IpAddr;
 
 use gallop_shared::bot::{Bot, BotLevel};
+use gallop_shared::horses::{HORSE_SKILL, Horse};
 use gallop_shared::protocol::{RaceStart, Snapshot};
 use gallop_shared::race::{Race, RaceRules, RaceView};
 use gallop_shared::rider::Input;
@@ -52,6 +53,8 @@ pub(crate) struct RaceRun {
     names: BTreeMap<u32, String>,
     /// The signed-in players' accounts, by rider id, those who left too.
     accounts: BTreeMap<u32, i64>,
+    /// The hourly race's horses' numbers in the stable, by rider id.
+    horses: BTreeMap<u32, u32>,
     /// The table as of the last tick, and what happened in it.
     view: RaceView,
     events: Vec<Event>,
@@ -64,11 +67,8 @@ pub(crate) struct RaceRun {
     over_for: u64,
 }
 
-/// An AI horse of the hourly race's stable on the grid (M30 A).
-pub(crate) struct HorseEntry {
-    pub(crate) name: String,
-    pub(crate) skill: f32,
-}
+/// An AI horse of the hourly race's stable on the grid (M30 B).
+pub(crate) type HorseEntry = Horse;
 
 /// Who rides the race's bots.
 pub(crate) enum Bots {
@@ -145,6 +145,7 @@ impl RaceRun {
             .iter()
             .map(|r| r.id)
             .filter(|id| !ids.contains(id));
+        let mut numbers = BTreeMap::new();
         let bots = bot_ids
             .enumerate()
             .map(|(k, id)| {
@@ -153,7 +154,9 @@ impl RaceRun {
                     Bots::Level(_, level) => Bot::of_level(seed, *level),
                     Bots::Horses(horses) => {
                         names.insert(id, horses[k].name.clone());
-                        Bot::with_skill(seed, horses[k].skill)
+                        numbers.insert(id, horses[k].number);
+                        let finish = rules.line(rules.laps);
+                        Bot::horse(seed, HORSE_SKILL, horses[k].style(), finish)
                     }
                 };
                 (id, bot)
@@ -165,6 +168,7 @@ impl RaceRun {
         Self {
             bots,
             accounts,
+            horses: numbers,
             view: race.view(),
             race,
             sim,
@@ -233,6 +237,7 @@ impl RaceRun {
         let line = |l: &gallop_shared::race::RaceLine| ResultLine {
             name: self.names.get(&l.id).cloned(),
             bot: l.bot,
+            horse: self.horses.get(&l.id).copied(),
             account: self.accounts.get(&l.id).copied(),
             finish: l.finish,
             out: l.out,
@@ -393,6 +398,8 @@ impl RaceRun {
 pub(crate) struct ResultLine {
     pub(crate) name: Option<String>,
     pub(crate) bot: bool,
+    /// The horse's number in the stable (M30 B).
+    pub(crate) horse: Option<u32>,
     pub(crate) account: Option<i64>,
     pub(crate) finish: Option<f32>,
     pub(crate) out: bool,
@@ -600,5 +607,62 @@ mod tests {
         assert!(!r.has(12) && !sent.contains_key(&12));
         let table = sent[&11][0].race.clone().unwrap();
         assert!(table.lines[1].out && table.lines[1].id == 12);
+    }
+
+    /// The hourly race of the repository's 12 horses on `seed`, to its end:
+    /// the horses' numbers in place order, and the winner's time.
+    fn horses_race(rules: RaceRules, seed: u32) -> (Vec<u32>, f32) {
+        let stable = crate::stable::repository();
+        let mut run = RaceRun::featured(rules, seed, RATE, vec![], stable.to_vec());
+        while run.racing().is_some() {
+            run.step();
+        }
+        let results = run.results();
+        let order = results.iter().map(|l| l.horse.unwrap()).collect();
+        (order, results[0].finish.unwrap())
+    }
+
+    #[test]
+    fn the_same_hourly_race_twice_is_the_same() {
+        let rules = RaceRules::new(1, 3);
+        let (order, time) = horses_race(rules, 8);
+        assert_eq!(order.len(), 12, "all 12 horses, by number");
+        assert_eq!(horses_race(rules, 8), (order.clone(), time));
+        assert_ne!(
+            horses_race(rules, 9).0,
+            order,
+            "another track, another race"
+        );
+    }
+
+    /// How the strategies fare: `cargo test --release -p gallop-server
+    /// stable_balance -- --ignored --nocapture`.
+    #[test]
+    #[ignore]
+    fn stable_balance() {
+        let stable = crate::stable::repository();
+        let mut wins = [0; 12];
+        let mut top3 = [0; 12];
+        let mut places = [0; 12];
+        let races = 48;
+        for k in 0..races {
+            let lengths = crate::featured::lengths();
+            let (laps, km) = lengths[k as usize % lengths.len()];
+            let (order, _) = horses_race(RaceRules::new(laps, km), 1000 + k);
+            for (place, &n) in order.iter().enumerate() {
+                let h = n as usize - 1;
+                places[h] += place + 1;
+                wins[h] += (place == 0) as u32;
+                top3[h] += (place < 3) as u32;
+            }
+        }
+        for (h, horse) in stable.iter().enumerate() {
+            let strategy = horse.strategy.name();
+            let average = places[h] as f32 / races as f32;
+            println!(
+                "{:>2} {:<16} {strategy:<13} wins {:>2}  top3 {:>2}  avg place {average:.1}",
+                horse.number, horse.name, wins[h], top3[h]
+            );
+        }
     }
 }

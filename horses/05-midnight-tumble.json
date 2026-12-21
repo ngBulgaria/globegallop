@@ -1,0 +1,9 @@
+{
+  "number": 5,
+  "name": "Midnight Tumble",
+  "strategy": "risk_taker",
+  "settings": {
+    "bends": 1.2,
+    "boosts": 2.5
+  }
+}

@@ -78,6 +78,7 @@ function render() {
     }),
   );
   $("later").hidden = later.length === 0;
+  renderStable();
   const last = schedule.results[0];
   $("last").hidden = !last;
   if (last) {
@@ -88,6 +89,40 @@ function render() {
       }),
     );
   }
+}
+
+const STRATEGIES = {
+  front_runner: "Front runner",
+  closer: "Closer",
+  shadow: "Shadow",
+  brawler: "Brawler",
+  caster: "Spell caster",
+  risk_taker: "Risk taker",
+};
+
+/// The 12 horses, their strategy and record: races won and in the top 3 of
+/// those run, the last places (latest first).
+function renderStable() {
+  const stable = schedule?.stable ?? [];
+  $("stable").hidden = stable.length === 0;
+  $("horses").replaceChildren(
+    ...stable.map((h) => {
+      const tr = document.createElement("tr");
+      const cells = [
+        h.name,
+        STRATEGIES[h.strategy] ?? h.strategy,
+        `${h.wins}/${h.races}`,
+        `${h.top3}/${h.races}`,
+        h.form.length ? h.form.join("-") : "new",
+      ];
+      for (const text of cells) {
+        const td = document.createElement("td");
+        td.textContent = text;
+        tr.append(td);
+      }
+      return tr;
+    }),
+  );
 }
 
 /// The countdown, every second.

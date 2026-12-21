@@ -1,0 +1,9 @@
+{
+  "number": 7,
+  "name": "Quick Sorrel",
+  "strategy": "front_runner",
+  "settings": {
+    "bends": 0.95,
+    "slingshot_at": 0.6
+  }
+}

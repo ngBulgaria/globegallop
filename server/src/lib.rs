@@ -19,6 +19,7 @@ pub mod request;
 pub mod rooms;
 pub mod saves;
 pub mod serve;
+pub mod stable;
 pub mod stats;
 pub mod sw;
 #[doc(hidden)]

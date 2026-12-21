@@ -36,11 +36,11 @@ use gallop_shared::tuning::{FEATURED_HORSES, RACE_RIDERS_MAX};
 use serde_json::json;
 
 use crate::config::Config;
-use crate::featured::{FeaturedRace, STABLE};
+use crate::featured::FeaturedRace;
 use crate::game::{Save, SavedAccount, UnseatLog};
 use crate::handover::{HandedMember, HandedRoom};
 use crate::limits::Block;
-use crate::race_run::{Entry, HorseEntry, RaceRun, ResultLine, step_all};
+use crate::race_run::{Entry, RaceRun, ResultLine, step_all};
 
 /// Seconds a finished race stays to be looked at by those who haven't gone
 /// back to the room.
@@ -184,10 +184,7 @@ impl Room {
         horses.sort_unstable();
         horses.dedup();
         horses.truncate(FEATURED_HORSES.saturating_sub(entries.len()));
-        let horses = horses.into_iter().map(|h| HorseEntry {
-            name: STABLE[h].name.to_string(),
-            skill: STABLE[h].skill,
-        });
+        let horses = horses.into_iter().map(|h| race.stable[h].clone());
         let mut run = RaceRun::featured(
             race.rules(),
             race.seed,
@@ -1653,6 +1650,7 @@ mod tests {
                 account: 5,
                 horse: 3,
             }],
+            stable: crate::stable::repository(),
         }
     }
 
@@ -1757,7 +1755,10 @@ mod tests {
         assert_eq!(lines.len(), FEATURED_HORSES);
         assert!(lines.iter().all(|l| l.bot));
         let names: Vec<_> = run.results().into_iter().filter_map(|l| l.name).collect();
-        assert!(names.contains(&STABLE[3].name.to_string()), "{names:?}");
+        assert!(
+            names.contains(&crate::stable::repository()[3].name),
+            "{names:?}"
+        );
     }
 
     #[test]

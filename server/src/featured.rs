@@ -3,7 +3,7 @@
 //!
 //! The next [`FEATURED_AHEAD`] races are always on the schedule, each with
 //! its length and track drawn when it is added (the track's seed stays secret
-//! until GO). The horses are the stable's AI horses ([`STABLE`]); a signed-in
+//! until GO). The horses are the stable's AI horses ([`crate::stable`]); a signed-in
 //! person who takes a seat replaces the one with the least money on it
 //! ([`make_way`]). Seats close and the field is fixed
 //! [`FEATURED_FIELD_FIXED_S`] before the start; then the game task opens the
@@ -38,6 +38,7 @@ use crate::api_error::{ApiError, reply};
 use crate::game_task::{Command, GameHandle};
 use crate::race_run::ResultLine;
 use crate::request::SignedIn;
+use crate::stable::Stable;
 
 type Result<T, E = sqlx::Error> = std::result::Result<T, E>;
 
@@ -48,65 +49,40 @@ pub const START_GRACE_S: i64 = 60;
 const EVERY: Duration = Duration::from_secs(5);
 /// Results shown on the schedule.
 const RESULTS_SHOWN: i64 = 3;
+/// A horse's record covers this many races (about three weeks), its form
+/// the last few it ran.
+const RECORD_RACES: i64 = 500;
+const FORM_RACES: usize = 5;
 
-/// One of the stable's AI horses. Until M30 B they ride as the bots do, at
-/// their own skill (0 weak .. 1 strong).
-pub struct Horse {
-    pub name: &'static str,
-    pub skill: f32,
+/// Each horse's record from races' results (latest first; each in place
+/// order, horses by number).
+fn records(stable: &Stable, results: &[Value]) -> Vec<Value> {
+    let places = |number: u32| -> Vec<usize> {
+        let place = |lines: &Value| {
+            let lines = lines.as_array()?;
+            let at = lines
+                .iter()
+                .position(|l| l["horse"].as_u64() == Some(number as u64))?;
+            Some(at + 1)
+        };
+        results.iter().filter_map(place).collect()
+    };
+    (stable.iter())
+        .map(|h| {
+            let places = places(h.number);
+            json!({
+                "number": h.number,
+                "name": h.name,
+                "strategy": h.strategy.name(),
+                "settings": h.settings,
+                "races": places.len(),
+                "wins": places.iter().filter(|&&p| p == 1).count(),
+                "top3": places.iter().filter(|&&p| p <= 3).count(),
+                "form": places.iter().take(FORM_RACES).collect::<Vec<_>>(),
+            })
+        })
+        .collect()
 }
-
-/// The stable: every hourly race starts with all of them.
-pub const STABLE: [Horse; FEATURED_HORSES] = [
-    Horse {
-        name: "Copper Comet",
-        skill: 0.95,
-    },
-    Horse {
-        name: "Saffron Wind",
-        skill: 0.9,
-    },
-    Horse {
-        name: "Ironhoof",
-        skill: 0.85,
-    },
-    Horse {
-        name: "Blue Thistle",
-        skill: 0.8,
-    },
-    Horse {
-        name: "Midnight Tumble",
-        skill: 0.75,
-    },
-    Horse {
-        name: "Paper Lantern",
-        skill: 0.7,
-    },
-    Horse {
-        name: "Quick Sorrel",
-        skill: 0.65,
-    },
-    Horse {
-        name: "Dune Whisper",
-        skill: 0.6,
-    },
-    Horse {
-        name: "Pepper Mill",
-        skill: 0.55,
-    },
-    Horse {
-        name: "Velvet Storm",
-        skill: 0.5,
-    },
-    Horse {
-        name: "Tin Bell",
-        skill: 0.45,
-    },
-    Horse {
-        name: "Old Rattle",
-        skill: 0.4,
-    },
-];
 
 /// Every length an hourly race can have: (laps, lap km), laps of whole road
 /// chunks, [`FEATURED_KM_MAX`] at most.
@@ -153,11 +129,12 @@ pub struct FeaturedRace {
     pub laps: u32,
     pub lap_km: u32,
     pub seed: u32,
-    /// The stable's horses that ride ([`STABLE`] indices).
+    /// The stable's horses that ride (indices into `stable`).
     pub horses: Vec<usize>,
     /// The people with a seat, and the horse that made way for each (it
     /// rides after all if they aren't there).
     pub seats: Vec<Seat>,
+    pub stable: Stable,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -172,7 +149,11 @@ impl FeaturedRace {
     }
 
     /// From the database's row and its fixed field.
-    fn from_row(id: i64, starts_at: i64, laps: i32, lap_km: i32, seed: i64, field: &Value) -> Self {
+    fn from_row(
+        (id, starts_at, laps, lap_km, seed): (i64, i64, i32, i32, i64),
+        field: &Value,
+        stable: Stable,
+    ) -> Self {
         let horses = (field["horses"].as_array().into_iter().flatten())
             .filter_map(|h| h.as_u64().map(|h| h as usize))
             .filter(|&h| h < FEATURED_HORSES)
@@ -193,6 +174,7 @@ impl FeaturedRace {
             seed: seed as u32,
             horses,
             seats,
+            stable,
         }
     }
 }
@@ -232,11 +214,32 @@ impl From<SeatError> for ApiError {
 /// The schedule in the database.
 pub struct Featured {
     db: PgPool,
+    stable: Stable,
 }
 
 impl Featured {
-    pub fn new(db: PgPool) -> Self {
-        Self { db }
+    pub fn new(db: PgPool, stable: Stable) -> Self {
+        Self { db, stable }
+    }
+
+    /// The stable as the files have it goes into the database (M30 B): a
+    /// horse is known there by its number, its name and settings as now.
+    pub async fn keep_stable(&self) -> Result<()> {
+        for h in self.stable.iter() {
+            sqlx::query(
+                "INSERT INTO horses (number, name, strategy, settings) VALUES ($1, $2, $3, $4::json)
+                 ON CONFLICT (number) DO UPDATE SET name = $2, strategy = $3, settings = $4::json,
+                 changed_at = CASE WHEN horses.name = $2 AND horses.strategy = $3
+                     AND horses.settings::text = $4 THEN horses.changed_at ELSE now() END",
+            )
+            .bind(h.number as i32)
+            .bind(&h.name)
+            .bind(h.strategy.name())
+            .bind(serde_json::to_string(&h.settings).expect("numbers"))
+            .execute(&self.db)
+            .await?;
+        }
+        Ok(())
     }
 
     /// Puts every hour of the next [`FEATURED_AHEAD`] on the schedule that
@@ -305,7 +308,7 @@ impl Featured {
         .await?;
         let races = fixed.into_iter().map(|(id, at, laps, km, seed, field)| {
             let field = serde_json::from_str(&field).unwrap_or(Value::Null);
-            FeaturedRace::from_row(id, at, laps, km, seed, &field)
+            FeaturedRace::from_row((id, at, laps, km, seed), &field, self.stable.clone())
         });
         Ok(races.collect())
     }
@@ -372,7 +375,7 @@ impl Featured {
             .iter()
             .map(|l| {
                 json!({
-                    "name": l.name, "bot": l.bot, "account": l.account,
+                    "name": l.name, "bot": l.bot, "horse": l.horse, "account": l.account,
                     "finish": l.finish, "out": l.out,
                 })
             })
@@ -500,7 +503,7 @@ impl Featured {
                     "laps": laps,
                     "lap_km": lap_km,
                     "state": state,
-                    "horses": horses.iter().map(|&h| STABLE[h].name).collect::<Vec<_>>(),
+                    "horses": horses.iter().map(|&h| &self.stable[h].name).collect::<Vec<_>>(),
                     "people": people,
                     "seats": FEATURED_SEATS,
                     "open": state == "planned" && at - now > FEATURED_FIELD_FIXED_S as i64,
@@ -523,7 +526,7 @@ impl Featured {
                 let lines: Vec<Value> = (lines.as_array().into_iter().flatten())
                     .map(|l| {
                         json!({
-                            "name": l["name"], "bot": l["bot"], "finish": l["finish"],
+                            "name": l["name"], "bot": l["bot"], "horse": l["horse"], "finish": l["finish"],
                             "out": l["out"], "mine": account.is_some() && l["account"].as_i64() == account,
                         })
                     })
@@ -531,7 +534,27 @@ impl Featured {
                 json!({ "id": id, "starts_at_ms": at * 1000, "laps": laps, "lap_km": lap_km, "lines": lines })
             })
             .collect();
-        Ok(json!({ "now_ms": now * 1000, "races": races, "results": results, "seat": mine }))
+        let stable = self.records().await?;
+        Ok(json!({
+            "now_ms": now * 1000, "races": races, "results": results, "seat": mine, "stable": stable,
+        }))
+    }
+
+    /// Every horse with its record from the last [`RECORD_RACES`] races:
+    /// races, wins, top 3, and its last [`FORM_RACES`] places, latest first.
+    pub async fn records(&self) -> Result<Vec<Value>> {
+        let rows: Vec<(String,)> = sqlx::query_as(
+            "SELECT results::text FROM featured_races WHERE state = 'over' AND results IS NOT NULL
+             ORDER BY starts_at DESC LIMIT $1",
+        )
+        .bind(RECORD_RACES)
+        .fetch_all(&self.db)
+        .await?;
+        let results: Vec<Value> = rows
+            .iter()
+            .filter_map(|(r,)| serde_json::from_str(r).ok())
+            .collect();
+        Ok(records(&self.stable, &results))
     }
 }
 
@@ -599,6 +622,10 @@ pub fn spawn(featured: Arc<Featured>, game: GameHandle) {
             every.tick().await;
             let now = now();
             if !cleaned {
+                if let Err(e) = featured.keep_stable().await {
+                    warn!("the stable not written down: {e}");
+                    continue;
+                }
                 match featured.void_missed(now - START_GRACE_S, true).await {
                     Ok(n) if n > 0 => info!(races = n, "hourly races missed while away: void"),
                     Ok(_) => {}
@@ -725,7 +752,7 @@ mod tests {
             .await
             .unwrap();
         }
-        Featured::new(db)
+        Featured::new(db, crate::stable::repository())
     }
 
     /// The top of some hour, seconds since 1970.
@@ -814,6 +841,7 @@ mod tests {
         let line = |name: &str, bot, account, finish| ResultLine {
             name: Some(name.into()),
             bot,
+            horse: bot.then_some(3),
             account,
             finish,
             out: false,
@@ -831,7 +859,40 @@ mod tests {
         assert_eq!(done["lines"][1]["mine"], true);
         assert!(!s.to_string().contains("account"), "no account ids");
         assert_ne!(s["races"][0]["id"], first, "no longer to come");
+        let ironhoof = &s["stable"][2];
+        assert_eq!(
+            (ironhoof["name"].as_str(), ironhoof["races"].as_u64()),
+            (Some("Ironhoof"), Some(1))
+        );
+        assert_eq!(
+            (ironhoof["wins"].as_u64(), ironhoof["form"].clone()),
+            (Some(1), json!([1]))
+        );
+        assert_eq!(s["stable"][0]["races"], 0, "Copper Comet didn't run");
         assert_eq!(s["seat"], Value::Null, "the seat is free for another race");
+    }
+
+    #[tokio::test]
+    async fn the_stable_is_copied_into_the_database_at_every_start() {
+        let f = schedule().await;
+        f.keep_stable().await.unwrap();
+        f.keep_stable().await.unwrap();
+        let rows: Vec<(i32, String, String, String)> = sqlx::query_as(
+            "SELECT number, name, strategy, settings::text FROM horses ORDER BY number",
+        )
+        .fetch_all(&f.db)
+        .await
+        .unwrap();
+        assert_eq!(rows.len(), FEATURED_HORSES);
+        let (number, name, strategy, settings) = &rows[1];
+        let horse = &f.stable[1];
+        assert_eq!(
+            (*number, name, strategy.as_str()),
+            (2, &horse.name, horse.strategy.name())
+        );
+        let settings: std::collections::BTreeMap<String, f32> =
+            serde_json::from_str(settings).unwrap();
+        assert_eq!(settings, horse.settings);
     }
 
     #[tokio::test]
@@ -868,7 +929,7 @@ mod tests {
     fn a_fixed_field_reads_back() {
         let field =
             json!({ "horses": [0, 1, 3], "seats": [{ "account": 7, "horse": 2, "name": "Ada" }] });
-        let race = FeaturedRace::from_row(4, 3600, 3, 9, 77, &field);
+        let race = FeaturedRace::from_row((4, 3600, 3, 9, 77), &field, crate::stable::repository());
         assert_eq!(race.starts_at_ms, 3_600_000);
         assert_eq!(race.horses, vec![0, 1, 3]);
         assert_eq!(

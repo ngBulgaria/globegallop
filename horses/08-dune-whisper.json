@@ -1,0 +1,9 @@
+{
+  "number": 8,
+  "name": "Dune Whisper",
+  "strategy": "closer",
+  "settings": {
+    "draft": 1.5,
+    "go_at": 0.85
+  }
+}

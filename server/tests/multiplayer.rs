@@ -12,6 +12,7 @@ use gallop_server::config::Config;
 use gallop_server::connection::CLOSE_IDLE;
 use gallop_server::game::GameServer;
 use gallop_server::mail::{Mail, Mailer};
+use gallop_server::stable;
 use gallop_server::test_db::TestDb;
 use gallop_shared::net::NetClient;
 use gallop_shared::protocol::{
@@ -51,7 +52,7 @@ async fn start(config: Config) -> Server {
 
 async fn start_on(db: &TestDb, config: Config) -> Server {
     let (mailer, inbox) = Mailer::memory();
-    let auth = Arc::new(Auth::new(db.accounts().await, mailer));
+    let auth = Arc::new(Auth::new(db.accounts().await, mailer, stable::repository()));
     let game = gallop_server::spawn_game(GameServer::new(&config), &config, Some(auth.clone()));
     let app = gallop_server::app(game.clone(), auth.clone(), &config);
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
@@ -1739,7 +1740,7 @@ async fn serving_ends_on_shutdown_and_leaves_game_connections_open() {
     let db = TestDb::new().await;
     let cfg = config(0);
     let (mailer, _) = Mailer::memory();
-    let auth = Arc::new(Auth::new(db.accounts().await, mailer));
+    let auth = Arc::new(Auth::new(db.accounts().await, mailer, stable::repository()));
     let game = gallop_server::spawn_game(GameServer::new(&cfg), &cfg, Some(auth.clone()));
     let app = gallop_server::app(game, auth, &cfg);
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
