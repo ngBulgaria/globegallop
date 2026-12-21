@@ -194,17 +194,15 @@
             shown on airace.fun, where people bet on the races, with their name and hourly-race record (races, wins,
             places): no consent, no seat.</p>
           <p id="hourly-next" class="page-note" aria-live="polite"></p>
+          <p id="hourly-msg" class="name-hint" aria-live="polite"></p>
           <ul id="hourly" class="board"></ul>
           <button id="hourly-all" class="menu-btn" type="button" hidden>All</button>
           <div id="hourly-remind-box" class="hourly-remind" hidden>
-            <label id="hourly-agree-row"><input id="hourly-agree" type="checkbox"> Show my name and hourly-race record on
-              airace.fun (a seat needs it; asked once)</label>
             <label><input id="hourly-remind" type="checkbox"> Email me when the room of my race opens</label>
             <input id="hourly-email" type="email" placeholder="The address you signed in with" autocomplete="email"
               inputmode="email" spellcheck="false" autocapitalize="off" hidden>
             <small>Asked when you take a seat. Your address is kept only until that one email is sent.</small>
           </div>
-          <p id="hourly-msg" class="name-hint"></p>
           <h3>Your own race</h3>
           <button id="race-create" class="play" type="button">Create a race</button>
           <form id="race-form" class="field" autocomplete="off">
@@ -421,6 +419,18 @@
       <div class="settings-buttons">
         <button id="quit-yes" type="button">Quit</button>
         <button id="quit-no" class="primary" type="button">Keep riding</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- Taking a seat in the hourly race (hourly.js): signed out, or consent not given yet. -->
+  <div id="seat-ask" class="panel" hidden>
+    <div class="settings-box quit-box" role="dialog" aria-labelledby="seat-ask-title">
+      <h2 id="seat-ask-title">Take a seat?</h2>
+      <p id="seat-ask-text"></p>
+      <div class="settings-buttons">
+        <button id="seat-ask-no" type="button">Not now</button>
+        <button id="seat-ask-yes" class="primary" type="button">Agree and take the seat</button>
       </div>
     </div>
   </div>

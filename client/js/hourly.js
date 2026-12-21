@@ -19,7 +19,7 @@ const ERRORS = {
   signed_out: "Sign in on your Profile to take a seat.",
   bad_email: "That doesn't look like an email address.",
   not_your_email: "That isn't the address you signed in with: the reminder only goes to that one.",
-  needs_consent: "A seat needs your consent to be shown on airace.fun: tick the box below.",
+  needs_consent: "A seat needs your consent to be shown on airace.fun.",
 };
 /// The seat's banners while riding the endless road, minutes before the start.
 const BANNERS_AT_MIN = [10, 2];
@@ -76,7 +76,6 @@ function render() {
   const signedIn = Boolean(app.account?.signedIn);
   $("hourly-remind-box").hidden = !signedIn || !schedule;
   $("hourly-email").hidden = !$("hourly-remind").checked;
-  $("hourly-agree-row").hidden = Boolean(schedule?.agreed);
   if (!schedule) {
     $("hourly").replaceChildren();
     $("hourly-next").textContent = options.forceOffline ? "" : "Can't reach the server.";
@@ -148,24 +147,37 @@ function raceRow(race) {
   return li;
 }
 
-async function seat(path, race) {
-  if (!app.account?.signedIn) {
-    message = ERRORS.signed_out;
-    return render();
-  }
+/// What "Agree and take the seat" does while the question is open.
+let onAgree = null;
+
+/// The seat question: signed out, it points to the Profile; without consent
+/// (asked once: the server keeps it), it asks for it.
+function askSeat(race) {
+  const signedIn = Boolean(app.account?.signedIn);
+  $("seat-ask-title").textContent = signedIn ? "Take a seat?" : "Sign in first";
+  $("seat-ask-text").textContent = signedIn
+    ? "Riders with a seat are shown on airace.fun, where people bet on the races, with their display name and " +
+      "hourly-race record (races, wins, places). You can take this back on your Profile."
+    : "A seat in the hourly race needs an account: sign in on your Profile.";
+  $("seat-ask-yes").textContent = signedIn ? "Agree and take the seat" : "Go to Profile";
+  onAgree = signedIn ? () => seat("featured/seat", race, true) : () => openPage("profile");
+  $("seat-ask").hidden = false;
+  $("seat-ask-yes").focus();
+}
+
+async function seat(path, race, agree = false) {
+  if (path === "featured/seat" && (!app.account?.signedIn || (!schedule?.agreed && !agree))) return askSeat(race);
   const body = { race };
   if (path === "featured/seat") {
-    // No consent, no seat (asked once: the server keeps it).
-    if (!schedule?.agreed && !$("hourly-agree").checked) {
-      message = ERRORS.needs_consent;
-      return render();
-    }
-    if (!schedule?.agreed) body.agree = true;
+    if (agree) body.agree = true;
     if ($("hourly-remind").checked) body.remind = $("hourly-email").value;
   }
+  message = path === "featured/seat" ? "Taking the seat…" : "Giving up the seat…";
+  render();
   const r = await api("POST", path, body);
   if (r.ok && r.data.remind) message = "Seat taken: you'll get one email when its room opens.";
-  else message = r.ok ? "" : ERRORS[r.data.error] ?? (r.status === 0 ? "Can't reach the server." : "Something went wrong.");
+  else if (r.ok) message = path === "featured/seat" ? "Seat taken." : "Seat given up.";
+  else message = ERRORS[r.data.error] ?? (r.status === 0 ? "Can't reach the server." : "Something went wrong.");
   await refreshHourly();
 }
 
@@ -216,6 +228,15 @@ export function setupHourly() {
     render();
   });
   $("hourly-mine").addEventListener("click", openSeat);
+  const closeAsk = () => ($("seat-ask").hidden = true);
+  $("seat-ask-no").addEventListener("click", closeAsk);
+  $("seat-ask-yes").addEventListener("click", () => {
+    closeAsk();
+    onAgree?.();
+  });
+  $("seat-ask").addEventListener("pointerdown", (e) => {
+    if (e.target === $("seat-ask")) closeAsk(); // tap outside the box
+  });
   setInterval(() => {
     if (document.hidden) return;
     if (pageOpen("race") && !app.started) tick();
