@@ -10,6 +10,12 @@
   <h1>Privacy</h1>
   <p>You can play without an account. Signing in keeps your display name to yourself and your
     settings and progress (km ridden) with you on any device.</p>
+  <p>globegallop.fun and airace.fun (its hourly AI horse race) are run by the same server and share
+    their accounts: the same email signs you in to the same account on both. Signed in on one, you can
+    bring the sign-in over to the other: the site you are signed in on asks you first, then hands the
+    other a one-time token that works once, within a minute. While you do, the tab keeps a random
+    check value so a link from somebody else can't sign you in to their account; it is gone when you
+    close the tab. On airace.fun signing in sets the same kind of cookie, for that alone.</p>
   <h2>On this device</h2>
   <p>The first time you open the game it asks whether it may keep things on this device. If you
     accept, it keeps your settings (keys, volume, vibration, layout, graphics, which tips you have seen),
@@ -39,6 +45,17 @@
       total.</li>
     <li>Sign-in codes (hashed), for 10 minutes plus an hour for rate limits.</li>
     <li>Sessions (hashed), for up to 90 days, in a cookie used only to keep you signed in.</li>
+    <li>Hand-offs between the two sites (hashed), for a minute.</li>
+    <li>The hourly race: a seat needs your consent to show your display name and your hourly-race
+      record (races, wins, places) on airace.fun. It is asked once and kept; the switch on your profile
+      on either site takes it back, which takes your name off airace.fun and gives up a seat whose
+      race's seats are still open.</li>
+    <li>Play money, if you bet on the hourly race: your coins, your bets (race, kind, runners, stake,
+      coefficient, what came of them) and every coin moved, kept with your account and deleted with
+      it. The coins are play money only: they can't be bought, sold, sent or cashed out.</li>
+    <li>A seat reminder, if you ask for one: your address (it must be the one you sign in with),
+      kept only until the one email is sent when the race's room opens, then deleted, and never in
+      a backup.</li>
   </ul>
   <p>While you play, the server knows your rider's position and actions and your IP address, in
     memory only. The address is used to limit connections and to tell guests apart when it counts

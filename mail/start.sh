@@ -1,39 +1,62 @@
 #!/usr/bin/env bash
-# Postfix (sending) and OpenDKIM (signing) for the game's sign-in emails.
+# Postfix (sending) and OpenDKIM (signing) for the game's emails, for both sites (M30 C).
 #   DOMAIN      the game's domain
 #   MAIL_HOSTNAME how this server calls itself (unset: DOMAIN); its IP's reverse DNS must say the same, and this
 #               name must point at the IP (a separate name when DOMAIN is behind a proxy such as Cloudflare)
-#   MAIL_FROM   the only sender allowed, e.g. "Globe Gallop <play@example.com>"
+#   MAIL_FROM   the game's sender, e.g. "Globe Gallop <play@example.com>"
+#   AIRACE_MAIL_FROM  airace.fun's sender, e.g. "airace.fun <play@airace.fun>" (optional): signed with a key
+#               of its own domain
 #   MAIL_CLIENTS  networks that may send through it (the compose network)
-# Mail waits in memory only, and the log shows no addresses. The signing key is made at the first start and
-# kept in /keys.
+# Only these senders are allowed. Mail waits in memory only, and the log shows no addresses. Each sender's
+# domain gets a signing key at the first start, kept in /keys (the first one's in /keys itself, as before).
 set -euo pipefail
 
 hostname="${MAIL_HOSTNAME:-${DOMAIN:-}}"
-sender="$(sed -E 's/.*<([^<>]+)>.*/\1/' <<<"${MAIL_FROM:?}")"
-from_domain="${sender#*@}"
-if [ "$from_domain" = localhost ] || [ "${DOMAIN:?}" = localhost ]; then
-  echo "mail: set DOMAIN and MAIL_FROM in .env (see .env.example)" >&2
-  sleep 30 # not over and over
-  exit 1
-fi
+address() { sed -E 's/.*<([^<>]+)>.*/\1/' <<<"$1"; }
+senders=("$(address "${MAIL_FROM:?}")")
+[ -z "${AIRACE_MAIL_FROM:-}" ] || senders+=("$(address "$AIRACE_MAIL_FROM")")
+first_domain="${senders[0]#*@}"
+for sender in "${senders[@]}"; do
+  if [ "${sender#*@}" = localhost ] || [ "${sender#*@}" = airace.localhost ] || [ "${DOMAIN:?}" = localhost ]; then
+    echo "mail: set DOMAIN, MAIL_FROM (and AIRACE_MAIL_FROM) in .env (see .env.example)" >&2
+    sleep 30 # not over and over
+    exit 1
+  fi
+done
 
-if [ ! -f /keys/mail.private ]; then
-  opendkim-genkey -b 2048 -s mail -d "$from_domain" -D /keys
-  echo "mail: made a new signing key, its DNS record: docker compose exec mail dns"
-fi
-install -o opendkim -g opendkim -m 600 /keys/mail.private /run/dkim.private
+# Where a domain's key is kept: the game's (the first) in /keys, as before there were two.
+keys_of() { if [ "$1" = "$first_domain" ]; then echo /keys; else echo "/keys/$1"; fi; }
+
+mkdir -p /run/dkim
+: >/run/dkim/keytable
+: >/run/dkim/signingtable
+allowed=()
+for sender in "${senders[@]}"; do
+  domain="${sender#*@}"
+  dir="$(keys_of "$domain")"
+  if [ ! -f "$dir/mail.private" ]; then
+    mkdir -p "$dir"
+    opendkim-genkey -b 2048 -s mail -d "$domain" -D "$dir"
+    echo "mail: made a new signing key for $domain, its DNS record: docker compose exec mail dns"
+  fi
+  install -o opendkim -g opendkim -m 600 "$dir/mail.private" "/run/dkim/$domain.private"
+  echo "mail._domainkey.$domain $domain:mail:/run/dkim/$domain.private" >>/run/dkim/keytable
+  echo "*@$domain mail._domainkey.$domain" >>/run/dkim/signingtable
+  allowed+=("$sender")
+done
 cat >/run/opendkim.conf <<CONF
 Mode s
 Canonicalization relaxed/relaxed
-Domain $from_domain
-Selector mail
-KeyFile /run/dkim.private
+KeyTable file:/run/dkim/keytable
+SigningTable refile:/run/dkim/signingtable
 InternalHosts 0.0.0.0/0
 Socket inet:8891@127.0.0.1
 UserID opendkim
 Syslog no
 CONF
+
+# Postfix lookup tables of our senders: "a=OK, b=OK".
+table() { local IFS=,; local out=("${allowed[@]/%/=$1}"); echo "${out[*]}"; }
 
 cp -r /etc/postfix.dist/. /etc/postfix/
 chown postfix:postfix /var/lib/postfix
@@ -43,14 +66,14 @@ cat >/etc/postfix/main.cf <<CONF
 compatibility_level = 3.6
 maillog_file = /dev/stdout
 myhostname = $hostname
-myorigin = $from_domain
+myorigin = $first_domain
 inet_protocols = ipv4
 
 # From the game only, as our own sender only, and never to this machine.
 mynetworks = 127.0.0.0/8 ${MAIL_CLIENTS:?}
 smtpd_relay_restrictions = permit_mynetworks, reject
 smtpd_recipient_restrictions = permit_mynetworks, reject
-smtpd_sender_restrictions = check_sender_access inline:{ $sender=OK }, reject
+smtpd_sender_restrictions = check_sender_access inline:{ $(table OK) }, reject
 mydestination =
 alias_maps =
 message_size_limit = 20000
@@ -74,7 +97,7 @@ maximal_backoff_time = 120s
 maximal_queue_lifetime = 15m
 bounce_queue_lifetime = 0
 notify_classes =
-transport_maps = inline:{ $sender=discard: }
+transport_maps = inline:{ $(table discard:) }
 CONF
 
 # No addresses in the log, also not in what other servers answer ("no such user ada").

@@ -47,11 +47,15 @@ async fn main() {
         error!("accounts database: {e}");
         std::process::exit(1);
     });
-    let mailer =
-        Mailer::from_config(config.smtp.as_ref(), &config.mail_from.0).unwrap_or_else(|e| {
-            error!("mail config: {e}");
-            std::process::exit(1);
-        });
+    let mailer = Mailer::from_config(
+        config.smtp.as_ref(),
+        &config.mail_from.0,
+        config.airace_mail_from.as_ref().map(|s| s.0.as_str()),
+    )
+    .unwrap_or_else(|e| {
+        error!("mail config: {e}");
+        std::process::exit(1);
+    });
     if !mailer.enabled() {
         info!("SMTP_HOST is not set: sign-in is off");
     }
@@ -65,7 +69,8 @@ async fn main() {
     auth.spawn_save_retries();
 
     let game = gallop_server::spawn_game(GameServer::new(&config), &config, Some(auth.clone()));
-    gallop_server::featured::spawn(auth.featured.clone(), auth.mailer(), game.clone());
+    let sites = gallop_server::sites::Sites::new(&config.domain, &config.airace_domain);
+    gallop_server::featured::spawn(auth.featured.clone(), auth.mailer(), sites, game.clone());
     let app = gallop_server::app(game.clone(), auth, &config);
 
     let addr = SocketAddr::from(([0, 0, 0, 0], config.port));

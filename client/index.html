@@ -274,6 +274,8 @@
           <div id="account" class="account" hidden>
             <div id="acct-guest">
               <button id="acct-open" class="acct-open" type="button">🔒 Sign in with email to lock your name</button>
+              <!-- One account on both sites (M30 C): its text names the other site. -->
+              <button id="acct-handoff" class="link acct-handoff" type="button" hidden></button>
             </div>
             <div id="acct-form" hidden>
               <div class="field-row">
@@ -296,6 +298,10 @@
               <button id="acct-logout" class="link" type="button">Sign out</button> ·
               <button id="acct-logout-all" class="link" type="button">Sign out everywhere</button> ·
               <button id="acct-delete" class="link" type="button">Delete account</button>
+              <label id="acct-airace-row" class="acct-airace" hidden>
+                <input id="acct-airace" type="checkbox">
+                Show my name and hourly-race record on airace.fun (needed for a seat in the hourly race)
+              </label>
             </div>
             <p id="acct-msg" class="name-hint"></p>
           </div>

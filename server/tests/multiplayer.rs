@@ -116,8 +116,20 @@ async fn http(
     json: Option<&str>,
     cookie: Option<&str>,
 ) -> (u16, Option<String>, String) {
+    http_at(addr, "test", method, path, json, cookie).await
+}
+
+/// [`http`] to the site `host` (the `Host` header).
+async fn http_at(
+    addr: SocketAddr,
+    host: &str,
+    method: &str,
+    path: &str,
+    json: Option<&str>,
+    cookie: Option<&str>,
+) -> (u16, Option<String>, String) {
     let mut tcp = TcpStream::connect(addr).await.unwrap();
-    let mut req = format!("{method} {path} HTTP/1.1\r\nHost: test\r\nConnection: close\r\n");
+    let mut req = format!("{method} {path} HTTP/1.1\r\nHost: {host}\r\nConnection: close\r\n");
     if let Some(token) = cookie {
         req += &format!("Cookie: other=1; gallop_account={token}\r\n");
     }
@@ -1176,6 +1188,146 @@ async fn a_seat_needs_consent_once_and_reminders_go_only_to_your_own_address() {
     // Without signing in: no seat at all.
     let (status, _, _) = http(server.addr, "POST", "/featured/seat", Some(&seat("")), None).await;
     assert_eq!(status, 401);
+}
+
+/// Bets over HTTP (M30 D): the odds for anyone, a quote, a bet only signed
+/// in and at the coefficient shown or better, the wallet and the bet listed.
+#[tokio::test]
+async fn a_bet_over_http_at_the_coefficient_shown() {
+    let server = start(Config::default()).await;
+    let ada = sign_in(&server, "ada@example.com").await;
+    let cookie = Some(ada.as_str());
+    let featured = &server.auth.featured;
+    featured.plan(gallop_server::featured::now()).await.unwrap();
+    let (_, _, body) = http(server.addr, "GET", "/featured", None, None).await;
+    let schedule: serde_json::Value = serde_json::from_str(&body).unwrap();
+    let race = schedule["races"][1]["id"].as_i64().unwrap();
+
+    let path = format!("/bets/odds?race={race}");
+    let (status, _, body) = http(server.addr, "GET", &path, None, None).await;
+    assert_eq!(status, 200, "{body}");
+    let odds: serde_json::Value = serde_json::from_str(&body).unwrap();
+    let key = odds["runners"][4]["key"].as_str().unwrap().to_string();
+    assert_eq!(
+        (odds["open"].clone(), odds["own"].clone()),
+        (true.into(), serde_json::Value::Null)
+    );
+    let win = odds["runners"][4]["win"].as_f64().unwrap();
+
+    let quote = format!(r#"{{"race":{race},"kind":"win","picks":["{key}"]}}"#);
+    let (status, _, body) = http(server.addr, "POST", "/bets/quote", Some(&quote), None).await;
+    assert_eq!((status, body), (200, format!(r#"{{"coefficient":{win}}}"#)));
+
+    let bet = |stake, coef: f64| {
+        format!(
+            r#"{{"race":{race},"kind":"win","picks":["{key}"],"stake":{stake},"coefficient":{coef}}}"#
+        )
+    };
+    let (status, _, _) = http(server.addr, "POST", "/bets", Some(&bet(10, win)), None).await;
+    assert_eq!(status, 401, "signed in only");
+    let (status, _, body) = http(server.addr, "POST", "/bets", Some(&bet(1001, win)), cookie).await;
+    assert_eq!((status, body.contains("no_coins")), (409, true), "{body}");
+    let (status, _, body) = http(server.addr, "POST", "/bets", Some(&bet(100, win)), cookie).await;
+    assert_eq!(status, 200, "{body}");
+    assert!(body.contains(r#""coins":900"#), "{body}");
+    // The shown coefficient is now longer than the house offers.
+    let (status, _, body) = http(server.addr, "POST", "/bets", Some(&bet(100, win)), cookie).await;
+    assert_eq!(
+        (status, body.contains("odds_changed")),
+        (409, true),
+        "{body}"
+    );
+    let bad = format!(r#"{{"race":{race},"kind":"place","picks":["{key}"],"stake":5}}"#);
+    let (status, _, body) = http(server.addr, "POST", "/bets", Some(&bad), cookie).await;
+    assert_eq!((status, body.contains("bad_bet")), (400, true), "{body}");
+
+    let (status, _, body) = http(server.addr, "GET", "/bets", None, cookie).await;
+    assert_eq!(status, 200);
+    let mine: serde_json::Value = serde_json::from_str(&body).unwrap();
+    assert_eq!(mine["coins"], 900);
+    assert_eq!(
+        (
+            mine["bets"][0]["stake"].clone(),
+            mine["bets"][0]["coefficient"].as_f64()
+        ),
+        (100.into(), Some(win))
+    );
+    assert!(!body.contains("account"), "no account ids");
+}
+
+#[tokio::test]
+async fn one_account_on_both_sites_handed_over_once_and_each_site_mails_from_its_own() {
+    // The defaults: the game on localhost, airace.fun on airace.localhost.
+    let server = start(Config::default()).await;
+    let (game, airace) = ("localhost:8080", "airace.localhost:8080");
+    let ada = sign_in(&server, "ada@example.com").await;
+    let last_mail = || server.inbox.lock().unwrap().last().cloned().unwrap();
+    assert_eq!(last_mail().from, "Globe Gallop <no-reply@localhost>");
+    let body = Some(r#"{"email":"bo@example.com"}"#);
+    let (status, _, _) = http_at(server.addr, airace, "POST", "/auth/start", body, None).await;
+    assert_eq!(status, 200);
+    let mail = last_mail();
+    assert_eq!(mail.from, r#""airace.fun" <no-reply@airace.localhost>"#);
+    assert!(
+        mail.subject.ends_with("is your airace.fun code"),
+        "{}",
+        mail.subject
+    );
+    assert!(mail.body.contains("The same account works on localhost."));
+
+    let me = |host, cookie| http_at(server.addr, host, "GET", "/auth/me", None, cookie);
+    let (_, _, body) = me(game, Some(ada.as_str())).await;
+    assert!(
+        body.contains(r#""other_site":"http://airace.localhost:8080""#),
+        "{body}"
+    );
+
+    // Signed in on the game: a link to airace.fun.
+    let start = |cookie| {
+        http_at(
+            server.addr,
+            game,
+            "POST",
+            "/auth/handoff/start",
+            None,
+            cookie,
+        )
+    };
+    assert_eq!(start(None).await.0, 401);
+    let (status, _, body) = start(Some(ada.as_str())).await;
+    assert_eq!(status, 200, "{body}");
+    let url: serde_json::Value = serde_json::from_str(&body).unwrap();
+    let url = url["url"].as_str().unwrap();
+    let token = url
+        .strip_prefix("http://airace.localhost:8080/handoff/#token=")
+        .expect(url);
+    let take = |host| {
+        let body = format!(r#"{{"token":"{token}"}}"#);
+        async move {
+            http_at(
+                server.addr,
+                host,
+                "POST",
+                "/auth/handoff",
+                Some(&body),
+                None,
+            )
+            .await
+        }
+    };
+    let (status, cookie, body) = take(airace).await;
+    assert_eq!(status, 200, "{body}");
+    assert!(body.contains(r#""signed_in":true"#));
+    let there = cookie.expect("a session cookie on airace.fun");
+    assert_ne!(there, ada);
+    let (_, _, body) = me(airace, Some(there.as_str())).await;
+    assert!(
+        body.contains(r#""signed_in":true"#)
+            && body.contains(r#""other_site":"http://localhost:8080""#)
+    );
+    let (status, cookie, body) = take(airace).await;
+    assert_eq!((status, cookie), (400, None), "once: {body}");
+    assert!(body.contains("handoff_expired"));
 }
 
 #[tokio::test]

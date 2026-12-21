@@ -43,6 +43,22 @@ pub enum ApiError {
     NotYourEmail,
     /// A seat needs the consent to be shown on airace.fun first.
     NeedsConsent,
+    /// A sign-in handed over from the other site that was used, too late, or
+    /// made for another site.
+    HandoffExpired,
+    /// The hourly race has started (or there is no such race): no more bets.
+    BetsClosed,
+    /// Not a bet: an unknown kind, the wrong runners, a stake below 1.
+    BadBet,
+    /// A rider in the race bets only on themselves, to win or the top 3.
+    OwnHorseOnly,
+    /// The stake is more than the wallet holds.
+    NoCoins,
+    /// The coefficient is shorter than the one shown: this one now
+    /// (hundredths).
+    OddsChanged {
+        coef_x100: u32,
+    },
     /// Something broke on our side (the database).
     Server,
 }
@@ -58,10 +74,16 @@ impl ApiError {
             | ApiError::BadSettings
             | ApiError::NoSeat
             | ApiError::NotYourEmail
-            | ApiError::NeedsConsent => StatusCode::BAD_REQUEST,
-            ApiError::SeatsClosed | ApiError::SeatsFull | ApiError::HaveSeat => {
-                StatusCode::CONFLICT
-            }
+            | ApiError::NeedsConsent
+            | ApiError::HandoffExpired
+            | ApiError::BadBet
+            | ApiError::OwnHorseOnly => StatusCode::BAD_REQUEST,
+            ApiError::SeatsClosed
+            | ApiError::SeatsFull
+            | ApiError::HaveSeat
+            | ApiError::BetsClosed
+            | ApiError::NoCoins
+            | ApiError::OddsChanged { .. } => StatusCode::CONFLICT,
             ApiError::TooSoon { .. } => StatusCode::TOO_MANY_REQUESTS,
             ApiError::SignedOut => StatusCode::UNAUTHORIZED,
             ApiError::Taken => StatusCode::CONFLICT,
@@ -78,6 +100,9 @@ impl ApiError {
             }
             ApiError::WrongCode { attempts_left } => {
                 json!({ "error": "wrong_code", "attempts_left": attempts_left })
+            }
+            ApiError::OddsChanged { coef_x100 } => {
+                json!({ "error": "odds_changed", "coefficient": coef_x100 as f64 / 100.0 })
             }
             other => json!({ "error": other.code() }),
         }
@@ -103,6 +128,12 @@ impl ApiError {
             ApiError::NoSeat => "no_seat",
             ApiError::NotYourEmail => "not_your_email",
             ApiError::NeedsConsent => "needs_consent",
+            ApiError::HandoffExpired => "handoff_expired",
+            ApiError::BetsClosed => "bets_closed",
+            ApiError::BadBet => "bad_bet",
+            ApiError::OwnHorseOnly => "own_horse_only",
+            ApiError::NoCoins => "no_coins",
+            ApiError::OddsChanged { .. } => "odds_changed",
             ApiError::Server => "server",
         }
     }

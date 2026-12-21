@@ -32,6 +32,8 @@ pub const CODE_RESEND_S: i64 = 60;
 pub const CODES_PER_HOUR: u32 = 5;
 /// Signed in for 90 days.
 pub const SESSION_TTL_S: i64 = 90 * 24 * 3600;
+/// A sign-in handed to the other site must be taken within this (seconds).
+pub const HANDOFF_TTL_S: i64 = 60;
 /// Devices signed in to one account at once; beyond it the oldest is signed out.
 const MAX_SESSIONS: i64 = 10;
 
@@ -55,6 +57,9 @@ pub struct Account {
     /// share from the front (0) to the back (1): where they come back in.
     /// `None` until they have ridden online once.
     pub place: Option<f32>,
+    /// They agreed to be shown on airace.fun (M30: needed for a seat in the
+    /// hourly race; they can take it back).
+    pub shown_on_airace: bool,
 }
 
 /// What the leaderboard is sorted by, the most first.
@@ -346,39 +351,83 @@ impl Accounts {
             == 1;
         let account: AccountRow = sqlx::query_as(
             "SELECT id, display_name, settings::text, progress_m, place_share,
-                    extract(epoch FROM created_at)::bigint, unseats, falls
+                    extract(epoch FROM created_at)::bigint, unseats, falls,
+                    shown_on_airace_at IS NOT NULL
              FROM accounts WHERE email_hash = $1",
         )
         .bind(&email_hash[..])
         .fetch_one(&mut *tx)
         .await?;
         let account = account_of(account);
-        let mut token = [0u8; 32];
-        getrandom::fill(&mut token).expect("no OS randomness");
-        sqlx::query(
-            "INSERT INTO sessions (token_hash, account_id, expires_at)
-             VALUES ($1, $2, to_timestamp($3))",
-        )
-        .bind(&token_hash(&token)[..])
-        .bind(account.id)
-        .bind(now + SESSION_TTL_S)
-        .execute(&mut *tx)
-        .await?;
-        sqlx::query(
-            "DELETE FROM sessions WHERE account_id = $1 AND id NOT IN (
-                 SELECT id FROM sessions WHERE account_id = $1
-                 ORDER BY expires_at DESC, id DESC LIMIT $2)",
-        )
-        .bind(account.id)
-        .bind(MAX_SESSIONS)
-        .execute(&mut *tx)
-        .await?;
+        let token = new_session(&mut tx, account.id, now).await?;
         tx.commit().await?;
         Ok(SignedIn {
-            token: hex(&token),
+            token,
             account,
             created,
         })
+    }
+
+    /// A one-time token that signs `account` in on the site `site` (its host
+    /// name) within [`HANDOFF_TTL_S`] (M30 C: one account on both sites).
+    pub async fn start_handoff(&self, account: i64, site: &str, now: i64) -> Result<String> {
+        let mut token = [0u8; 32];
+        getrandom::fill(&mut token).expect("no OS randomness");
+        sqlx::query(
+            "INSERT INTO handoffs (token_hash, account_id, site, expires_at)
+             VALUES ($1, $2, $3, to_timestamp($4))",
+        )
+        .bind(&token_hash(&token)[..])
+        .bind(account)
+        .bind(site)
+        .bind(now + HANDOFF_TTL_S)
+        .execute(&self.db)
+        .await?;
+        Ok(hex(&token))
+    }
+
+    /// Trades a hand-off token for a session on `site`: once, in time, and
+    /// only on the site it was made for. `None` otherwise.
+    pub async fn take_handoff(
+        &self,
+        token: &str,
+        site: &str,
+        now: i64,
+    ) -> Result<Option<SignedIn>> {
+        let Some(token) = unhex(token) else {
+            return Ok(None);
+        };
+        let mut tx = self.db.begin().await?;
+        // Used up whatever happens next.
+        let row: Option<(i64, String, i64)> = sqlx::query_as(
+            "DELETE FROM handoffs WHERE token_hash = $1
+             RETURNING account_id, site, extract(epoch FROM expires_at)::bigint",
+        )
+        .bind(&token_hash(&token)[..])
+        .fetch_optional(&mut *tx)
+        .await?;
+        let fits =
+            |(_, made_for, expires_at): &(i64, String, i64)| made_for == site && now < *expires_at;
+        let Some((id, _, _)) = row.filter(fits) else {
+            tx.commit().await?;
+            return Ok(None);
+        };
+        let account: AccountRow = sqlx::query_as(
+            "SELECT id, display_name, settings::text, progress_m, place_share,
+                    extract(epoch FROM created_at)::bigint, unseats, falls,
+                    shown_on_airace_at IS NOT NULL
+             FROM accounts WHERE id = $1",
+        )
+        .bind(id)
+        .fetch_one(&mut *tx)
+        .await?;
+        let token = new_session(&mut tx, id, now).await?;
+        tx.commit().await?;
+        Ok(Some(SignedIn {
+            token,
+            account: account_of(account),
+            created: false,
+        }))
     }
 
     /// The account a session token belongs to, if it is still valid.
@@ -388,7 +437,8 @@ impl Accounts {
         };
         let row: Option<AccountRow> = sqlx::query_as(
             "SELECT a.id, a.display_name, a.settings::text, a.progress_m, a.place_share,
-                    extract(epoch FROM a.created_at)::bigint, a.unseats, a.falls
+                    extract(epoch FROM a.created_at)::bigint, a.unseats, a.falls,
+                    a.shown_on_airace_at IS NOT NULL
              FROM sessions s
              JOIN accounts a ON a.id = s.account_id
              WHERE s.token_hash = $1 AND s.expires_at > to_timestamp($2)",
@@ -411,6 +461,10 @@ impl Accounts {
             .await?;
         let codes = sqlx::query("DELETE FROM codes WHERE expires_at < to_timestamp($1)")
             .bind(now - 3600)
+            .execute(&self.db)
+            .await?;
+        sqlx::query("DELETE FROM handoffs WHERE expires_at <= to_timestamp($1)")
+            .bind(now)
             .execute(&self.db)
             .await?;
         for span in SPANS {
@@ -734,7 +788,8 @@ fn board_row(rank: u32, (name, progress_m, unseats, falls): BoardNumbers) -> Boa
     }
 }
 
-/// Id, name, settings, metres, place, when made, knock-offs and falls.
+/// Id, name, settings, metres, place, when made, knock-offs, falls and
+/// shown on airace.fun.
 type AccountRow = (
     i64,
     Option<String>,
@@ -744,10 +799,11 @@ type AccountRow = (
     i64,
     i64,
     i64,
+    bool,
 );
 
 fn account_of(row: AccountRow) -> Account {
-    let (id, name, settings, progress_m, place, created_at, unseats, falls) = row;
+    let (id, name, settings, progress_m, place, created_at, unseats, falls, shown_on_airace) = row;
     Account {
         id,
         name,
@@ -755,6 +811,7 @@ fn account_of(row: AccountRow) -> Account {
         progress_m,
         place,
         created_at,
+        shown_on_airace,
         tally: Tally {
             unseats: unseats as u32,
             falls: falls as u32,
@@ -818,6 +875,36 @@ fn random_code() -> String {
             return format!("{:06}", n % 1_000_000);
         }
     }
+}
+
+/// Starts a session for `account`: its token (hex) for the cookie. Only the
+/// newest [`MAX_SESSIONS`] are kept.
+async fn new_session(
+    tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+    account: i64,
+    now: i64,
+) -> Result<String> {
+    let mut token = [0u8; 32];
+    getrandom::fill(&mut token).expect("no OS randomness");
+    sqlx::query(
+        "INSERT INTO sessions (token_hash, account_id, expires_at)
+         VALUES ($1, $2, to_timestamp($3))",
+    )
+    .bind(&token_hash(&token)[..])
+    .bind(account)
+    .bind(now + SESSION_TTL_S)
+    .execute(&mut **tx)
+    .await?;
+    sqlx::query(
+        "DELETE FROM sessions WHERE account_id = $1 AND id NOT IN (
+             SELECT id FROM sessions WHERE account_id = $1
+             ORDER BY expires_at DESC, id DESC LIMIT $2)",
+    )
+    .bind(account)
+    .bind(MAX_SESSIONS)
+    .execute(&mut **tx)
+    .await?;
+    Ok(hex(&token))
 }
 
 fn token_hash(token: &[u8]) -> [u8; 32] {
@@ -1037,6 +1124,59 @@ mod tests {
             "per address"
         );
         assert!(a.start_code(EMAIL, T + 3600).await.is_ok(), "a new hour");
+    }
+
+    #[tokio::test]
+    async fn a_sign_in_handed_to_the_other_site_works_once_in_time_and_there_only() {
+        let a = accounts().await;
+        let ada = sign_in(&a, EMAIL, T).await;
+        let token = a
+            .start_handoff(ada.account.id, "airace.fun", T)
+            .await
+            .unwrap();
+        assert!(
+            (a.take_handoff(&token, "globegallop.fun", T + 1)
+                .await
+                .unwrap())
+            .is_none(),
+            "made for the other site"
+        );
+        let token = a
+            .start_handoff(ada.account.id, "airace.fun", T)
+            .await
+            .unwrap();
+        let there = a.take_handoff(&token, "airace.fun", T + 5).await.unwrap();
+        let there = there.expect("signed in over there");
+        assert_eq!(there.account.id, ada.account.id);
+        assert_ne!(there.token, ada.token, "a session of its own");
+        assert!(
+            a.account_for_token(&there.token, T + 6)
+                .await
+                .unwrap()
+                .is_some()
+        );
+        assert!(
+            (a.take_handoff(&token, "airace.fun", T + 6).await.unwrap()).is_none(),
+            "once"
+        );
+        let late = a
+            .start_handoff(ada.account.id, "airace.fun", T)
+            .await
+            .unwrap();
+        assert!(
+            (a.take_handoff(&late, "airace.fun", T + HANDOFF_TTL_S)
+                .await
+                .unwrap())
+            .is_none(),
+            "a minute at most"
+        );
+        assert!((a.take_handoff("zz", "airace.fun", T).await.unwrap()).is_none());
+        // What wasn't taken goes in the sweep.
+        a.start_handoff(ada.account.id, "airace.fun", T)
+            .await
+            .unwrap();
+        a.sweep(T + HANDOFF_TTL_S).await.unwrap();
+        assert_eq!(rows(&a, "handoffs").await, 0);
     }
 
     #[tokio::test]

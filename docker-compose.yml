@@ -68,6 +68,11 @@ services:
       SMTP_USER: ${SMTP_USER:-}
       SMTP_PASSWORD: ${SMTP_PASSWORD:-}
       MAIL_FROM: ${MAIL_FROM:-Globe Gallop <no-reply@localhost>}
+      # airace.fun's sender (M30 C); unset: MAIL_FROM.
+      AIRACE_MAIL_FROM: ${AIRACE_MAIL_FROM:-}
+      # The two sites this game serves: which one a request came to (emails, the account hand-off).
+      DOMAIN: ${DOMAIN:-localhost}
+      AIRACE_DOMAIN: ${AIRACE_DOMAIN:-airace.localhost}
     depends_on:
       postgres:
         condition: service_healthy
@@ -153,6 +158,7 @@ services:
       DOMAIN: ${DOMAIN:-localhost}
       MAIL_HOSTNAME: ${MAIL_HOSTNAME:-}
       MAIL_FROM: ${MAIL_FROM:-Globe Gallop <no-reply@localhost>}
+      AIRACE_MAIL_FROM: ${AIRACE_MAIL_FROM:-}
       MAIL_CLIENTS: ${DOCKER_SUBNET:-172.30.0.0/24}
     volumes:
       - mail_key:/keys

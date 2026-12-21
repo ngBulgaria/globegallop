@@ -140,3 +140,29 @@ h1 span { color: var(--accent); }
 .stable td:first-child { font-weight: 700; }
 .stable td:nth-child(n + 3) { font-variant-numeric: tabular-nums; }
 @media (max-width: 420px) { .stable th:nth-child(2), .stable td:nth-child(2) { display: none; } }
+
+[hidden] { display: none !important; }
+
+/* Buttons that look like the links (the account, the hand-off page). */
+button.ride { border: 0; font-family: inherit; cursor: pointer; }
+button.ride:disabled { opacity: 0.5; cursor: default; }
+.buttons { display: flex; gap: 10px; justify-content: center; flex-wrap: wrap; }
+
+/* Your account on airace.fun (M30 C). */
+.account input[type="email"], .account input[inputmode="numeric"] {
+  box-sizing: border-box;
+  min-height: 44px;
+  flex: 1;
+  min-width: 0;
+  padding: 10px 12px;
+  border-radius: 10px;
+  border: 1px solid rgba(255, 255, 255, 0.25);
+  background: rgba(0, 0, 0, 0.35);
+  color: var(--ink);
+  font: inherit;
+}
+.account .row { display: flex; gap: 8px; margin: 10px 0 0; }
+.account .msg { min-height: 1em; margin: 8px 0 0; font-size: 14px; }
+.account .msg.good { color: #9fd8a0; }
+.account label { display: flex; gap: 8px; align-items: flex-start; text-align: left; font-size: 14px; margin: 12px 0 0; }
+.account .link { background: none; border: 0; padding: 0; color: var(--accent); font: inherit; cursor: pointer; text-decoration: underline; }

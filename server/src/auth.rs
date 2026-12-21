@@ -12,6 +12,11 @@
 //! - `GET /leaderboard?by=km|unseats|falls&period=week|month|all&page=`: ten
 //!   riders, and your own row.
 //! - `GET /totals`: how many riders signed up and how far they rode together.
+//! - One account on both sites (M30 C): the same email signs in to the same
+//!   account on either. `POST /auth/handoff/start` (signed in) gives a link to
+//!   the other site carrying a one-time token good for a minute; there
+//!   `POST /auth/handoff {token}` trades it for a session of that site's own.
+//!   The page `client/handoff/` asks first, on the site you are signed in on.
 //!
 //! Signed-in players always ride under their locked name; guests can't use
 //! a name someone has locked. Emails, codes and tokens are never logged.
@@ -42,6 +47,7 @@ use crate::locks::lock;
 use crate::mail::{MailError, Mailer};
 use crate::request::{Client, SignedIn};
 use crate::saves::{SaveQueue, with_waiting};
+use crate::sites::Site;
 use crate::stable::Stable;
 
 /// The session cookie.
@@ -51,6 +57,8 @@ pub const MAX_SETTINGS_BYTES: usize = 2048;
 /// Per address: sign-in emails per hour, code checks per hour.
 const EMAILS_PER_IP_HOUR: usize = 10;
 const VERIFIES_PER_IP_HOUR: usize = 30;
+/// Per address: sign-ins handed to the other site per hour.
+const HANDOFFS_PER_IP_HOUR: usize = 30;
 /// Sign-in emails per hour to everybody together, however many addresses ask:
 /// what a flood can cost at most in mail and in the domain's good name.
 const EMAILS_PER_HOUR: usize = 200;
@@ -86,6 +94,7 @@ pub struct Auth {
     inbox_key: RandomState,
     emails: WindowLimiter<()>,
     verifies_per_ip: WindowLimiter,
+    handoffs_per_ip: WindowLimiter,
     name_checks_per_ip: WindowLimiter,
     boards_per_ip: WindowLimiter,
     /// The last totals, and when they were read.
@@ -113,6 +122,7 @@ impl Auth {
             inbox_key: RandomState::new(),
             emails: WindowLimiter::new(EMAILS_PER_HOUR, HOUR),
             verifies_per_ip: WindowLimiter::new(VERIFIES_PER_IP_HOUR, HOUR),
+            handoffs_per_ip: WindowLimiter::new(HANDOFFS_PER_IP_HOUR, HOUR),
             name_checks_per_ip: WindowLimiter::new(NAME_CHECKS_PER_IP_MINUTE, MINUTE),
             boards_per_ip: WindowLimiter::new(BOARDS_PER_IP_MINUTE, MINUTE),
             totals: Mutex::new(None),
@@ -340,6 +350,7 @@ fn account_json(enabled: bool, account: Option<&Account>) -> Value {
         "unseats": account.map(|a| a.tally.unseats),
         "falls": account.map(|a| a.tally.falls),
         "created_at": account.map(|a| a.created_at),
+        "shown_on_airace": account.is_some_and(|a| a.shown_on_airace),
         "settings": account
             .and_then(|a| a.settings.as_deref())
             .and_then(|s| serde_json::from_str::<Value>(s).ok()),
@@ -363,6 +374,7 @@ pub struct StartBody {
 pub async fn start(
     State(app): State<AppState>,
     client: Client,
+    headers: HeaderMap,
     Json(body): Json<StartBody>,
 ) -> Result<Response, ApiError> {
     let auth = &app.auth;
@@ -373,15 +385,9 @@ pub async fn start(
     limit(&auth.emails_per_ip, client)?;
     auth.may_email(&email, Instant::now())?;
     let code = auth.accounts.start_code(&email, now()).await?;
-    let subject = format!("{code} is your Globe Gallop code");
-    let text = format!(
-        "Your sign-in code is {code}.\n\n\
-         It works for {} minutes. If you didn't ask for it, ignore this email: \
-         nobody can sign in without the code.\n\n\
-         Globe Gallop does not keep your email address.\n",
-        CODE_TTL_S / 60
-    );
-    match auth.mailer.send(&email, &subject, &text).await {
+    let site = app.sites.of(&headers);
+    let (subject, text) = sign_in_email(&code, site, app.sites.host(site.other()));
+    match auth.mailer.send(site, &email, &subject, &text).await {
         Ok(()) => {
             info!("sign-in code sent");
             Ok(ok())
@@ -389,6 +395,25 @@ pub async fn start(
         Err(MailError::BadAddress) => Err(ApiError::BadEmail),
         Err(_) => Err(ApiError::MailFailed),
     }
+}
+
+/// The sign-in email of `site` (the other site's host name: the same
+/// account works there).
+fn sign_in_email(code: &str, site: Site, other: &str) -> (String, String) {
+    let name = match site {
+        Site::Game => "Globe Gallop",
+        Site::Airace => "airace.fun",
+    };
+    let subject = format!("{code} is your {name} code");
+    let text = format!(
+        "Your sign-in code is {code}.\n\n\
+         It works for {} minutes. If you didn't ask for it, ignore this email: \
+         nobody can sign in without the code.\n\n\
+         The same account works on {other}.\n\n\
+         {name} does not keep your email address.\n",
+        CODE_TTL_S / 60
+    );
+    (subject, text)
 }
 
 #[derive(Deserialize)]
@@ -414,13 +439,64 @@ pub async fn verify(
     Ok(with_cookie(res, &signed.token, SESSION_TTL_S, client))
 }
 
+/// Who is signed in here, and the other site's address (`other_site`: the
+/// hand-off page there brings the account over).
 pub async fn me(
     State(app): State<AppState>,
+    client: Client,
+    headers: HeaderMap,
     account: Option<SignedIn>,
 ) -> Result<Response, ApiError> {
     let account = account.map(|SignedIn(a)| a);
-    let body = account_with_places(&app, account.as_ref()).await?;
+    let mut body = account_with_places(&app, account.as_ref()).await?;
+    let other = app.sites.of(&headers).other();
+    body["other_site"] = app.sites.origin(other, &headers, client.https).into();
     Ok(reply(StatusCode::OK, body))
+}
+
+/// `POST /auth/handoff/start`: a link that signs this account in on the
+/// other site, once, within a minute.
+pub async fn start_handoff(
+    State(app): State<AppState>,
+    client: Client,
+    headers: HeaderMap,
+    SignedIn(account): SignedIn,
+) -> Result<Response, ApiError> {
+    limit(&app.auth.handoffs_per_ip, client)?;
+    let other = app.sites.of(&headers).other();
+    let host = app.sites.host(other);
+    let token = app
+        .auth
+        .accounts
+        .start_handoff(account.id, host, now())
+        .await?;
+    let origin = app.sites.origin(other, &headers, client.https);
+    // In the fragment: never sent to a server, so in no log.
+    let url = format!("{origin}/handoff/#token={token}");
+    Ok(reply(StatusCode::OK, json!({ "url": url })))
+}
+
+#[derive(Deserialize)]
+pub struct HandoffBody {
+    token: String,
+}
+
+/// `POST /auth/handoff {token}`: signs in with a token the other site made
+/// for this one.
+pub async fn take_handoff(
+    State(app): State<AppState>,
+    client: Client,
+    headers: HeaderMap,
+    Json(body): Json<HandoffBody>,
+) -> Result<Response, ApiError> {
+    limit(&app.auth.verifies_per_ip, client)?;
+    let host = app.sites.host(app.sites.of(&headers));
+    let taken = app.auth.accounts.take_handoff(&body.token, host, now());
+    let signed = taken.await?.ok_or(ApiError::HandoffExpired)?;
+    info!(account = signed.account.id, "signed in from the other site");
+    let body = account_with_places(&app, Some(&signed.account)).await?;
+    let res = reply(StatusCode::OK, body);
+    Ok(with_cookie(res, &signed.token, SESSION_TTL_S, client))
 }
 
 pub async fn logout(
