@@ -694,7 +694,8 @@ body:has(#consent:not([hidden])) .menu { padding-bottom: 180px; }
 .menu-card input:focus { border-color: var(--accent); }
 .field-row button {
   flex: none;
-  padding: 7px 16px;
+  min-height: 44px; /* a thumb's size */
+  padding: 7px 18px;
   border: none;
   border-radius: 12px;
   background: var(--accent);
@@ -711,6 +712,17 @@ body:has(#consent:not([hidden])) .menu { padding-bottom: 180px; }
 .account { display: flex; flex-direction: column; gap: 6px; font-size: 14px; text-align: center; }
 .account #acct-form { display: flex; flex-direction: column; gap: 8px; }
 .acct-note { margin: 0; font-size: 12px; opacity: 0.75; }
+.acct-open {
+  width: 100%;
+  min-height: 44px;
+  padding: 10px 16px;
+  border: 2px solid var(--accent);
+  border-radius: 12px;
+  background: rgba(0, 0, 0, 0.3);
+  color: var(--ink);
+  font: 700 15px system-ui, sans-serif;
+  cursor: pointer;
+}
 .acct-note a { color: var(--accent); }
 button.link {
   font: inherit;
