@@ -513,8 +513,9 @@ body:has(#consent:not([hidden])) .menu { padding-bottom: 180px; }
   text-transform: uppercase;
   margin-bottom: 4px;
 }
-.play-pair { display: flex; gap: 10px; }
-.play-pair .play { flex: 1; padding: 18px 8px; font-size: 24px; white-space: nowrap; }
+/* Endless, Race, Featured: the text as big as the row's width lets it be. */
+.play-pair { display: flex; gap: 8px; container-type: inline-size; }
+.play-pair .play { flex: 1; min-width: 0; padding: 18px 4px; font-size: clamp(14px, 4.6cqi, 24px); letter-spacing: 0.02em; white-space: nowrap; }
 .play:active:not(:disabled) { transform: translateY(3px); box-shadow: 0 1px 0 #9a5c14; }
 .menu-card button:disabled { opacity: 0.45; cursor: default; }
 
@@ -798,7 +799,7 @@ button.link {
   }
   .page { gap: 8px; }
   .play { padding: 10px 20px; font-size: 19px; }
-  .play-pair .play { padding: 13px 8px; font-size: 22px; }
+  .play-pair .play { padding: 13px 4px; font-size: clamp(14px, 4.6cqi, 22px); }
   .menu-pair { flex-direction: row; gap: 8px; }
   .menu-pair .menu-btn { flex: 1 1 auto; padding: 10px 12px; gap: 8px; font-size: 15px; white-space: nowrap; }
   .menu-small button { padding: 8px 6px; font-size: 13px; }

@@ -15,7 +15,7 @@ import {
 import { app, $, options, KEYS, coarsePointer, UPDATING_MESSAGE } from "./app.js";
 import { CLOSE_REPLACED, openSocket } from "./connection.js";
 import { raceLength, waitingFor } from "./format.js";
-import { clock, countdown, mySeat, refreshHourly, serverNow } from "./hourly.js";
+import { clock, countdown, hourlyMessage, mySeat, refreshHourly, serverNow } from "./hourly.js";
 import { showFlash } from "./hud.js";
 import { getReady, leaveFullscreen, saveName, startRace } from "./lobby.js";
 import { resetClock } from "./loop.js";
@@ -230,16 +230,20 @@ export function leaveRoom() {
   if (socket) sayGoodbye(socket);
 }
 
-/// Out of the room for another reason: back on the Race page, which says why.
+/// Out of the room for another reason: back on the Race page (the hourly
+/// race's: the Featured page), which says why.
 function endRoom(why) {
   const socket = room.socket;
+  const hourly = room.view?.featured_race !== undefined;
   if (room.riding) stopRiding();
   leaveFullscreen();
   room = null;
   saveToken(null);
   socket?.close();
-  message = WHY[why] ?? WHY.lost;
-  if (pageOpen("room")) closePage("race");
+  const text = WHY[why] ?? WHY.lost;
+  if (hourly) hourlyMessage(text);
+  else message = text;
+  if (pageOpen("room")) closePage(hourly ? "featured" : "race");
   else render();
 }
 
@@ -261,10 +265,9 @@ function codeIn(text) {
 
 // ---- The Race page ---------------------------------------------------------------
 
-/// Shows the Race page and gets the hourly races and the open ones.
+/// Shows the Race page and gets the open races.
 export async function refreshRaces() {
   render();
-  refreshHourly();
   let races = null;
   if (!options.forceOffline) {
     try {

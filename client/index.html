@@ -158,6 +158,7 @@
           <div class="play-pair">
             <button id="ride" class="play" type="button" disabled>Endless</button>
             <button class="play" type="button" data-page="race">Race</button>
+            <button class="play" type="button" data-page="featured">Featured</button>
           </div>
           <div class="menu-pair">
             <button class="menu-btn" type="button" data-page="spectate"><span class="icon">👁</span>Spectate</button>
@@ -182,30 +183,32 @@
           </div>
         </section>
 
+        <!-- The featured race every 30 minutes (hourly.js). -->
+        <section id="page-featured" class="page" hidden>
+          <div class="page-head">
+            <button class="page-back" type="button" aria-label="Back">‹</button>
+            <h2>Featured race</h2>
+          </div>
+          <p class="page-note">12 horses every 30 minutes, around the clock: AI riders and up to 6 people. Take a
+            seat in a race to come (signed in), or watch the one on now. People bet on them at airace.fun.</p>
+          <p id="hourly-next" class="page-note" aria-live="polite"></p>
+          <p id="hourly-msg" class="name-hint" aria-live="polite"></p>
+          <ul id="hourly" class="board"></ul>
+          <button id="hourly-all" class="menu-btn" type="button" hidden>All</button>
+          <div id="hourly-remind-box" class="hourly-remind" hidden>
+            <label><input id="hourly-remind" type="checkbox"> Email me when the room of my race opens</label>
+            <input id="hourly-email" type="email" placeholder="The address you signed in with" autocomplete="email"
+              inputmode="email" spellcheck="false" autocapitalize="off" hidden>
+            <small>Asked when you take a seat. Your address is kept only until that one email is sent.</small>
+          </div>
+        </section>
+
         <!-- Racing others (room.js). -->
         <section id="page-race" class="page" hidden>
           <div class="page-head">
             <button class="page-back" type="button" aria-label="Back">‹</button>
             <h2>Race</h2>
           </div>
-          <h3>Hourly race</h3>
-          <p class="page-note">12 horses every 30 minutes, around the clock: AI riders, and up to 6 people with a
-            seat. Take a seat in one of the races to come (signed in), or watch the one on now. Riders with a seat are
-            shown on airace.fun, where people bet on the races, with their name and hourly-race record (races, wins,
-            places): no consent, no seat.</p>
-          <p id="hourly-next" class="page-note" aria-live="polite"></p>
-          <ul id="hourly" class="board"></ul>
-          <button id="hourly-all" class="menu-btn" type="button" hidden>All</button>
-          <div id="hourly-remind-box" class="hourly-remind" hidden>
-            <label id="hourly-agree-row"><input id="hourly-agree" type="checkbox"> Show my name and hourly-race record on
-              airace.fun (a seat needs it; asked once)</label>
-            <label><input id="hourly-remind" type="checkbox"> Email me when the room of my race opens</label>
-            <input id="hourly-email" type="email" placeholder="The address you signed in with" autocomplete="email"
-              inputmode="email" spellcheck="false" autocapitalize="off" hidden>
-            <small>Asked when you take a seat. Your address is kept only until that one email is sent.</small>
-          </div>
-          <p id="hourly-msg" class="name-hint"></p>
-          <h3>Your own race</h3>
           <button id="race-create" class="play" type="button">Create a race</button>
           <form id="race-form" class="field" autocomplete="off">
             <label for="race-code">Or join with a code</label>
@@ -421,6 +424,18 @@
       <div class="settings-buttons">
         <button id="quit-yes" type="button">Quit</button>
         <button id="quit-no" class="primary" type="button">Keep riding</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- Taking a seat in the hourly race (hourly.js): signed out, or consent not given yet. -->
+  <div id="seat-ask" class="panel" hidden>
+    <div class="settings-box quit-box" role="dialog" aria-labelledby="seat-ask-title">
+      <h2 id="seat-ask-title">Take a seat?</h2>
+      <p id="seat-ask-text"></p>
+      <div class="settings-buttons">
+        <button id="seat-ask-no" type="button">Not now</button>
+        <button id="seat-ask-yes" class="primary" type="button">Agree and take the seat</button>
       </div>
     </div>
   </div>

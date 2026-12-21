@@ -1,22 +1,24 @@
-// The main menu's pages: home (Endless, Race, Spectate, Leaderboard, ...) and
+// The main menu's pages: home (Endless, Race, Featured, Spectate, Leaderboard, ...) and
 // the pages behind it, shown one at a time in the menu card. Each has its own
 // address (#about), so the phone's back button works. Some pages are plain
 // text in index.html, some ask the server when opened: the profile
 // (lobby.js), who is riding now (watch.js), the races (room.js; a race room
-// is #race=K7QM), the leaderboard (leaderboard.js),
+// is #race=K7QM), the featured races (hourly.js), the leaderboard (leaderboard.js),
 // the world's numbers (here).
 
 import { app, $, options, coarsePointer } from "./app.js";
 import { formatKm } from "./format.js";
+import { refreshHourly } from "./hourly.js";
 import { refreshLeaderboard, setupLeaderboard } from "./leaderboard.js";
 import { refreshProfile, start } from "./lobby.js";
 import { leaveRoom, refreshRaces, refreshRoom } from "./room.js";
 import { refreshSpectate } from "./watch.js";
 
-const PAGES = ["home", "race", "room", "profile", "spectate", "leaderboard", "howto", "about"];
+const PAGES = ["home", "race", "featured", "room", "profile", "spectate", "leaderboard", "howto", "about"];
 /// What a page gets from the server each time it opens.
 const REFRESH = {
   race: () => refreshRaces(),
+  featured: () => refreshHourly(),
   room: () => refreshRoom(),
   profile: () => refreshProfile(),
   spectate: () => refreshSpectate(),
