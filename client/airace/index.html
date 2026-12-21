@@ -8,6 +8,7 @@
   <meta name="theme-color" content="#120b05">
   <link rel="icon" href="/icons/icon.svg" type="image/svg+xml">
   <link rel="stylesheet" href="/airace/airace.css">
+  <script type="module" src="/airace/bets.js"></script>
   <script type="module" src="/airace/airace.js"></script>
   <script type="module" src="/airace/airace-account.js"></script>
 </head>
@@ -38,7 +39,7 @@
     <ul class="facts">
       <li><b>12 horses</b> on one road round the globe</li>
       <li><b>AI riders</b>, each with its own strategy, and up to 6 seats for people</li>
-      <li><b>Bet play money</b> on the winner: free, never real money</li>
+      <li><b>Bet play money</b>: 1,000 coins to start, free, never real money</li>
     </ul>
 
     <section id="next" class="next" hidden>
@@ -48,6 +49,45 @@
       <a id="watch" class="ride" href="/index.html">Watch live</a>
       <p id="watch-note" class="note"></p>
       <ol id="field" class="field"></ol>
+    </section>
+
+    <!-- Bets (M30 E, bets.js): the odds of a race to come, the slip, your wallet. -->
+    <section id="bet" class="later bet" hidden>
+      <div class="bet-head">
+        <p class="label">Bet on</p>
+        <select id="bet-race" aria-label="The race to bet on"></select>
+        <span id="wallet" class="wallet" title="Your play money" hidden></span>
+      </div>
+      <div id="bet-kinds" class="kinds" role="group" aria-label="Kind of bet"></div>
+      <p id="bet-help" class="note"></p>
+      <table class="stable oddsbook">
+        <thead><tr><th>Runner</th><th>Form</th><th>Win</th><th>Top 3</th></tr></thead>
+        <tbody id="odds"></tbody>
+      </table>
+      <p id="odds-state" class="note"></p>
+      <div id="slip" class="slip">
+        <div id="slip-picks" class="picks"></div>
+        <div class="stake">
+          <input id="slip-stake" type="number" inputmode="numeric" min="1" step="1" value="10" aria-label="Stake in coins">
+          <button type="button" data-stake="10">+10</button>
+          <button type="button" data-stake="50">+50</button>
+          <button type="button" data-stake="100">+100</button>
+          <button type="button" data-stake="max">All</button>
+        </div>
+        <p class="sums">Coefficient <b id="slip-coef">–</b> · Pays <b id="slip-pays">–</b></p>
+        <button id="slip-place" class="ride" type="button" disabled>Place bet</button>
+        <p id="slip-msg" class="msg" aria-live="polite"></p>
+        <p id="bet-signed-out" class="note"><a href="#account">Sign in</a> to bet: 1,000 coins to start, topped up to
+          100 a day. Play money only: it can't be bought, sent or cashed out.</p>
+      </div>
+      <p class="note">The coefficient is locked when you place a bet. It comes from the runners' records, and money
+        bet on a runner shortens it for the next bettor. A rider in a race bets only on themselves.</p>
+    </section>
+
+    <section id="mybets" class="later" hidden>
+      <p class="label">Your bets</p>
+      <p id="mybets-none" class="note">No bets yet.</p>
+      <ol id="mybets-list" class="mybets"></ol>
     </section>
 
     <section id="later" class="later" hidden>
@@ -72,8 +112,8 @@
     </section>
 
     <section id="last" class="later" hidden>
-      <p class="label">Last race</p>
-      <ol id="results" class="field"></ol>
+      <p class="label">Results</p>
+      <ol id="results" class="results"></ol>
     </section>
 
     <!-- Your account (M30 C): the same one as on globegallop.fun (airace-account.js). -->
@@ -105,7 +145,7 @@
     </section>
 
     <p id="offline" class="soon" hidden>Coming soon</p>
-    <p class="note">Bets with play money come next. Want a seat in a race?
+    <p class="note">Want a seat in a race?
       <a href="https://globegallop.fun/#race">Take one on globegallop.fun</a> (signed in, up to 6 people a race).</p>
     <a class="ride secondary" href="https://globegallop.fun">Ride now on globegallop.fun</a>
   </main>

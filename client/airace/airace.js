@@ -2,7 +2,10 @@
 // (GET /featured, server/src/featured.rs): the next race with its countdown,
 // length and field, Watch live once its room is open (the game's own page on
 // this site, watching that race), the races of the next 24 hours, the last
-// results. Bets come in M30 D.
+// results (M30 E: the last 24, each opening on its full order), and the bets
+// (bets.js).
+
+import { betsSchedule, STRATEGIES } from "/airace/bets.js";
 
 const $ = (id) => document.getElementById(id);
 const REFRESH_MS = 15_000;
@@ -33,6 +36,7 @@ async function load() {
     schedule = null;
   }
   render();
+  if (schedule) betsSchedule({ ...schedule, skew });
 }
 
 function item(text, className) {
@@ -81,26 +85,41 @@ function render() {
   $("later").hidden = later.length === 0;
   renderStable();
   renderRiders();
-  const last = schedule.results[0];
-  $("last").hidden = !last;
-  if (last) {
-    $("results").replaceChildren(
-      ...last.lines.slice(0, 6).map((l, k) => {
-        const time = l.finish != null ? ` · ${countdown(l.finish * 1000)}` : l.out ? " · left" : "";
-        return item(`${k + 1}. ${l.name ?? "A rider"}${time}`, l.bot ? "" : "person");
-      }),
-    );
-  }
+  renderResults();
 }
 
-const STRATEGIES = {
-  front_runner: "Front runner",
-  closer: "Closer",
-  shadow: "Shadow",
-  brawler: "Brawler",
-  caster: "Spell caster",
-  risk_taker: "Risk taker",
-};
+/// The last races, latest first: when, how long, the first three; tapped,
+/// the whole order with times.
+function renderResults() {
+  const results = schedule.results;
+  $("last").hidden = results.length === 0;
+  $("results").replaceChildren(
+    ...results.map((race, i) => {
+      const details = document.createElement("details");
+      details.open = i === 0;
+      const head = document.createElement("summary");
+      const when = document.createElement("b");
+      when.textContent = `${clock(race.starts_at_ms)} · ${race.laps * race.lap_km} km`;
+      const podium = document.createElement("span");
+      podium.textContent = race.lines.length
+        ? race.lines.slice(0, 3).map((l, k) => `${k + 1}. ${l.name ?? "A rider"}`).join("  ")
+        : "no finishers";
+      head.append(when, podium);
+      const order = document.createElement("ol");
+      order.className = "field";
+      order.append(
+        ...race.lines.map((l, k) => {
+          const time = l.finish != null ? ` · ${countdown(l.finish * 1000)}` : l.out ? " · left" : "";
+          return item(`${k + 1}. ${l.name ?? "A rider"}${time}`, l.bot ? "" : "person");
+        }),
+      );
+      details.append(head, order);
+      const li = document.createElement("li");
+      li.append(details);
+      return li;
+    }),
+  );
+}
 
 /// A person's record in the hourly races, by their display name.
 const riderRecord = (name) => schedule?.riders?.find((r) => r.name === name);

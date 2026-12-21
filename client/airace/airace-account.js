@@ -3,9 +3,11 @@
 // page asks there first, js/handoff.js), or sign in with an email code here. Signed
 // in: who you are, whether you're shown on airace.fun (needed for a seat in the
 // hourly race), sign out. The session is an HttpOnly cookie, as on the game.
+// Signing in or out tells the bets (bets.js): the wallet and your bets.
 
 import { api } from "/js/account.js";
 import { askOtherSite, siteName } from "/js/handoff.js";
+import { betsAccount } from "/airace/bets.js";
 
 const $ = (id) => document.getElementById(id);
 
@@ -50,6 +52,7 @@ function render() {
       : `Signed in. Pick your name on ${siteName(otherSite)}.`;
     $("acct-airace").checked = Boolean(state.shown_on_airace);
   }
+  if (state) betsAccount(signedIn);
 }
 
 async function load() {

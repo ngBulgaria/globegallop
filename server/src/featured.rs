@@ -60,8 +60,8 @@ const EVERY: Duration = Duration::from_secs(5);
 /// The schedule is worked out again at most this often (seconds), unless
 /// something changed.
 const CACHE_S: i64 = 5;
-/// Results shown on the schedule.
-const RESULTS_SHOWN: i64 = 3;
+/// Results shown on the schedule (airace.fun lists the last 24, M30 E).
+const RESULTS_SHOWN: i64 = 24;
 /// A horse's record covers this many races (about ten days), its form
 /// the last few it ran.
 const RECORD_RACES: i64 = 500;

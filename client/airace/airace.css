@@ -1,4 +1,4 @@
-/* airace.fun's page (M30): until the hourly race is built, what it will be. */
+/* airace.fun's page (M30): the next race, the bets, the schedule, results and records. */
 :root {
   --ink: #fff7ea;
   --accent: #f2a541;
@@ -166,3 +166,112 @@ button.ride:disabled { opacity: 0.5; cursor: default; }
 .account .msg.good { color: #9fd8a0; }
 .account label { display: flex; gap: 8px; align-items: flex-start; text-align: left; font-size: 14px; margin: 12px 0 0; }
 .account .link { background: none; border: 0; padding: 0; color: var(--accent); font: inherit; cursor: pointer; text-decoration: underline; }
+
+/* Bets (M30 E). */
+.bet { text-align: left; }
+.bet-head { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
+.bet-head .label { margin: 0; }
+.bet select, .slip select {
+  min-height: 40px;
+  padding: 6px 10px;
+  border-radius: 10px;
+  border: 1px solid rgba(255, 255, 255, 0.25);
+  background: #24160a;
+  color: var(--ink);
+  font: inherit;
+}
+.wallet {
+  margin-left: auto;
+  padding: 6px 12px;
+  border-radius: 999px;
+  background: rgba(242, 165, 65, 0.18);
+  font-weight: 800;
+  font-variant-numeric: tabular-nums;
+}
+.kinds { display: flex; gap: 6px; flex-wrap: wrap; margin: 14px 0 0; }
+.kinds button, .stake button {
+  min-height: 40px;
+  padding: 8px 12px;
+  border-radius: 10px;
+  border: 1px solid rgba(255, 255, 255, 0.2);
+  background: rgba(255, 255, 255, 0.06);
+  color: var(--ink);
+  font: inherit;
+  font-weight: 700;
+  cursor: pointer;
+}
+.kinds button[aria-pressed="true"] { background: var(--accent); color: #2a1606; border-color: var(--accent); }
+.kinds button:disabled { opacity: 0.35; cursor: default; }
+.oddsbook td small { display: block; font-weight: 400; font-size: 12px; opacity: 0.65; }
+.oddsbook tr.person td { background: rgba(242, 165, 65, 0.12); }
+.oddsbook td:nth-child(3), .oddsbook td:nth-child(4), .oddsbook th:nth-child(3), .oddsbook th:nth-child(4) { text-align: center; }
+@media (max-width: 420px) { .oddsbook th:nth-child(2), .oddsbook td:nth-child(2) { display: table-cell; } }
+.coef {
+  min-width: 58px;
+  min-height: 36px;
+  border-radius: 8px;
+  border: 1px solid rgba(242, 165, 65, 0.5);
+  background: rgba(242, 165, 65, 0.1);
+  color: var(--ink);
+  font: inherit;
+  font-weight: 800;
+  font-variant-numeric: tabular-nums;
+  cursor: pointer;
+}
+.coef[aria-pressed="true"] { background: var(--accent); color: #2a1606; }
+.coef:disabled { opacity: 0.35; cursor: default; }
+.slip {
+  margin: 6px 0 0;
+  padding: 14px;
+  border-radius: 12px;
+  background: rgba(242, 165, 65, 0.08);
+  border: 1px solid rgba(242, 165, 65, 0.3);
+}
+.picks { display: flex; flex-direction: column; gap: 8px; }
+.picks label { display: flex; align-items: center; gap: 10px; }
+.picks span { width: 90px; font-size: 14px; opacity: 0.8; }
+.picks select { flex: 1; min-width: 0; }
+.stake { display: flex; gap: 6px; margin: 12px 0 0; flex-wrap: wrap; }
+.stake input {
+  box-sizing: border-box;
+  width: 100px;
+  min-height: 40px;
+  padding: 8px 10px;
+  border-radius: 10px;
+  border: 1px solid rgba(255, 255, 255, 0.25);
+  background: rgba(0, 0, 0, 0.35);
+  color: var(--ink);
+  font: inherit;
+  font-variant-numeric: tabular-nums;
+}
+.sums { margin: 12px 0; font-size: 15px; }
+.sums b { color: var(--accent); font-variant-numeric: tabular-nums; }
+.slip .ride { width: 100%; }
+.msg { min-height: 1em; margin: 8px 0 0; font-size: 14px; }
+.msg.good { color: #9fd8a0; }
+.bet .note a { color: var(--accent); }
+
+/* Your bets. */
+.mybets, .results { margin: 0; padding: 0; list-style: none; display: flex; flex-direction: column; gap: 6px; text-align: left; }
+.mybets li {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 10px;
+  padding: 8px 10px;
+  border-radius: 8px;
+  background: rgba(255, 255, 255, 0.06);
+  font-size: 14px;
+}
+.mybets b, .mybets small { display: block; }
+.mybets small { opacity: 0.65; }
+.mybets .result { font-weight: 800; white-space: nowrap; font-variant-numeric: tabular-nums; }
+.mybets li.won { background: rgba(159, 216, 160, 0.16); }
+.mybets li.won .result { color: #9fd8a0; }
+.mybets li.lost { opacity: 0.6; }
+
+/* Results: the last races, each opening on its order. */
+.results details { border-radius: 8px; background: rgba(255, 255, 255, 0.06); }
+.results summary { display: flex; flex-direction: column; gap: 2px; padding: 8px 10px; cursor: pointer; font-size: 14px; }
+.results summary span { opacity: 0.8; font-size: 13px; }
+.results details .field { margin: 0; padding: 0 10px 10px; }
