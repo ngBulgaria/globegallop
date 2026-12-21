@@ -6,6 +6,7 @@
 
 import { api } from "./account.js";
 import { app, $, options } from "./app.js";
+import { showFlash } from "./hud.js";
 import { getReady } from "./lobby.js";
 import { openPage, pageOpen } from "./menu.js";
 
@@ -16,7 +17,13 @@ const ERRORS = {
   have_seat: "You have a seat in another race: give it up first.",
   no_seat: "You have no seat in that race.",
   signed_out: "Sign in on your Profile to take a seat.",
+  bad_email: "That doesn't look like an email address.",
+  not_your_email: "That isn't the address you signed in with: the reminder only goes to that one.",
 };
+/// The seat's banners while riding the endless road, minutes before the start.
+const BANNERS_AT_MIN = [10, 2];
+/// How often the schedule is asked again for the reminders, signed in (ms).
+const SEAT_POLL_MS = 60_000;
 
 /// As last fetched: { now_ms, races, results, seat, live }, and the clock's
 /// difference to ours.
@@ -27,6 +34,10 @@ let message = "";
 
 /// The race we have a seat in (its id), if any.
 export const mySeat = () => schedule?.seat ?? null;
+/// That race, as the schedule has it.
+const seatRace = () => schedule?.races.find((r) => r.id === mySeat()) ?? null;
+/// Banners shown already: "race id:minutes".
+const shown = new Set();
 
 /// Now, by the server's clock (ms).
 export const serverNow = () => Date.now() + skew;
@@ -59,7 +70,11 @@ export function countdown(ms) {
 const liveFor = (race) => (schedule?.live && schedule.live.race === race.id ? schedule.live : null);
 
 function render() {
+  renderSeat();
   $("hourly-msg").textContent = message;
+  const signedIn = Boolean(app.account?.signedIn);
+  $("hourly-remind-box").hidden = !signedIn || !schedule;
+  $("hourly-email").hidden = !$("hourly-remind").checked;
   if (!schedule) {
     $("hourly").replaceChildren();
     $("hourly-next").textContent = options.forceOffline ? "" : "Can't reach the server.";
@@ -136,9 +151,49 @@ async function seat(path, race) {
     message = ERRORS.signed_out;
     return render();
   }
-  const r = await api("POST", path, { race });
-  message = r.ok ? "" : ERRORS[r.data.error] ?? (r.status === 0 ? "Can't reach the server." : "Something went wrong.");
+  const body = { race };
+  if (path === "featured/seat" && $("hourly-remind").checked) body.remind = $("hourly-email").value;
+  const r = await api("POST", path, body);
+  if (r.ok && r.data.remind) message = "Seat taken: you'll get one email when its room opens.";
+  else message = r.ok ? "" : ERRORS[r.data.error] ?? (r.status === 0 ? "Can't reach the server." : "Something went wrong.");
   await refreshHourly();
+}
+
+/// Your seat on the home page: when, and once its room is open, a tap into
+/// it.
+function renderSeat() {
+  const race = seatRace();
+  $("hourly-mine").hidden = !race;
+  if (!race) return;
+  const live = liveFor(race);
+  $("hourly-mine-when").textContent = `Your hourly race: ${clock(race.starts_at_ms)}`;
+  $("hourly-mine-sub").textContent = live
+    ? "Its room is open: tap to ride"
+    : `Its room opens at ${clock(race.starts_at_ms - 10 * 60_000)}, ${countdown(race.starts_at_ms - 10 * 60_000 - serverNow())} from now`;
+}
+
+function openSeat() {
+  const race = seatRace();
+  const live = race && liveFor(race);
+  if (live) {
+    getReady();
+    openPage("room", `race=${live.code}`);
+  } else openPage("race");
+}
+
+/// Riding the endless road with a seat: a banner 10 and 2 minutes before
+/// the start (Esc goes back to the menu, where the seat opens its room).
+function seatBanner() {
+  const race = seatRace();
+  if (!race || !app.started || app.race) return;
+  const left = race.starts_at_ms - serverNow();
+  for (const minutes of BANNERS_AT_MIN) {
+    const key = `${race.id}:${minutes}`;
+    if (left <= minutes * 60_000 && left > 0 && !shown.has(key)) {
+      shown.add(key);
+      showFlash(`Your hourly race starts in ${Math.ceil(left / 60_000)} min: ✕ and tap it on the menu`, 6);
+    }
+  }
 }
 
 export function setupHourly() {
@@ -146,7 +201,19 @@ export function setupHourly() {
     all = !all;
     render();
   });
+  $("hourly-remind").addEventListener("change", () => {
+    if ($("hourly-remind").checked && !$("hourly-email").value) $("hourly-email").value = app.account?.email ?? "";
+    render();
+  });
+  $("hourly-mine").addEventListener("click", openSeat);
   setInterval(() => {
-    if (pageOpen("race") && !app.started && !document.hidden) tick();
+    if (document.hidden) return;
+    if (pageOpen("race") && !app.started) tick();
+    if (!app.started) renderSeat();
+    seatBanner();
   }, 1000);
+  // Signed in: the seat stays known, for the home page and the banners.
+  setInterval(() => {
+    if (app.account?.signedIn && !document.hidden && (mySeat() || !app.started)) refreshHourly();
+  }, SEAT_POLL_MS);
 }

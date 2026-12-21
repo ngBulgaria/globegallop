@@ -39,6 +39,8 @@ pub enum ApiError {
     HaveSeat,
     /// They have no seat in that race.
     NoSeat,
+    /// A seat reminder for an address that isn't the account's own.
+    NotYourEmail,
     /// Something broke on our side (the database).
     Server,
 }
@@ -52,7 +54,8 @@ impl ApiError {
             | ApiError::Expired
             | ApiError::BadName
             | ApiError::BadSettings
-            | ApiError::NoSeat => StatusCode::BAD_REQUEST,
+            | ApiError::NoSeat
+            | ApiError::NotYourEmail => StatusCode::BAD_REQUEST,
             ApiError::SeatsClosed | ApiError::SeatsFull | ApiError::HaveSeat => {
                 StatusCode::CONFLICT
             }
@@ -95,6 +98,7 @@ impl ApiError {
             ApiError::SeatsFull => "seats_full",
             ApiError::HaveSeat => "have_seat",
             ApiError::NoSeat => "no_seat",
+            ApiError::NotYourEmail => "not_your_email",
             ApiError::Server => "server",
         }
     }

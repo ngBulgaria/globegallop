@@ -14,13 +14,17 @@
 //!
 //! [`spawn`] keeps the schedule and hands the game the races whose field is
 //! fixed; `/featured` is the schedule for the pages.
+//!
+//! Seat reminders (M30 A2): whoever asks when taking a seat gets one email
+//! when the room opens. The address (checked against the account's hash) is
+//! kept only until then, in `seat_reminders`, and never logged.
 
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use axum::Json;
 use axum::extract::State;
-use axum::http::StatusCode;
+use axum::http::{HeaderMap, StatusCode, header};
 use axum::response::Response;
 use gallop_shared::race::RaceRules;
 use gallop_shared::tuning::{
@@ -34,11 +38,14 @@ use sqlx::PgPool;
 use tracing::{info, warn};
 
 use crate::AppState;
+use crate::accounts::normalize_email;
 use crate::api_error::{ApiError, reply};
 use crate::game_task::{Command, GameHandle};
 use crate::locks::lock;
+use crate::mail::Mailer;
 use crate::race_run::ResultLine;
-use crate::request::SignedIn;
+use crate::request::{Client, SignedIn};
+use crate::rooms::featured_code;
 use crate::stable::Stable;
 
 type Result<T, E = sqlx::Error> = std::result::Result<T, E>;
@@ -180,6 +187,31 @@ impl FeaturedRace {
             seats,
             stable,
         }
+    }
+}
+
+/// A seat reminder to send: to whom, the link into the room, minutes to the
+/// start.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Reminder {
+    pub email: String,
+    pub link: String,
+    pub minutes: i64,
+}
+
+impl Reminder {
+    pub fn subject(&self) -> String {
+        format!("Your hourly race starts in {} minutes", self.minutes)
+    }
+
+    pub fn text(&self) -> String {
+        format!(
+            "Seats are closed and the room of your hourly race is open:\n\n{}\n\n\
+             Be in it before the start to ride. If you aren't, an AI horse rides in your place.\n\n\
+             You asked for this email when you took your seat. We kept your address only to send it, \
+             and have deleted it now.\n",
+            self.link
+        )
     }
 }
 
@@ -483,6 +515,55 @@ impl Featured {
         Ok(())
     }
 
+    /// Asks for one email to `email` (normalized, the account's own) when
+    /// the room of the race `account` has a seat in opens, linking to `site`.
+    pub async fn remind(
+        &self,
+        account: i64,
+        race: i64,
+        email: &str,
+        site: &str,
+    ) -> Result<(), SeatError> {
+        let done = sqlx::query(
+            "INSERT INTO seat_reminders (race_id, account_id, email, site)
+             SELECT race_id, account_id, $3, $4 FROM featured_seats WHERE race_id = $1 AND account_id = $2
+             ON CONFLICT (race_id, account_id) DO UPDATE SET email = $3, site = $4",
+        )
+        .bind(race)
+        .bind(account)
+        .bind(email)
+        .bind(site)
+        .execute(&self.db)
+        .await?;
+        if done.rows_affected() == 0 {
+            return Err(SeatError::NoSeat);
+        }
+        Ok(())
+    }
+
+    /// The reminders to send now, taken out of the database: those whose
+    /// race's room is open (its field fixed) and still to start. Those of
+    /// races already on, over or void go without an email.
+    pub async fn reminders_due(&self, now: i64) -> Result<Vec<Reminder>> {
+        let rows: Vec<(String, String, i64, String, i64)> = sqlx::query_as(
+            "DELETE FROM seat_reminders r USING featured_races f
+             WHERE r.race_id = f.id AND f.state <> 'planned'
+             RETURNING r.email, r.site, f.id, f.state, extract(epoch FROM f.starts_at)::bigint",
+        )
+        .fetch_all(&self.db)
+        .await?;
+        let due = rows
+            .into_iter()
+            .filter(|(_, _, _, state, at)| state == "fixed" && *at > now);
+        Ok(due
+            .map(|(email, site, race, _, at)| Reminder {
+                email,
+                link: format!("{site}/#race={}", featured_code(race)),
+                minutes: (at - now + 30) / 60,
+            })
+            .collect())
+    }
+
     /// The schedule for the pages: the races to come (the one on too), with
     /// who rides; the last results; the horses' records; the seat `account`
     /// has. Nothing secret: no seeds, no account ids.
@@ -691,7 +772,7 @@ pub fn now() -> i64 {
 /// Keeps the schedule for as long as the server runs: the next 24 hours
 /// planned, the fields fixed, and the game handed the races to run. Races
 /// the server before was running when it stopped are void.
-pub fn spawn(featured: Arc<Featured>, game: GameHandle) {
+pub fn spawn(featured: Arc<Featured>, mailer: Mailer, game: GameHandle) {
     tokio::spawn(async move {
         let mut every = tokio::time::interval(EVERY);
         let mut cleaned = false;
@@ -728,6 +809,21 @@ pub fn spawn(featured: Arc<Featured>, game: GameHandle) {
                 }
                 Err(e) => warn!("hourly race schedule: {e}"),
             }
+            match featured.reminders_due(now).await {
+                Ok(reminders) => {
+                    for r in reminders {
+                        let mailer = mailer.clone();
+                        // Sent once: whatever happens, the address is gone.
+                        tokio::spawn(async move {
+                            match mailer.send(&r.email, &r.subject(), &r.text()).await {
+                                Ok(()) => info!("seat reminder sent"),
+                                Err(_) => warn!("a seat reminder couldn't be sent"),
+                            }
+                        });
+                    }
+                }
+                Err(e) => warn!("seat reminders: {e}"),
+            }
         }
     });
 }
@@ -757,16 +853,54 @@ pub async fn schedule(
 #[derive(Deserialize)]
 pub struct SeatBody {
     race: i64,
+    /// One email when the room opens, to this address (the account's own).
+    #[serde(default)]
+    remind: Option<String>,
 }
 
-/// `POST /featured/seat`: a seat in that race.
+/// `POST /featured/seat`: a seat in that race (and a reminder, if asked).
 pub async fn take_seat(
     State(app): State<AppState>,
     SignedIn(account): SignedIn,
+    client: Client,
+    headers: HeaderMap,
     Json(body): Json<SeatBody>,
 ) -> Result<Response, ApiError> {
-    (app.auth.featured.take_seat(account.id, body.race, now())).await?;
-    Ok(reply(StatusCode::OK, json!({ "seat": body.race })))
+    let auth = &app.auth;
+    let remind = match body.remind.as_deref() {
+        Some(raw) => {
+            let email = normalize_email(raw).ok_or(ApiError::BadEmail)?;
+            let theirs = auth.accounts.is_their_email(account.id, &email).await;
+            if !theirs.map_err(|_| ApiError::Server)? {
+                return Err(ApiError::NotYourEmail);
+            }
+            Some(email)
+        }
+        None => None,
+    };
+    (auth.featured.take_seat(account.id, body.race, now())).await?;
+    if let Some(email) = remind {
+        let site = site(&headers, client.https);
+        (auth.featured.remind(account.id, body.race, &email, &site)).await?;
+    }
+    Ok(reply(
+        StatusCode::OK,
+        json!({ "seat": body.race, "remind": body.remind.is_some() }),
+    ))
+}
+
+/// The site a request came to, for links in emails: `https://host`, the host
+/// as the browser named it (only letters, digits, dots, dashes and a port).
+fn site(headers: &HeaderMap, https: bool) -> String {
+    let host = headers.get(header::HOST).and_then(|h| h.to_str().ok());
+    let fine = |h: &&str| {
+        !h.is_empty()
+            && h.len() <= 100
+            && h.chars()
+                .all(|c| c.is_ascii_alphanumeric() || ".-:".contains(c))
+    };
+    let host = host.filter(fine).unwrap_or("globegallop.fun");
+    format!("{}://{host}", if https { "https" } else { "http" })
 }
 
 /// `POST /featured/give-up`: the seat in that race back.
@@ -998,6 +1132,75 @@ mod tests {
             (NOON + 3600 + 62) * 1000,
             "each answer's own clock"
         );
+    }
+
+    async fn reminders(f: &Featured) -> Vec<(String, i64)> {
+        sqlx::query_as("SELECT email, race_id FROM seat_reminders ORDER BY account_id")
+            .fetch_all(&f.db)
+            .await
+            .unwrap()
+    }
+
+    #[tokio::test]
+    async fn a_seat_reminder_is_sent_once_when_the_room_opens_and_the_address_is_gone() {
+        let f = schedule().await;
+        f.plan(NOON).await.unwrap();
+        let s = f.schedule(NOON, None).await.unwrap();
+        let (first, second) = (
+            s["races"][0]["id"].as_i64().unwrap(),
+            s["races"][1]["id"].as_i64().unwrap(),
+        );
+        // No seat, no reminder.
+        assert_eq!(
+            f.remind(1, first, "a@x.org", "https://g.fun").await,
+            Err(SeatError::NoSeat)
+        );
+        f.take_seat(1, first, NOON).await.unwrap();
+        f.remind(1, first, "a@x.org", "https://g.fun")
+            .await
+            .unwrap();
+        f.take_seat(2, first, NOON).await.unwrap();
+        f.remind(2, first, "b@x.org", "https://g.fun")
+            .await
+            .unwrap();
+        // Bo gives their seat up: their address goes with it.
+        f.give_up(2, first, NOON).await.unwrap();
+        assert_eq!(reminders(&f).await, vec![("a@x.org".to_string(), first)]);
+        // Nothing before the room opens.
+        assert!(f.reminders_due(NOON + 3000).await.unwrap().is_empty());
+        let open = NOON + 3600 - 600;
+        f.due(open).await.unwrap();
+        let sent = f.reminders_due(open).await.unwrap();
+        assert_eq!(sent.len(), 1);
+        let r = &sent[0];
+        assert_eq!(r.email, "a@x.org");
+        assert_eq!(
+            r.link,
+            format!("https://g.fun/#race={}", featured_code(first))
+        );
+        assert_eq!(r.minutes, 10);
+        assert!(r.text().contains(&r.link) && r.subject().contains("10 minutes"));
+        assert!(reminders(&f).await.is_empty(), "the address is gone");
+        assert!(f.reminders_due(open).await.unwrap().is_empty(), "sent once");
+        // A race that went void: no email, and the address goes too.
+        f.take_seat(3, second, NOON).await.unwrap();
+        f.remind(3, second, "c@x.org", "https://g.fun")
+            .await
+            .unwrap();
+        f.void_missed(NOON + 3 * 3600, false).await.unwrap();
+        assert!(f.reminders_due(NOON + 3 * 3600).await.unwrap().is_empty());
+        assert!(reminders(&f).await.is_empty());
+    }
+
+    #[test]
+    fn links_in_emails_go_to_the_site_the_seat_was_taken_on() {
+        let mut headers = HeaderMap::new();
+        headers.insert(header::HOST, "airace.fun".parse().unwrap());
+        assert_eq!(site(&headers, true), "https://airace.fun");
+        headers.insert(header::HOST, "localhost:8080".parse().unwrap());
+        assert_eq!(site(&headers, false), "http://localhost:8080");
+        headers.insert(header::HOST, "evil.com/<x>".parse().unwrap());
+        assert_eq!(site(&headers, true), "https://globegallop.fun");
     }
 
     #[tokio::test]
