@@ -1,4 +1,4 @@
-// airace.fun's page (M30 A): the hourly race's schedule from the game server
+// airace.fun's page (M30 A): the featured race's schedule from the game server
 // (GET /featured, server/src/featured.rs): the next race with its countdown,
 // length and field, Watch live once its room is open (the game's own page on
 // this site, watching that race), the races of the next 24 hours, the last
@@ -58,7 +58,7 @@ function render() {
     $("next-time").textContent = clock(next.starts_at_ms);
     $("next-length").textContent =
       `${next.laps} ${next.laps === 1 ? "lap" : "laps"} × ${next.lap_km} km = ${next.laps * next.lap_km} km, about ${minutes(next.laps, next.lap_km)} min`;
-    // People by their display name, with their hourly-race record.
+    // People by their display name, with their featured-race record.
     const people = next.people.map((p) => item(`🏇 ${p ?? "A rider"} · ${summary(riderRecord(p))}`, "person"));
     const horses = next.horses.map((h) => item(h));
     $("field").replaceChildren(...people, ...horses);
@@ -123,7 +123,7 @@ function renderResults() {
   );
 }
 
-/// A person's record in the hourly races, by their display name.
+/// A person's record in the featured races, by their display name.
 const riderRecord = (name) => schedule?.riders?.find((r) => r.name === name);
 
 /// "first race" or "2 wins in 9, form 1-4-2".
@@ -149,7 +149,7 @@ function rows(tbody, list, cells) {
   );
 }
 
-/// The people who rode in the hourly races, best first.
+/// The people who rode in the featured races, best first.
 function renderRiders() {
   const riders = schedule?.riders ?? [];
   $("people").hidden = riders.length === 0;

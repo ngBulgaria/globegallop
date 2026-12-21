@@ -1,4 +1,4 @@
-//! Records and leaderboards of the hourly race on airace.fun (M30 E2): a page
+//! Records and leaderboards of the featured race on airace.fun (M30 E2): a page
 //! for every horse and for every person shown there (their riding and their
 //! betting), and leaderboards of bettors by profit, of horses and of riders
 //! by wins, this week, this month or all time (weeks from Monday, UTC, as

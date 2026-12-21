@@ -1,4 +1,4 @@
-//! Play money and bets on the hourly race (M30 D).
+//! Play money and bets on the featured race (M30 D).
 //!
 //! Every signed-in account has a wallet: [`BET_START_COINS`] the first time it
 //! is looked at, topped up to [`BET_TOPUP_COINS`] the first time each day (UTC)
@@ -456,7 +456,7 @@ impl Featured {
         }))
     }
 
-    /// Each runner's strength from its places in the last hourly races.
+    /// Each runner's strength from its places in the last featured races.
     async fn strengths(&self, conn: &mut PgConnection, runners: &[Runner]) -> Result<Vec<f64>> {
         let rows: Vec<(String,)> = sqlx::query_as(
             "SELECT results::text FROM featured_races WHERE state = 'over' AND results IS NOT NULL

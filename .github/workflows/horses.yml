@@ -1,4 +1,4 @@
-# The hourly race's horses (horses/) change only by pull requests that change nothing else, so each such change can be
+# The featured race's horses (horses/) change only by pull requests that change nothing else, so each such change can be
 # reviewed on its own (the merges of develop into main aside). Whether the horses are within the rules is a test, run by
 # the Check workflow.
 name: Horses

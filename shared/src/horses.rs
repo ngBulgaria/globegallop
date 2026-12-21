@@ -1,4 +1,4 @@
-//! The hourly race's horses (M30 B): each rides one of six prebuilt
+//! The featured race's horses (M30 B): each rides one of six prebuilt
 //! strategies, tuned by a few settings within limits. A horse is a small JSON
 //! file in the repository's `horses/` folder (read by the server); changes to
 //! it come as reviewed pull requests. Every horse rides as well as every

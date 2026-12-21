@@ -1128,7 +1128,7 @@ async fn email_sign_in_locks_a_name() {
     );
 }
 
-/// The hourly race's seats (M30): no consent to be shown on airace.fun, no
+/// The featured race's seats (M30): no consent to be shown on airace.fun, no
 /// seat; asked once; a reminder only to the address the account signs in with.
 #[tokio::test]
 async fn a_seat_needs_consent_once_and_reminders_go_only_to_your_own_address() {

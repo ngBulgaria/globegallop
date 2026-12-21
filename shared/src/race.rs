@@ -135,7 +135,7 @@ pub struct Race {
     /// Riders who finished: who steers for them, and the tick they leave.
     finished: BTreeMap<u32, (Bot, u32)>,
     seed: u64,
-    /// An hourly race (M30 A): the AI horses are what it is about, so it
+    /// A featured race (M30 A): the AI horses are what it is about, so it
     /// goes on without players and the first finish of anyone starts the end.
     featured: bool,
 }
@@ -197,7 +197,7 @@ impl Race {
         (race, sim)
     }
 
-    /// Makes this an hourly race (M30 A): it ends [`RACE_END_AFTER`] after
+    /// Makes this a featured race (M30 A): it ends [`RACE_END_AFTER`] after
     /// the first finish, a bot's too, or [`FEATURED_LIMIT_S`] after GO, and
     /// players leaving don't end it.
     pub fn featured(mut self) -> Self {
@@ -206,7 +206,7 @@ impl Race {
         self
     }
 
-    /// Is this an hourly race?
+    /// Is this a featured race?
     pub fn is_featured(&self) -> bool {
         self.featured
     }
@@ -241,7 +241,7 @@ impl Race {
             sim.remove_rider(id);
         }
         // With no player left to finish, the bots needn't either (but an
-        // hourly race is the bots' own).
+        // featured race is the bots' own).
         let mut players = self.entrants.iter().filter(|e| !e.bot).peekable();
         if !self.featured && players.peek().is_some() && players.all(|e| e.out) {
             self.over = true;
@@ -547,7 +547,7 @@ mod tests {
     }
 
     #[test]
-    fn an_hourly_race_ends_a_minute_after_anyone_finishes_and_goes_on_without_players() {
+    fn a_featured_race_ends_a_minute_after_anyone_finishes_and_goes_on_without_players() {
         let mut ride = Ride::new(RaceRules::new(2, 3), 5, 1, 2);
         ride.race = ride.race.featured();
         assert!(ride.race.is_featured());

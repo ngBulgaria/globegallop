@@ -15,7 +15,7 @@
 //! the next one (a private race lets nobody new in until it is over); a racer goes back to the room when they like. What signed-in
 //! players rode is saved to their account.
 //!
-//! The hourly race (M30 A, [`crate::featured`]) has a room of its own, which
+//! The featured race (M30 A, [`crate::featured`]) has a room of its own, which
 //! the server opens once the field is fixed: no creator, no Ready. Those with
 //! a seat ride, everyone else watches; it starts on time whoever is there,
 //! with the stable's horses in every other place, and closes once its
@@ -103,7 +103,7 @@ struct Room {
     touched: u64,
     /// The server is about to update: no race starts.
     updating: bool,
-    /// The hourly race this room is for, and whether it has started.
+    /// The featured race this room is for, and whether it has started.
     featured: Option<(FeaturedRace, bool)>,
 }
 
@@ -132,13 +132,13 @@ impl Room {
         }
     }
 
-    /// Has `account` a seat in this hourly race?
+    /// Has `account` a seat in this featured race?
     fn seated(&self, account: Option<SavedAccount>) -> bool {
         let seats = self.featured.as_ref().map(|(race, _)| &race.seats);
         account.is_some_and(|a| seats.is_some_and(|s| s.iter().any(|seat| seat.account == a.id)))
     }
 
-    /// The hourly race starts: those with a seat who are here and riding, and
+    /// The featured race starts: those with a seat who are here and riding, and
     /// the stable's horses in all the other places (a seat nobody came for
     /// goes back to the horse that made way). Everyone else watches.
     fn start_featured(&mut self, tick_rate: u32, saves: &mut Vec<Save>) {
@@ -304,7 +304,7 @@ impl Room {
     }
 
     /// One tick of the race, once it has stepped (`before`: how far it was
-    /// before that). An hourly race's results go into `over` when it ends;
+    /// before that). A featured race's results go into `over` when it ends;
     /// its room closes once they have been up for a while (`true`).
     fn ride(
         &mut self,
@@ -378,11 +378,11 @@ pub struct Rooms {
     updating: bool,
     /// Threads the races step on side by side: as many as there are cores.
     threads: usize,
-    /// Now, ms since 1970 (the hourly race starts on the clock).
+    /// Now, ms since 1970 (the featured race starts on the clock).
     now_ms: i64,
-    /// Members an hourly race's room takes: its riders and spectators.
+    /// Members a featured race's room takes: its riders and spectators.
     featured_places: usize,
-    /// Hourly races that started, and those over with their results, still
+    /// Featured races that started, and those over with their results, still
     /// to be written down.
     featured_started: Vec<i64>,
     featured_over: Vec<(i64, Vec<ResultLine>)>,
@@ -410,7 +410,7 @@ impl Rooms {
         }
     }
 
-    /// The hourly race whose field is fixed gets its room, unless it has
+    /// The featured race whose field is fixed gets its room, unless it has
     /// one (the schedule hands it over every few seconds).
     pub fn feature(&mut self, race: FeaturedRace) {
         let known = |r: &Room| r.featured.as_ref().is_some_and(|(f, _)| f.id == race.id);
@@ -430,17 +430,17 @@ impl Rooms {
         room.featured = Some((race, false));
     }
 
-    /// Hourly races started since the last call.
+    /// Featured races started since the last call.
     pub fn featured_started(&mut self) -> Vec<i64> {
         std::mem::take(&mut self.featured_started)
     }
 
-    /// Hourly races over since the last call, with their results.
+    /// Featured races over since the last call, with their results.
     pub(crate) fn featured_over(&mut self) -> Vec<(i64, Vec<ResultLine>)> {
         std::mem::take(&mut self.featured_over)
     }
 
-    /// The hourly race's room, for the pages (`/featured`): its code, the
+    /// The featured race's room, for the pages (`/featured`): its code, the
     /// race and whether it runs; `null` when there is none.
     pub fn featured_json(&self) -> String {
         let room = self.rooms.iter().find(|(_, r)| r.featured.is_some());
@@ -477,7 +477,7 @@ impl Rooms {
     /// The rooms for the next server: their members, settings and creator,
     /// without the race (none should be on).
     pub fn hand_over(&self) -> Vec<HandedRoom> {
-        // The hourly race's room is opened again from the schedule.
+        // The featured race's room is opened again from the schedule.
         let rooms = self.rooms.iter().filter(|(_, r)| r.featured.is_none());
         let rooms = rooms.map(|(code, room)| HandedRoom {
             code: code.clone(),
@@ -622,7 +622,7 @@ impl Rooms {
         let id = self.next_member;
         self.next_member += 1;
         let room = self.rooms.get_mut(&code).expect("room just found");
-        // In the hourly race only those with a seat ride.
+        // In the featured race only those with a seat ride.
         let sits_out = room.featured.is_some() && !room.seated(who.account);
         room.members.push(Member {
             id,
@@ -820,10 +820,10 @@ impl Rooms {
         }
     }
 
-    /// Once a tick: hourly races due start (`now_ms`: the time, ms since
+    /// Once a tick: featured races due start (`now_ms`: the time, ms since
     /// 1970), the races move on (`log`: which knock-offs counted lately, on
     /// every road), members who stayed away too long go, and rooms nobody
-    /// touched for a long time close, as does an hourly race's once its
+    /// touched for a long time close, as does a featured race's once its
     /// results have been up for a while.
     pub fn tick(&mut self, log: &mut UnseatLog, now_ms: i64) {
         self.tick += 1;
@@ -874,7 +874,7 @@ impl Rooms {
         self.close_empty();
     }
 
-    /// Closes the rooms nobody is in, but an hourly race's until it has run.
+    /// Closes the rooms nobody is in, but a featured race's until it has run.
     fn close_empty(&mut self) {
         let wanted = |r: &Room| {
             let featured = r.featured.as_ref();
@@ -953,8 +953,8 @@ fn find(rooms: &mut BTreeMap<String, Room>, conn: u64) -> Option<(&String, &mut 
 
 /// Four random letters and digits. From the OS, so a private race's code
 /// can't be worked out from another's.
-/// The hourly race's room code, the same for a race whichever server opens
-/// it (an update in the last 10 minutes keeps everybody's link; the hourly
+/// The featured race's room code, the same for a race whichever server opens
+/// it (an update in the last 10 minutes keeps everybody's link; the featured
 /// race is public, so a code anybody can work out is no harm).
 pub fn featured_code(race: i64) -> String {
     let n = CODE_CHARS.len() as u64;
@@ -1655,9 +1655,9 @@ mod tests {
         assert_eq!(r.list_json(), "[]", "nobody is there");
     }
 
-    /// The hourly race of one 3 km lap at 10 s (ms since 1970), Ada
+    /// The featured race of one 3 km lap at 10 s (ms since 1970), Ada
     /// (account 5) seated in place of horse 3.
-    fn hourly() -> FeaturedRace {
+    fn featured_race() -> FeaturedRace {
         FeaturedRace {
             id: 1,
             starts_at_ms: 10_000,
@@ -1685,10 +1685,10 @@ mod tests {
         }
     }
 
-    /// The hourly race's room, opened; its code.
-    fn hourly_room(r: &mut Rooms) -> String {
-        r.feature(hourly());
-        r.feature(hourly());
+    /// The featured race's room, opened; its code.
+    fn featured_room(r: &mut Rooms) -> String {
+        r.feature(featured_race());
+        r.feature(featured_race());
         assert_eq!(
             r.room_count(),
             1,
@@ -1710,10 +1710,10 @@ mod tests {
     }
 
     #[test]
-    fn the_hourly_race_starts_on_time_with_those_who_have_a_seat() {
+    fn the_featured_race_starts_on_time_with_those_who_have_a_seat() {
         let mut r = rooms();
         let mut log = UnseatLog::new(1);
-        let code = hourly_room(&mut r);
+        let code = featured_room(&mut r);
         assert_eq!(r.list_json(), "[]", "not among the rooms people make");
         let join = Mode::JoinRace(code.clone());
         let ada = r
@@ -1771,7 +1771,7 @@ mod tests {
     fn a_seat_nobody_came_for_goes_back_to_the_horse() {
         let mut r = rooms();
         let mut log = UnseatLog::new(1);
-        let code = hourly_room(&mut r);
+        let code = featured_room(&mut r);
         r.enter(&Mode::JoinRace(code.clone()), newcomer(3), true)
             .unwrap();
         at(&mut r, &mut log, 10_000);
@@ -1787,13 +1787,13 @@ mod tests {
     }
 
     #[test]
-    fn the_hourly_race_runs_to_the_end_without_anybody_and_then_closes() {
+    fn the_featured_race_runs_to_the_end_without_anybody_and_then_closes() {
         let mut r = Rooms::new(&Config {
             reconnect_grace_s: 3.0,
             ..Config::default()
         });
         let mut log = UnseatLog::new(20);
-        let code = hourly_room(&mut r);
+        let code = featured_room(&mut r);
         let join = Mode::JoinRace(code.clone());
         r.enter(&join, signed_in(1, 5), true).unwrap();
         r.enter(&join, newcomer(2), true).unwrap();

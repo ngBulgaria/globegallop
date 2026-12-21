@@ -100,7 +100,7 @@ pub const SECURITY_HEADERS: [(&str, &str); 5] = [
 
 /// `/ws` is the game connection, `/healthz` the health check, `/riders` who
 /// is in the game (the watch search), `/races` the open race rooms,
-/// `/featured` the hourly race's schedule and seats (see [`featured`]), `/bets`
+/// `/featured` the featured race's schedule and seats (see [`featured`]), `/bets`
 /// play money and bets on it (see [`bets`]), `/auth`,
 /// `/account` and `/names` the sign-in API and `/leaderboard` and `/totals`
 /// (the About page) the numbers kept for them (see [`auth`]), `/sw.js` the

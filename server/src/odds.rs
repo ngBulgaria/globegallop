@@ -1,4 +1,4 @@
-//! The hourly race's odds (M30 D), worked out without the database: the kinds
+//! The featured race's odds (M30 D), worked out without the database: the kinds
 //! of bets, each runner's strength from its places, the chance of an outcome,
 //! the coefficient the house offers for it, and what a bet comes to once the
 //! places are in.
@@ -58,7 +58,7 @@ impl Kind {
     }
 }
 
-/// A runner's strength from its places in the hourly races (latest first;
+/// A runner's strength from its places in the featured races (latest first;
 /// the last [`BET_FORM_RACES`] count): a win counts 3, a 2nd or 3rd 1, over
 /// its races and [`BET_PRIOR_RACES`] average ones. A runner with no races, or
 /// average ones, has 5/12.

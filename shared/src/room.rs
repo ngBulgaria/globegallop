@@ -127,12 +127,12 @@ pub struct RoomView {
     pub racing: Option<Racing>,
     /// The server is about to update: no race starts until it is back.
     pub updating: bool,
-    /// The hourly race (M30 A), which the server runs: no creator, no Ready;
+    /// The featured race (M30 A), which the server runs: no creator, no Ready;
     /// it starts on time.
     pub featured: Option<FeaturedView>,
 }
 
-/// What a room that is an hourly race adds.
+/// What a room that is a featured race adds.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub struct FeaturedView {
     pub race_id: u64,
@@ -155,7 +155,7 @@ impl RoomView {
     }
 
     /// Does somebody ride, is every rider but the creator here and ready, no
-    /// race on, and no update coming? (Never: the hourly race starts on time.)
+    /// race on, and no update coming? (Never: the featured race starts on time.)
     pub fn can_start(&self) -> bool {
         self.featured.is_none()
             && self.racing.is_none()
@@ -187,7 +187,7 @@ pub enum NoRoom {
     Removed,
     /// Nobody touched the room for a long time.
     Idle,
-    /// The hourly race is over and its room closed (M30 A).
+    /// The featured race is over and its room closed (M30 A).
     Over,
 }
 
@@ -287,6 +287,6 @@ mod tests {
             race_id: 1,
             starts_at_ms: 0,
         });
-        assert!(!room.can_start(), "the hourly race starts on time");
+        assert!(!room.can_start(), "the featured race starts on time");
     }
 }

@@ -83,7 +83,7 @@ pub struct RiderAccount {
 
 pub struct Auth {
     pub(crate) accounts: Accounts,
-    /// The hourly race's schedule, in the same database.
+    /// The featured race's schedule, in the same database.
     pub featured: Arc<Featured>,
     saves: SaveQueue,
     mailer: Mailer,

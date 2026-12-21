@@ -15,7 +15,7 @@ import {
 import { app, $, options, KEYS, coarsePointer, UPDATING_MESSAGE } from "./app.js";
 import { CLOSE_REPLACED, openSocket } from "./connection.js";
 import { raceLength, waitingFor } from "./format.js";
-import { clock, countdown, hourlyMessage, mySeat, refreshHourly, serverNow } from "./hourly.js";
+import { clock, countdown, featuredMessage, mySeat, refreshFeatured, serverNow } from "./featured.js";
 import { showFlash } from "./hud.js";
 import { getReady, leaveFullscreen, saveName, startRace } from "./lobby.js";
 import { resetClock } from "./loop.js";
@@ -39,7 +39,7 @@ const WHY = {
   too_many_tries: "Too many tries: wait a few minutes.",
   removed: "The race's creator removed you.",
   idle: "The race closed: nobody did anything for a long time.",
-  over: "The hourly race is over. The next one opens 10 minutes before its start.",
+  over: "The featured race is over. The next one opens 10 minutes before its start.",
   full: "The server is full right now. Try again in a while.",
   unreachable: "Can't reach the server. Races with others need it.",
   lost: "The connection to the race was lost.",
@@ -135,10 +135,10 @@ async function connect(mine) {
     },
   });
   if (room !== mine || answer?.stay) return;
-  // The hourly room after an update: the next server opens it again under
+  // The featured room after an update: the next server opens it again under
   // the same code within moments, so keep trying.
-  const hourly = mine.view?.featured_race !== undefined;
-  if (answer?.why === "no_such_race" && hourly && mine.lostAt) {
+  const featuredRoom = mine.view?.featured_race !== undefined;
+  if (answer?.why === "no_such_race" && featuredRoom && mine.lostAt) {
     mine.updating = true;
     render();
   } else if (answer?.updating) {
@@ -230,27 +230,27 @@ export function leaveRoom() {
   if (socket) sayGoodbye(socket);
 }
 
-/// Out of the room for another reason: back on the Race page (the hourly
+/// Out of the room for another reason: back on the Race page (the featured
 /// race's: the Featured page), which says why.
 function endRoom(why) {
   const socket = room.socket;
-  const hourly = room.view?.featured_race !== undefined;
+  const featuredRoom = room.view?.featured_race !== undefined;
   if (room.riding) stopRiding();
   leaveFullscreen();
   room = null;
   saveToken(null);
   socket?.close();
   const text = WHY[why] ?? WHY.lost;
-  if (hourly) hourlyMessage(text);
+  if (featuredRoom) featuredMessage(text);
   else message = text;
-  if (pageOpen("room")) closePage(hourly ? "featured" : "race");
+  if (pageOpen("room")) closePage(featuredRoom ? "featured" : "race");
   else render();
 }
 
 /// The room page opens, from a link, the list or a reload (or we made the
 /// race and are in it already).
 export function refreshRoom() {
-  refreshHourly(); // a seat in the hourly race
+  refreshFeatured(); // a seat in the featured race
   const code = codeIn(location.hash);
   if (code && room?.code === code) return render();
   if (code) return enterRoom(code);
@@ -328,13 +328,13 @@ function render() {
   const view = room?.view;
   $("room-body").hidden = !view;
   const featured = view?.featured_race !== undefined;
-  $("room-kind").textContent = featured ? "Hourly race" : "Race";
+  $("room-kind").textContent = featured ? "Featured race" : "Race";
   $("room-code").textContent = featured ? "" : room?.code ?? "";
   if (!view) {
     $("room-note").textContent = room ? "Joining…" : "";
     return;
   }
-  if (featured) return renderHourly(view);
+  if (featured) return renderFeatured(view);
   for (const id of ["room-settings", "room-ready", "room-yes", "room-spectate"]) $(id).hidden = false;
   const creator = view.creator === room.me;
   const connected = room.socket !== null;
@@ -358,9 +358,9 @@ function render() {
   $("room-note").textContent = roomNote(view, creator, connected);
 }
 
-/// The hourly race's room: who rides (those with a seat), the AI horses in
+/// The featured race's room: who rides (those with a seat), the AI horses in
 /// the other places, when it starts. A seat rides or watches; no Ready, no Start.
-function renderHourly(view) {
+function renderFeatured(view) {
   const connected = room.socket !== null;
   const seated = mySeat() === view.featured_race;
   const riders = view.members.filter((m) => !m.sits_out);
@@ -387,10 +387,10 @@ function renderHourly(view) {
     button.disabled = !connected;
   }
   $("room-start").hidden = true;
-  $("room-note").textContent = hourlyNote(view, connected, me && !me.sits_out);
+  $("room-note").textContent = featuredNote(view, connected, me && !me.sits_out);
 }
 
-function hourlyNote(view, connected, riding) {
+function featuredNote(view, connected, riding) {
   if (!connected) return room.updating ? UPDATING_MESSAGE : "Connection lost: reconnecting…";
   if (view.racing_lap) return `On now: lap ${view.racing_lap} of ${view.racing_laps}.`;
   const left = view.starts_at_ms - serverNow();
@@ -533,7 +533,7 @@ export function setupRoom() {
   setInterval(() => {
     if (pageOpen("race") && !app.started && !document.hidden) refreshRaces();
   }, LIST_EVERY_MS);
-  // The hourly race's countdown.
+  // The featured race's countdown.
   setInterval(() => {
     if (pageOpen("room") && room?.view?.featured_race !== undefined && !app.started && !document.hidden) render();
   }, 1000);

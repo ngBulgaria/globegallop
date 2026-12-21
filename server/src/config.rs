@@ -8,7 +8,7 @@ pub struct Config {
     pub port: u16,
     /// Directory with the static client files.
     pub client_dir: PathBuf,
-    /// Directory with the hourly race's horses (M30 B).
+    /// Directory with the featured race's horses (M30 B).
     pub horses_dir: PathBuf,
     /// Seed for deterministic world generation.
     pub world_seed: u32,

@@ -2,7 +2,7 @@
 // same server. Signed out: bring the sign-in over from globegallop.fun (its hand-off
 // page asks there first, js/handoff.js), or sign in with an email code here. Signed
 // in: who you are, whether you're shown on airace.fun (needed for a seat in the
-// hourly race), sign out. The session is an HttpOnly cookie, as on the game.
+// featured race), sign out. The session is an HttpOnly cookie, as on the game.
 // Signing in or out tells the bets (bets.js): the wallet and your bets.
 
 import { api } from "/js/account.js";
@@ -108,7 +108,7 @@ async function setShown(agree) {
   if (
     !agree &&
     !confirm(
-      "Take it back? Your name and your hourly-race and betting records leave airace.fun, and a seat you hold in an hourly race whose seats are still open is given up.",
+      "Take it back? Your name and your featured-race and betting records leave airace.fun, and a seat you hold in a featured race whose seats are still open is given up.",
     )
   ) {
     $("acct-airace").checked = true;
