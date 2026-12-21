@@ -124,7 +124,7 @@ export class Account {
     if (
       !agree &&
       !confirm(
-        "Take it back? Your name and hourly-race record leave airace.fun, and a seat you hold in an hourly race whose seats are still open is given up.",
+        "Take it back? Your name and your hourly-race and betting records leave airace.fun, and a seat you hold in an hourly race whose seats are still open is given up.",
       )
     ) {
       $("acct-airace").checked = true;

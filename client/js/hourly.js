@@ -163,7 +163,8 @@ function askSeat(race) {
   $("seat-ask-title").textContent = signedIn ? "Take a seat?" : "Sign in first";
   $("seat-ask-text").textContent = signedIn
     ? "Riders with a seat are shown on airace.fun, where people bet on the races, with their display name and " +
-      "hourly-race record (races, wins, places). You can take this back on your Profile."
+      "hourly-race record (races, wins, places), and their betting record if they bet (profit, bets won). You can " +
+      "take this back on your Profile."
     : "A seat in the hourly race needs an account: sign in on your Profile.";
   $("seat-ask-yes").textContent = signedIn ? "Agree and take the seat" : "Go to Profile";
   onAgree = signedIn ? () => seat("featured/seat", race, true) : () => openPage("profile");

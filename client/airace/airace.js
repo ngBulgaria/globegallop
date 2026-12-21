@@ -6,6 +6,7 @@
 // (bets.js).
 
 import { betsSchedule, STRATEGIES } from "/airace/bets.js";
+import { horseLink, link, personLink } from "/airace/records.js";
 
 const $ = (id) => document.getElementById(id);
 const REFRESH_MS = 15_000;
@@ -132,14 +133,15 @@ function summary(record) {
   return `${wins}, form ${record.form.join("-")}`;
 }
 
-/// A table body of records: the cells of each row.
+/// A table body of records: the cells of each row (text, or a link).
 function rows(tbody, list, cells) {
   tbody.replaceChildren(
     ...list.map((r) => {
       const tr = document.createElement("tr");
-      for (const text of cells(r)) {
+      for (const cell of cells(r)) {
         const td = document.createElement("td");
-        td.textContent = text;
+        if (cell instanceof Node) td.append(cell);
+        else td.textContent = cell;
         tr.append(td);
       }
       return tr;
@@ -151,7 +153,7 @@ function rows(tbody, list, cells) {
 function renderRiders() {
   const riders = schedule?.riders ?? [];
   $("people").hidden = riders.length === 0;
-  rows($("riders"), riders, (r) => [r.name, r.races, r.wins, r.top3, r.form.join("-")]);
+  rows($("riders"), riders, (r) => [link(r.name, personLink(r.name)), r.races, r.wins, r.top3, r.form.join("-")]);
 }
 
 /// The 12 horses, their strategy and record: races won and in the top 3 of
@@ -160,7 +162,7 @@ function renderStable() {
   const stable = schedule?.stable ?? [];
   $("stable").hidden = stable.length === 0;
   rows($("horses"), stable, (h) => [
-    h.name,
+    link(h.name, horseLink(h.number)),
     STRATEGIES[h.strategy] ?? h.strategy,
     `${h.wins}/${h.races}`,
     `${h.top3}/${h.races}`,
