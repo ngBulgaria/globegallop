@@ -588,7 +588,7 @@ export class Renderer {
     return { camU, meU, origin };
   }
 
-  /// The broadcast's camera picked (0-2), or Auto again (null).
+  /// The broadcast's camera picked (0-3), or Auto again (null).
   pickCamera(index) {
     this.director ??= new Director();
     this.director.pick(index);
@@ -600,13 +600,17 @@ export class Renderer {
   }
 
   /// The broadcast (airace.fun, M30 E3): one of three cameras up high over the
-  /// rider followed (the leader), cutting between them on Auto and zooming
+  /// rider followed (the leader), or their eyes (M32 D), cutting between them on Auto and zooming
   /// slowly in and out (camera.js Director). Between cuts it drifts after the
   /// leader; a cut jumps.
   placeBroadcast(me, frameDt) {
     const { track, camera } = this;
     this.director ??= new Director();
-    const shot = this.director.shot(performance.now() / 1000);
+    const shot = this.director.shot(performance.now() / 1000, me);
+    this.eyesOf = shot.eyes ? me.id : null;
+    this.broadcastFov = (shot.fov * this.baseFov) / FOV; // wider on an upright screen, as the game's view
+    if (Math.abs(this.broadcastFov - camera.fov) > 0.01) this.setFov(this.broadcastFov);
+    if (shot.eyes) return this.placeEyes(me, shot, frameDt);
     const jump = shot.cut || !this.tv || Math.abs(me.s - this.tv.s) > 50; // a cut, or a new leader far off
     if (jump) this.tv = { s: me.s, x: me.x, back: shot.back, side: shot.side, up: shot.up, ahead: shot.ahead };
     else {
@@ -632,8 +636,32 @@ export class Renderer {
     camera.position.set(0, this.camY, 0);
     camera.lookAt(T.x - origin.x, this.lookY, T.z - origin.z);
     camera.updateMatrixWorld();
-    this.broadcastFov = (shot.fov * this.baseFov) / FOV; // wider on an upright screen, as the game's view
-    if (Math.abs(this.broadcastFov - camera.fov) > 0.01) this.setFov(this.broadcastFov);
+    return { camU, meU: me.s, origin };
+  }
+
+  /// Through the rider's eyes (M32 D): from the saddle along the road, over
+  /// the horse's head (the rider isn't drawn: drawRiders). It goes where the
+  /// horse goes, jumps and ramps too, but doesn't hop with the stride.
+  placeEyes(me, shot, frameDt) {
+    const { track, camera } = this;
+    const camU = me.s - shot.back;
+    this.lastCamU = camU;
+    this.tv = null; // the next camera starts afresh
+    track.focus(camU);
+    track.road.keepNear(camU);
+    this.gatherNear(camU);
+    const lift = me.height > 0 ? me.height : this.rampLift(me.s, me.x);
+    const lean = bendLean(track.curveAt(me.s), me.speed);
+    this.lean = shot.cut ? lean : ease(this.lean ?? lean, lean, LEAN_RATE, frameDt);
+    const P = track.place(camU, me.x, 0, this.p);
+    const origin = { x: P.x, z: P.z };
+    this.camY = track.smoothHeight(camU) + shot.up + lift;
+    const T = track.place(me.s + shot.ahead, me.x, 0, this.lookAt);
+    this.lookY = track.smoothHeight(me.s + shot.ahead) + LOOK_HEIGHT + lift * 0.5;
+    camera.position.set(0, this.camY, 0);
+    camera.lookAt(T.x - origin.x, this.lookY, T.z - origin.z);
+    camera.rotateZ(-this.lean);
+    camera.updateMatrixWorld();
     return { camU, meU: me.s, origin };
   }
 
@@ -792,6 +820,7 @@ export class Renderer {
         poseHorse(entry.horse, {
           phase: a.phase, gait: r.gait, speed: r.speed, tuck: Math.min(1, r.height * 4), kick: kickAmount,
           kickSide: r.kickSide, horseKick: (fx & FX_THUNDER_KICK) !== 0, time: now + r.id, wind: wind.strength.value,
+          riderless: view.broadcast && r.id === this.eyesOf, // we look through their eyes
         });
         entry.person.visible = false;
         this.horseShadow(r.s, r.x, lift, Math.max(0.4, 1 - lift * 0.15), a.yaw);

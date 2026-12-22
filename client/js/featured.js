@@ -39,6 +39,8 @@ export const mySeat = () => schedule?.seat ?? null;
 const seatRace = () => schedule?.races.find((r) => r.id === mySeat()) ?? null;
 /// Banners shown already: "race id:minutes".
 const shown = new Set();
+/// Races whose room we were taken into (once each: who leaves it stays out).
+const called = new Set();
 
 /// Now, by the server's clock (ms).
 export const serverNow = () => Date.now() + skew;
@@ -75,6 +77,8 @@ export function countdown(ms) {
 
 /// The race on now (its room open: the field is fixed), if it is this one.
 const liveFor = (race) => (schedule?.live && schedule.live.race === race.id ? schedule.live : null);
+/// Has it started? By the clock too: the schedule may be a minute old.
+const begun = (race, live) => live.started || serverNow() >= race.starts_at_ms;
 
 function render() {
   renderSeat();
@@ -114,7 +118,8 @@ function raceRow(race) {
   let action = "";
   let go = null;
   if (live) {
-    action = mine ? "Ride" : "Watch";
+    // Once started, the field is as it is: a seat nobody came for is a horse's.
+    action = mine && !begun(race, live) ? "Ride" : "Watch";
     go = () => {
       getReady();
       openPage("room", `race=${live.code}`);
@@ -197,7 +202,7 @@ function renderSeat() {
   const live = liveFor(race);
   $("featured-mine-when").textContent = `Your featured race: ${clock(race.starts_at_ms)}`;
   $("featured-mine-sub").textContent = live
-    ? "Its room is open: tap to ride"
+    ? begun(race, live) ? "It has started: tap to watch" : "Its room is open: tap to ride"
     : `Its room opens at ${clock(race.starts_at_ms - 10 * 60_000)}, ${countdown(race.starts_at_ms - 10 * 60_000 - serverNow())} from now`;
 }
 
@@ -208,6 +213,17 @@ function openSeat() {
     getReady();
     openPage("room", `race=${live.code}`);
   } else openPage("featured");
+}
+
+/// Waiting on the home or Featured page with a seat: into the race's room by
+/// itself once it is open. Only who is in the room at the start rides.
+function callToRoom() {
+  const race = seatRace();
+  const live = race && liveFor(race);
+  if (!live || begun(race, live) || app.started || called.has(race.id)) return;
+  if (!pageOpen("home") && !pageOpen("featured")) return;
+  called.add(race.id);
+  openPage("room", `race=${live.code}`);
 }
 
 /// Riding the endless road with a seat: a banner 10 and 2 minutes before
@@ -248,10 +264,15 @@ export function setupFeatured() {
     if (document.hidden) return;
     if (pageOpen("featured") && !app.started) tick();
     if (!app.started) renderSeat();
+    callToRoom();
     seatBanner();
   }, 1000);
   // Signed in: the seat stays known, for the home page and the banners.
   setInterval(() => {
     if (app.account?.signedIn && !document.hidden && (mySeat() || !app.started)) refreshFeatured();
   }, SEAT_POLL_MS);
+  // Back on this tab: the room may have opened meanwhile.
+  document.addEventListener("visibilitychange", () => {
+    if (!document.hidden && app.account?.signedIn && mySeat()) refreshFeatured();
+  });
 }

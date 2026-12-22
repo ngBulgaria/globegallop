@@ -25,7 +25,7 @@ use std::sync::atomic::{AtomicI64, Ordering};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use axum::Json;
-use axum::extract::State;
+use axum::extract::{Query, State};
 use axum::http::{HeaderMap, StatusCode};
 use axum::response::Response;
 use gallop_shared::race::RaceRules;
@@ -42,6 +42,7 @@ use tracing::{info, warn};
 use crate::AppState;
 use crate::accounts::normalize_email;
 use crate::api_error::{ApiError, reply};
+use crate::auth::limit;
 use crate::bets::{self, Refund};
 use crate::fresh::Fresh;
 use crate::game_task::{Command, GameHandle};
@@ -62,11 +63,11 @@ const EVERY: Duration = Duration::from_secs(5);
 /// The schedule is worked out again at most this often (seconds), unless
 /// something changed.
 const CACHE_S: i64 = 5;
-/// The past races ([`History`]) and the leaderboards are read again at most this
-/// often (seconds), unless something changed.
-pub(crate) const RECORDS_S: i64 = 60;
-/// Results shown on the schedule (airace.fun lists the last 24, M30 E).
-const RESULTS_SHOWN: i64 = 24;
+/// The past races ([`History`]) are read again at most this often (seconds),
+/// unless something changed.
+const RECORDS_S: i64 = 60;
+/// Races on one page of the past ones (airace.fun, M32 C).
+const PAST_PAGE: i64 = 20;
 /// A horse's record covers this many races (about ten days), its form
 /// the last few it ran.
 const RECORD_RACES: i64 = 500;
@@ -84,9 +85,6 @@ pub(crate) struct Finisher {
 pub(crate) struct History {
     /// The last [`RECORD_RACES`] races, latest first, each in place order.
     pub races: Vec<Vec<Finisher>>,
-    /// The last [`RESULTS_SHOWN`] for the pages (with the lines' account,
-    /// which [`Featured::schedule`] takes out).
-    results: Vec<Value>,
     /// The horses' and the people's records.
     stable: Vec<Value>,
     riders: Vec<Value>,
@@ -137,6 +135,14 @@ fn name_in(line: &Value, names: &BTreeMap<i64, String>) -> Value {
         Some(account) => names.get(&account).cloned().into(),
         None => line["name"].clone(),
     }
+}
+
+/// Page `page` of `rows` rows, `size` to a page: which page it is (past the
+/// end: the last), how many there are (at least one), and the rows before it.
+pub(crate) fn page_of(page: u32, rows: i64, size: i64) -> (i64, i64, i64) {
+    let pages = ((rows + size - 1) / size).max(1);
+    let page = (page as i64).clamp(1, pages);
+    (page, pages, (page - 1) * size)
 }
 
 /// Every length a featured race can have: (laps, lap km), laps of whole road
@@ -299,8 +305,6 @@ pub struct Featured {
     cache: Fresh<Value>,
     /// The past races: they change only when one ends, or with a name or a consent.
     history: Fresh<History>,
-    /// The leaderboards ([`crate::records`]), by board and period.
-    pub(crate) boards: [Fresh<Value>; 9],
     /// The start slot (seconds) the schedule was last planned from.
     planned: AtomicI64,
 }
@@ -312,7 +316,6 @@ impl Featured {
             stable,
             cache: Fresh::default(),
             history: Fresh::default(),
-            boards: Default::default(),
             planned: AtomicI64::new(i64::MIN),
         }
     }
@@ -326,9 +329,6 @@ impl Featured {
     /// name was chosen, a consent given or taken back, an account deleted.
     pub(crate) fn forget_records(&self) {
         self.history.forget();
-        for board in &self.boards {
-            board.forget();
-        }
         self.forget();
     }
 
@@ -712,12 +712,6 @@ impl Featured {
         for race in body["races"].as_array_mut().into_iter().flatten() {
             race["mine"] = (seat.is_some() && race["id"].as_i64() == seat).into();
         }
-        let results = body["results"].as_array_mut().into_iter().flatten();
-        for line in results.flat_map(|r| r["lines"].as_array_mut().into_iter().flatten()) {
-            let theirs = account.is_some() && line["account"].as_i64() == account;
-            line["mine"] = theirs.into();
-            line.as_object_mut().map(|l| l.remove("account"));
-        }
         body["seat"] = seat.into();
         body["agreed"] = agreed.into();
         body["now_ms"] = (now * 1000).into(); // the pages set their clocks by it
@@ -908,9 +902,64 @@ impl Featured {
             .collect();
         let history = self.history(now).await?;
         Ok(json!({
-            "now_ms": now * 1000, "races": races, "results": history.results,
+            "now_ms": now * 1000, "races": races,
             "stable": history.stable, "riders": history.riders,
         }))
+    }
+
+    /// Page `page` (from 1; past the end: the last one) of the races that are
+    /// over, latest first: each with the coins bet on it, by how many, and the
+    /// whole order (`mine`: `account`'s line). No account ids; people by their
+    /// display name now, while they agree to be shown.
+    pub async fn past(&self, page: u32, account: Option<i64>) -> Result<Value> {
+        let (races,): (i64,) = sqlx::query_as(
+            "SELECT count(*) FROM featured_races WHERE state = 'over' AND results IS NOT NULL",
+        )
+        .fetch_one(&self.db)
+        .await?;
+        let (page, pages, skip) = page_of(page, races, PAST_PAGE);
+        let done: Vec<(i64, i64, i32, i32, String, i64, i64)> = sqlx::query_as(
+            "SELECT r.id, extract(epoch FROM r.starts_at)::bigint, r.laps, r.lap_km, r.results::text,
+                    coalesce(b.total, 0)::bigint, coalesce(b.bettors, 0)
+             FROM (SELECT * FROM featured_races WHERE state = 'over' AND results IS NOT NULL
+                   ORDER BY starts_at DESC LIMIT $1 OFFSET $2) r
+             LEFT JOIN LATERAL (SELECT sum(stake) AS total, count(DISTINCT account_id) AS bettors
+                   FROM bets WHERE race_id = r.id AND state <> 'refunded') b ON true
+             ORDER BY r.starts_at DESC",
+        )
+        .bind(PAST_PAGE)
+        .bind(skip)
+        .fetch_all(&self.db)
+        .await?;
+        let lines_of = |json: &str| -> Vec<Value> {
+            let lines: Value = serde_json::from_str(json).unwrap_or_default();
+            lines.as_array().cloned().unwrap_or_default()
+        };
+        let done: Vec<_> = (done.into_iter())
+            .map(|(id, at, laps, lap_km, json, total, bettors)| {
+                (id, at, laps, lap_km, lines_of(&json), total, bettors)
+            })
+            .collect();
+        let people = (done.iter().flat_map(|r| &r.4)).filter_map(|l| l["account"].as_i64());
+        let names = self.names(people.collect()).await?;
+        let races: Vec<Value> = (done.into_iter())
+            .map(|(id, at, laps, lap_km, lines, total, bettors)| {
+                let lines: Vec<Value> = (lines.iter())
+                    .map(|l| {
+                        json!({
+                            "name": name_in(l, &names), "bot": l["bot"], "horse": l["horse"],
+                            "finish": l["finish"], "out": l["out"],
+                            "mine": account.is_some() && l["account"].as_i64() == account,
+                        })
+                    })
+                    .collect();
+                json!({
+                    "id": id, "starts_at_ms": at * 1000, "laps": laps, "lap_km": lap_km,
+                    "total": total, "bettors": bettors, "lines": lines,
+                })
+            })
+            .collect();
+        Ok(json!({ "page": page, "pages": pages, "races": races }))
     }
 
     /// The past races, as last read.
@@ -918,7 +967,7 @@ impl Featured {
         self.history.get(now, RECORDS_S, self.read_history()).await
     }
 
-    /// The last results, and the horses' and the people's records from the
+    /// The horses' and the people's records from the
     /// last [`RECORD_RACES`] races: races, wins, top 3, and the last
     /// [`FORM_RACES`] places, latest first. People by their display name now
     /// (taking a seat means being shown), only the featured races (nothing of
@@ -942,31 +991,9 @@ impl Featured {
                 race.iter().map(line).collect()
             })
             .collect();
-        let done: Vec<(i64, i64, i32, i32, String)> = sqlx::query_as(
-            "SELECT id, extract(epoch FROM starts_at)::bigint, laps, lap_km, results::text
-             FROM featured_races WHERE state = 'over' AND results IS NOT NULL
-             ORDER BY starts_at DESC LIMIT $1",
-        )
-        .bind(RESULTS_SHOWN)
-        .fetch_all(&self.db)
-        .await?;
         let names = self
             .names(rows.iter().filter_map(|r| r.2).collect())
             .await?;
-        let results = (done.into_iter())
-            .map(|(id, at, laps, lap_km, lines)| {
-                let lines: Value = serde_json::from_str(&lines).unwrap_or_default();
-                let lines: Vec<Value> = (lines.as_array().into_iter().flatten())
-                    .map(|l| {
-                        json!({
-                            "name": name_in(l, &names), "bot": l["bot"], "horse": l["horse"],
-                            "finish": l["finish"], "out": l["out"], "account": l["account"],
-                        })
-                    })
-                    .collect();
-                json!({ "id": id, "starts_at_ms": at * 1000, "laps": laps, "lap_km": lap_km, "lines": lines })
-            })
-            .collect();
         let mut riders: Vec<Value> = (names.iter())
             .map(|(&account, name)| {
                 let mut record = record(&places(&races, |l| l.account == Some(account)));
@@ -984,7 +1011,6 @@ impl Featured {
         Ok(History {
             stable: records(&self.stable, &races),
             races,
-            results,
             riders,
         })
     }
@@ -1147,6 +1173,27 @@ pub async fn schedule(
             ApiError::Server
         })?;
     body["live"] = serde_json::from_str(&app.game.featured.get()).unwrap_or_default();
+    Ok(reply(StatusCode::OK, body))
+}
+
+#[derive(Deserialize)]
+pub struct PageQuery {
+    pub page: Option<u32>,
+}
+
+/// `GET /featured/past?page=`: the races that are over ([`Featured::past`]).
+pub async fn past(
+    State(app): State<AppState>,
+    client: Client,
+    signed_in: Option<SignedIn>,
+    Query(q): Query<PageQuery>,
+) -> Result<Response, ApiError> {
+    limit(&app.auth.boards_per_ip, client)?;
+    let account = signed_in.map(|SignedIn(a)| a.id);
+    let body = (app.auth.featured.past(q.page.unwrap_or(1), account).await).map_err(|e| {
+        warn!("past featured races: {e}");
+        ApiError::Server
+    })?;
     Ok(reply(StatusCode::OK, body))
 }
 
@@ -1472,7 +1519,9 @@ mod tests {
         ];
         f.finish(first, &results).await.unwrap();
         let s = f.schedule(NOON + EVERY + 900, Some(4)).await.unwrap();
-        let done = &s["results"][0];
+        let past = f.past(1, Some(4)).await.unwrap();
+        assert!(!past.to_string().contains("account"), "no account ids");
+        let done = &past["races"][0];
         assert_eq!(done["id"], first);
         assert_eq!(done["lines"][0]["name"], "Ironhoof");
         assert_eq!(done["lines"][1]["mine"], true);
@@ -1505,7 +1554,8 @@ mod tests {
         f.forget_records();
         let s = f.schedule(NOON + EVERY + 900, Some(4)).await.unwrap();
         assert_eq!(s["riders"].as_array().unwrap().len(), 1);
-        let lines = &s["results"][0]["lines"];
+        let past = f.past(1, Some(4)).await.unwrap();
+        let lines = &past["races"][0]["lines"];
         assert_eq!(
             (lines[1]["name"].clone(), lines[2]["name"].clone()),
             (json!("R4"), Value::Null)
@@ -1558,9 +1608,10 @@ mod tests {
             out: false,
         };
         f.finish(race.id, &[line]).await.unwrap();
-        // Within the cache's seconds, the new results show at once.
+        assert_eq!(f.past(1, None).await.unwrap()["races"][0]["id"], race.id);
+        // Within the cache's seconds, horse 3's record has the race at once.
         let s = f.schedule(NOON + EVERY + 62, None).await.unwrap();
-        assert_eq!(s["results"][0]["id"], race.id);
+        assert_eq!(s["stable"][2]["races"], 1);
         assert_eq!(
             s["now_ms"],
             (NOON + EVERY + 62) * 1000,
@@ -1708,16 +1759,17 @@ mod tests {
             line("Ironhoof", Some(3), None),
         ];
         f.finish(first, &results).await.unwrap();
-        let s = f.schedule(NOON + EVERY + 900, None).await.unwrap();
         let names = |s: &Value| -> Vec<Value> {
-            let lines = s["results"][0]["lines"].as_array().unwrap();
+            let lines = s["races"][0]["lines"].as_array().unwrap();
             lines.iter().map(|l| l["name"].clone()).collect()
         };
-        assert_eq!(names(&s), [json!("R1"), Value::Null, json!("Ironhoof")]);
+        let past = f.past(1, None).await.unwrap();
+        assert_eq!(names(&past), [json!("R1"), Value::Null, json!("Ironhoof")]);
         delete(1).await;
         f.forget_records();
         let s = f.schedule(NOON + EVERY + 900, None).await.unwrap();
-        assert_eq!(names(&s), [Value::Null, Value::Null, json!("Ironhoof")]);
+        let past = f.past(1, None).await.unwrap();
+        assert_eq!(names(&past), [Value::Null, Value::Null, json!("Ironhoof")]);
         assert_eq!(s["riders"], json!([]));
         assert_eq!(s["stable"][2]["form"], json!([3]), "places stay");
         let (kept,): (String,) =

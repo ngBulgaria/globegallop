@@ -294,12 +294,17 @@ export function showConsent(forSignIn) {
 /// Settings buttons, the account's name and settings.
 export function setupAccount() {
   const { account, settings } = app;
+  // "Race yourself" on airace.fun, signed in there (client/airace/pages.js
+  // raceLink): the Featured page, and their sign-in brought over (it asks there).
+  const fromAirace = location.hash === "#featured=airace";
+  if (fromAirace) history.replaceState(history.state, "", "#featured");
   if (!options.forceOffline) {
     account.load().then((state) => {
       if (state.signed_in && state.name) nameInput.value = state.name;
       settings.fromAccount(state);
       checkName();
       if (state.signed_in) refreshFeatured(); // your seat in the featured race
+      else if (fromAirace && account.otherSite) account.fromOtherSite();
     });
   }
   $("open-settings").addEventListener("click", () => settings.open());
@@ -331,13 +336,13 @@ function setupConsent() {
     setConsent("yes");
     settings.saveLocal();
     $("consent").hidden = true;
-    if (consentForSignIn) account.showForm(true);
+    if (consentForSignIn) account.consented(true);
   });
   $("consent-no").addEventListener("click", () => {
     setConsent("no");
     $("consent").hidden = true;
     if (account.signedIn) account.logout();
-    account.showForm(false);
+    account.consented(false);
   });
   $("set-cookies").addEventListener("click", () => {
     settings.close();

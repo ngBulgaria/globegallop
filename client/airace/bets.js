@@ -5,17 +5,11 @@
 // Play money only: coins can't be bought, sent or cashed out.
 
 import { api } from "/js/account.js";
+import { STRATEGIES } from "/airace/lineup.js";
+import { pageOf, pager } from "/airace/pages.js";
+import { betText, signedCoins, tiles, when } from "/airace/records.js";
 
 const $ = (id) => document.getElementById(id);
-
-export const STRATEGIES = {
-  front_runner: "Front runner",
-  closer: "Closer",
-  shadow: "Shadow",
-  brawler: "Brawler",
-  caster: "Spell caster",
-  risk_taker: "Risk taker",
-};
 
 const KINDS = {
   win: { picks: 1, name: "Win", help: "Your pick wins the race." },
@@ -47,7 +41,8 @@ let picks = [null];
 let quoted = null; // the coefficient the server quoted for the slip
 let quoteFor = ""; // the slip it was quoted for
 let wallet = null;
-let mine = [];
+let mine = null; // GET /bets: { coins, open, past, page, pages, totals }
+let minePage = 1; // of the finished bets
 
 const coins = (n) => `${Math.round(n).toLocaleString()} 🪙`;
 const coef = (c) => (c == null ? "–" : c.toFixed(2));
@@ -111,11 +106,28 @@ export function betsAccount(isIn) {
 
 /// Your finished bets were deleted with your records (airace-account.js).
 export function betsDeleted() {
+  minePage = 1;
   loadMine();
 }
 
+/// Opens the Bet page with that race on the slip (M32 B, from the front page):
+/// `key` picked to win, or no pick yet. A race already started: the next one.
+export function betOn(id, key = null) {
+  if (upcoming().some((r) => r.id === id) && (race !== id || key)) {
+    if (race !== id) odds = null;
+    race = id;
+    kind = "win";
+    resetSlip();
+    picks[0] = key;
+    $("bet-race").value = id;
+    render();
+  }
+  location.hash = "bet"; // asks for the odds (below)
+}
+
+/// The odds of the slip's race, asked for only while the Bet page is open.
 async function loadOdds() {
-  if (race == null) return;
+  if (race == null || pageOf(location.hash).page !== "bet") return;
   const asked = race;
   const r = await api("GET", `/bets/odds?race=${asked}`);
   if (asked !== race) return;
@@ -133,13 +145,21 @@ async function loadOdds() {
 async function loadMine() {
   if (!signedIn) {
     wallet = null;
-    mine = [];
+    mine = null;
+    minePage = 1;
+    changed("mine", null);
     return renderMine();
   }
-  const r = await api("GET", "/bets");
+  const asked = minePage;
+  const r = await api("GET", `/bets?page=${asked}`);
+  if (asked !== minePage) return; // another page meanwhile
   if (r.status === 401) signedIn = false;
   wallet = r.ok ? r.data.coins : null;
-  mine = r.ok ? r.data.bets : [];
+  $("mybets-failed").hidden = r.ok;
+  if (r.ok) {
+    mine = r.data;
+    minePage = mine.page;
+  }
   renderMine();
   render();
 }
@@ -341,38 +361,53 @@ function renderPicks() {
   );
 }
 
-const KIND_TEXT = {
-  win: (n) => `${n[0]} to win`,
-  top3: (n) => `${n[0]} in the top 3`,
-  exact: (n) => `${n.join(" – ")}, exactly`,
-  h2h: (n) => `${n[0]} ahead of ${n[1]}`,
-};
-
+/// The My bets page (M32 C): what the finished bets come to, the open ones
+/// (the next race first), then the finished ones, a page at a time.
 function renderMine() {
   $("mybets").hidden = !signedIn;
-  $("mybets-none").hidden = mine.length > 0;
-  $("mybets-list").replaceChildren(
-    ...mine.map((b) => {
-      const li = document.createElement("li");
-      li.className = b.state;
-      const what = document.createElement("span");
-      const title = document.createElement("b");
-      title.textContent = KIND_TEXT[b.kind]?.(b.picks.map((p) => p.name ?? "A rider")) ?? b.kind;
-      const sub = document.createElement("small");
-      sub.textContent = `${clock(b.starts_at_ms)} race · ${coins(b.stake)} at ${coef(b.coefficient)}`;
-      what.append(title, sub);
-      const result = document.createElement("span");
-      result.className = "result";
-      result.textContent = {
-        open: `pays ${coins(payout(b.stake, b.coefficient))}`,
-        won: `won ${coins(b.payout)}`,
-        lost: "lost",
-        refunded: "given back",
-      }[b.state] ?? b.state;
-      li.append(what, result);
-      return li;
-    }),
+  $("mybets-out").hidden = signedIn;
+  if (!mine || !changed("mine", mine)) return;
+  const { open, past, totals } = mine;
+  $("mybets-none").hidden = open.length + past.length > 0;
+  $("mybets-totals").replaceChildren(
+    ...(totals.bets
+      ? [tiles([
+          ["finished bets", totals.bets.toLocaleString()],
+          ["won", `${totals.won} (${Math.round((totals.won / totals.bets) * 100)}%)`],
+          ["staked", coins(totals.staked)],
+          [totals.profit < 0 ? "lost" : "profit", signedCoins(totals.profit)],
+        ])]
+      : []),
   );
+  $("mybets-open-part").hidden = open.length === 0;
+  $("mybets-open").replaceChildren(...open.map(betItem));
+  $("mybets-past-part").hidden = past.length === 0;
+  $("mybets-list").replaceChildren(...past.map(betItem));
+  pager($("mybets-pages"), mine, (to) => {
+    minePage = to;
+    loadMine();
+  });
+}
+
+function betItem(b) {
+  const li = document.createElement("li");
+  li.className = b.state;
+  const what = document.createElement("span");
+  const title = document.createElement("b");
+  title.textContent = betText(b.kind, b.picks.map((p) => p.name ?? "A rider"));
+  const sub = document.createElement("small");
+  sub.textContent = `${when(b.starts_at_ms)} race · ${coins(b.stake)} at ${coef(b.coefficient)}`;
+  what.append(title, sub);
+  const result = document.createElement("span");
+  result.className = "result";
+  result.textContent = {
+    open: `pays ${coins(payout(b.stake, b.coefficient))}`,
+    won: signedCoins(b.payout - b.stake),
+    lost: signedCoins(-b.stake),
+    refunded: "given back",
+  }[b.state] ?? b.state;
+  li.append(what, result);
+  return li;
 }
 
 $("bet-race").addEventListener("change", () => {
@@ -391,8 +426,12 @@ for (const b of document.querySelectorAll("[data-stake]")) {
   });
 }
 $("slip-place").addEventListener("click", place);
+addEventListener("hashchange", () => {
+  loadOdds();
+  if (pageOf(location.hash).page === "mybets") loadMine();
+});
 // Settled bets come with the results: look again now and then while some are open.
 setInterval(() => {
-  if (signedIn && !document.hidden && mine.some((b) => b.state === "open")) loadMine();
+  if (signedIn && !document.hidden && mine?.open.length) loadMine();
 }, 30_000);
 render();

@@ -7,7 +7,7 @@
 // (offline only), ?race=LAPSxKM (an offline race, e.g. 3x3; ?seed= picks the
 // track, else a new one every time), ?debug (FPS counter), ?aa=0 (no edge
 // smoothing), ?worker=0 (the world built in the page), ?tv (the broadcast:
-// airace.fun's front page shows the race on now in a frame, tv.js).
+// airace.fun's Watch page shows the race on now in a frame, tv.js).
 
 export const $ = (id) => document.getElementById(id);
 

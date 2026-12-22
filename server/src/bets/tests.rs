@@ -99,26 +99,26 @@ async fn settled(f: &Featured, account: i64) -> Vec<(String, i64)> {
 #[tokio::test]
 async fn a_wallet_starts_with_1000_and_is_topped_up_to_100_once_a_day() {
     let (f, _) = schedule().await;
-    let mine = f.bets_of(1, NOON).await.unwrap();
+    let mine = f.bets_of(1, 1, NOON).await.unwrap();
     assert_eq!(mine["coins"], 1000);
-    assert_eq!(mine["bets"], json!([]));
+    assert_eq!((&mine["open"], &mine["past"]), (&json!([]), &json!([])));
     sqlx::query("UPDATE wallets SET coins = 30")
         .execute(&f.db)
         .await
         .unwrap();
     assert_eq!(
-        f.bets_of(1, NOON + 60).await.unwrap()["coins"],
+        f.bets_of(1, 1, NOON + 60).await.unwrap()["coins"],
         30,
         "not the same day"
     );
     let tomorrow = NOON - NOON % 86400 + 86400;
-    assert_eq!(f.bets_of(1, tomorrow).await.unwrap()["coins"], 100);
+    assert_eq!(f.bets_of(1, 1, tomorrow).await.unwrap()["coins"], 100);
     sqlx::query("UPDATE wallets SET coins = 30")
         .execute(&f.db)
         .await
         .unwrap();
     assert_eq!(
-        f.bets_of(1, tomorrow + 3600).await.unwrap()["coins"],
+        f.bets_of(1, 1, tomorrow + 3600).await.unwrap()["coins"],
         30,
         "once a day"
     );
@@ -128,7 +128,7 @@ async fn a_wallet_starts_with_1000_and_is_topped_up_to_100_once_a_day() {
         .unwrap();
     let later = tomorrow + 86400;
     assert_eq!(
-        f.bets_of(1, later).await.unwrap()["coins"],
+        f.bets_of(1, 1, later).await.unwrap()["coins"],
         500,
         "only when lower"
     );
@@ -137,7 +137,7 @@ async fn a_wallet_starts_with_1000_and_is_topped_up_to_100_once_a_day() {
         .await
         .unwrap();
     assert_eq!(
-        f.bets_of(1, later + 60).await.unwrap()["coins"],
+        f.bets_of(1, 1, later + 60).await.unwrap()["coins"],
         30,
         "that day's look counted"
     );
@@ -177,9 +177,9 @@ async fn a_bet_takes_the_coins_at_a_locked_coefficient_and_money_shortens_the_ne
         .await;
     assert_eq!(taken.map(|t| t.1), Ok(586));
     // Locked: the first bet keeps its coefficient.
-    let mine = f.bets_of(1, NOON).await.unwrap();
-    assert_eq!(mine["bets"][0]["coefficient"], 11.04);
-    assert_eq!(mine["bets"][0]["picks"][0]["name"], f.stable[2].name);
+    let mine = f.bets_of(1, 1, NOON).await.unwrap();
+    assert_eq!(mine["open"][0]["coefficient"], 11.04);
+    assert_eq!(mine["open"][0]["picks"][0]["name"], f.stable[2].name);
     ledger_adds_up(&f).await;
 }
 
@@ -469,4 +469,76 @@ async fn a_seat_and_a_bet_at_the_same_moment_dont_block_each_other() {
         f.give_up(1, race, NOON).await.unwrap();
     }
     ledger_adds_up(&f).await;
+}
+
+#[tokio::test]
+async fn the_odds_say_how_much_is_bet_and_by_how_many_but_not_what_was_given_back() {
+    let (f, race) = schedule().await;
+    let so_far = async || {
+        let odds = f.odds(race, None, NOON).await.unwrap().unwrap();
+        (odds["total"].as_i64(), odds["bettors"].as_i64())
+    };
+    assert_eq!(so_far().await, (Some(0), Some(0)));
+    bet(&f, 1, race, Kind::Win, &["h3"], 400).await;
+    bet(&f, 1, race, Kind::H2h, &["h1", "h2"], 50).await;
+    bet(&f, 2, race, Kind::Top3, &["h4"], 30).await;
+    assert_eq!(so_far().await, (Some(480), Some(2)));
+    // A rider taking a seat gets their earlier bets back.
+    f.take_seat(2, race, NOON).await.unwrap();
+    assert_eq!(so_far().await, (Some(450), Some(1)));
+}
+
+#[tokio::test]
+async fn every_finished_bet_is_on_some_page_and_open_ones_come_apart() {
+    let (f, race) = schedule().await;
+    let s = f.schedule(NOON, None).await.unwrap();
+    let next = s["races"][1]["id"].as_i64().unwrap();
+    for _ in 0..MINE_PAGE + 1 {
+        bet(&f, 1, race, Kind::Win, &["h1"], 2).await;
+    }
+    bet(&f, 1, race, Kind::Win, &["h3"], 10).await;
+    bet(&f, 1, next, Kind::Win, &["h5"], 7).await;
+    f.due(FIXED).await.unwrap();
+    f.running(race).await.unwrap();
+    let mut order = vec![3];
+    order.extend((1..=12).filter(|&n| n != 3));
+    let lines: Vec<ResultLine> = order.into_iter().map(horse).collect();
+    f.finish(race, &lines).await.unwrap();
+
+    let first = f.bets_of(1, 1, NOON).await.unwrap();
+    let rest = f.bets_of(1, 9, NOON).await.unwrap(); // past the end: the last page
+    assert_eq!((&first["page"], &first["pages"]), (&json!(1), &json!(2)));
+    assert_eq!((&rest["page"], &rest["pages"]), (&json!(2), &json!(2)));
+    assert_eq!(first["open"].as_array().unwrap().len(), 1);
+    assert_eq!(first["open"][0]["stake"], 7);
+    let ids = |v: &Value| -> Vec<i64> {
+        let bets = v["past"].as_array().unwrap();
+        bets.iter().map(|b| b["id"].as_i64().unwrap()).collect()
+    };
+    let all = [ids(&first), ids(&rest)].concat();
+    assert_eq!(all.len() as i64, MINE_PAGE + 2);
+    assert!(all.is_sorted_by(|a, b| a > b), "latest first, none twice");
+    assert_eq!(first["past"][0]["state"], "won");
+    let won = first["past"][0]["payout"].as_i64().unwrap();
+    let staked = 2 * (MINE_PAGE + 1) + 10;
+    assert_eq!(
+        first["totals"],
+        json!({ "bets": MINE_PAGE + 2, "won": 1, "staked": staked, "profit": won - staked })
+    );
+
+    // The race's page says what was bet on it.
+    let past = f.past(1, None).await.unwrap();
+    let race = &past["races"][0];
+    assert_eq!(
+        (&race["total"], &race["bettors"]),
+        (&json!(staked), &json!(1))
+    );
+}
+
+#[test]
+fn pages_cover_every_row_once() {
+    assert_eq!(page_of(1, 0, 20), (1, 1, 0));
+    assert_eq!(page_of(0, 20, 20), (1, 1, 0));
+    assert_eq!(page_of(2, 21, 20), (2, 2, 20));
+    assert_eq!(page_of(u32::MAX, 41, 20), (3, 3, 40));
 }

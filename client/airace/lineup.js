@@ -1,0 +1,55 @@
+// Who takes part in a race, for the front page (M32 B): the schedule's
+// records (GET /featured) put together with the race's odds (GET /bets/odds).
+// Pure, so Node can test it (tests/client/).
+
+/// The strategies' names (shared/src/horses.rs).
+export const STRATEGIES = {
+  front_runner: "Front runner",
+  closer: "Closer",
+  shadow: "Shadow",
+  brawler: "Brawler",
+  caster: "Spell caster",
+  risk_taker: "Risk taker",
+};
+
+/// One line for each runner of `race` (of `schedule`), the favourite first:
+/// { key (as bets know them, null without odds), name, horse (its number) or
+/// person (true), strategy, wins, top3, races, form, win (the coefficient) }.
+/// Without `odds` (not there yet) people come first, then the horses.
+export function lineup(race, odds, schedule) {
+  const stable = schedule.stable ?? [];
+  const runners = odds?.race === race.id
+    ? odds.runners
+    : [
+        ...race.people.map((name) => ({ name, person: true })),
+        ...race.horses.map((name) => ({ name, horse: stable.find((h) => h.name === name)?.number })),
+      ];
+  const lines = runners.map((r) => {
+    const record = r.person
+      ? r.name && schedule.riders?.find((p) => p.name === r.name)
+      : stable.find((h) => h.number === r.horse);
+    return {
+      key: r.key ?? null,
+      name: r.name ?? "A rider",
+      shown: Boolean(r.name), // a person without a name has no page
+      horse: r.horse ?? null,
+      person: Boolean(r.person),
+      strategy: STRATEGIES[record?.strategy] ?? "",
+      wins: record?.wins ?? 0,
+      top3: record?.top3 ?? 0,
+      races: record?.races ?? 0,
+      form: record?.form ?? [],
+      win: r.win ?? null,
+    };
+  });
+  // Sorting keeps the order of equals.
+  return lines.sort((a, b) => (a.win ?? Infinity) - (b.win ?? Infinity) || 0);
+}
+
+/// What the line-up of a race stands at, in words.
+export function lineupNote(race, open) {
+  if (open) return "The field is set.";
+  const left = race.seats - race.people.length;
+  const seats = left === 0 ? "All seats are taken" : `${left} of ${race.seats} seats are still free`;
+  return `The line-up may still change until 10 minutes before the start: ${seats}, and a person taking one replaces a horse.`;
+}

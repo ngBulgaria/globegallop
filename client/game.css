@@ -1065,7 +1065,7 @@ body.left-handed .actions {
 .featured-remind input[type="email"] { min-height: 40px; padding: 6px 10px; border-radius: 10px; font: inherit; }
 .featured-remind small { opacity: 0.65; font-size: 12px; }
 
-/* The broadcast (M30 E3, ?tv: airace.fun's front page shows this page in a frame): the race and its numbers only. */
+/* The broadcast (M30 E3, ?tv: airace.fun's Watch page shows this page in a frame): the race and its numbers only. */
 html.tv #touch, html.tv #hud-settings, html.tv #mute, html.tv #hud-quit, html.tv #consent, html.tv #tip,
 html.tv #join-online, html.tv #watch-find, html.tv #watch-prev, html.tv #watch-next, html.tv #watch-search-open,
 html.tv #watch-leave, html.tv #watch-keys, html.tv #results .settings-buttons, html.tv #install, html.tv #ios-install,

@@ -1,23 +1,15 @@
-// Records and leaderboards on airace.fun (M30 E2): leaderboards of bettors by
-// profit and of horses and riders by wins (this week, this month, all time),
-// and a page for every horse and for every person shown on airace.fun, with
-// charts (charts.js). A page has its own address, #horse=3 or #person=Name,
-// so links and the back button work; the front page shows again without one.
-// From the server: /records/board, /records/horse, /records/person
-// (server/src/records.rs).
+// Records on airace.fun (M30 E2): a page for every horse and for every person
+// shown on airace.fun, with charts (charts.js). A page has its own address, #horse=3 or #person=Name,
+// so it can be shared and the back button works (pages.js shows it).
+// From the server: /records/horse, /records/person (server/src/records.rs).
 
 import { api } from "/js/account.js";
-import { STRATEGIES } from "/airace/bets.js";
+import { STRATEGIES } from "/airace/lineup.js";
+import { pageOf } from "/airace/pages.js";
 import { ordinal, placesChart, profitChart, shareBars } from "/airace/charts.js";
 
 const $ = (id) => document.getElementById(id);
 
-const BOARDS = {
-  bettors: { name: "Bettors", head: ["Bettor", "Bets", "Won", "Profit"] },
-  horses: { name: "Horses", head: ["Horse", "Races", "Wins", "Top 3"] },
-  riders: { name: "Riders", head: ["Rider", "Races", "Wins", "Top 3"] },
-};
-const PERIODS = { week: "This week", month: "This month", all: "All time" };
 const KINDS = { win: "Win", top3: "Top 3", exact: "Exact top 3", h2h: "Head to head" };
 /// What each setting of a horse means (shared/src/horses.rs), and how to show its number.
 const SETTINGS = {
@@ -32,12 +24,10 @@ const SETTINGS = {
   boosts: ["Boosts", "how far ahead it looks for speed pads and ramps, times a plain bot", (v) => `×${v}`],
 };
 
-let board = "bettors";
-let period = "week";
-
 const pct = (v) => `${Math.round(v * 100)}%`;
-const coins = (n) => `${n > 0 ? "+" : ""}${Math.round(n).toLocaleString()} 🪙`;
-const when = (ms) =>
+export const signedCoins = (n) => `${n > 0 ? "+" : ""}${Math.round(n).toLocaleString()} 🪙`;
+/// "Dec 21, 15:30".
+export const when = (ms) =>
   new Date(ms).toLocaleString([], { month: "short", day: "numeric", hour: "2-digit", minute: "2-digit" });
 
 /// The address of a horse's or a person's page.
@@ -59,64 +49,15 @@ function node(tag, text, className) {
   return e;
 }
 
-// ---- Leaderboards ------------------------------------------------------------------
-
-function tabs(id, options, current, pick) {
-  $(id).replaceChildren(
-    ...Object.entries(options).map(([key, label]) => {
-      const b = node("button", typeof label === "string" ? label : label.name);
-      b.type = "button";
-      b.setAttribute("aria-pressed", String(key === current));
-      b.addEventListener("click", () => pick(key));
-      return b;
-    }),
-  );
-}
-
-async function loadBoard() {
-  tabs("board-of", BOARDS, board, (k) => ((board = k), loadBoard()));
-  tabs("board-period", PERIODS, period, (k) => ((period = k), loadBoard()));
-  const asked = `${board}/${period}`;
-  const r = await api("GET", `/records/board?of=${board}&period=${period}`);
-  if (asked !== `${board}/${period}`) return;
-  const head = BOARDS[board].head;
-  $("board-head").replaceChildren(node("th", "#"), ...head.map((h) => node("th", h)));
-  const rows = r.ok ? r.data.rows : [];
-  $("board-rows").replaceChildren(...rows.map(boardRow));
-  let note = "";
-  if (!r.ok) note = "Can't get the leaderboard right now.";
-  else if (!rows.length) note = period === "all" ? "Nobody yet." : `Nobody yet ${PERIODS[period].toLowerCase()}.`;
-  else if (board !== "horses") note = "People are shown only if they chose to be, on their profile.";
-  $("board-note").textContent = note;
-}
-
-function boardRow(r) {
-  const tr = document.createElement("tr");
-  const name = board === "horses" ? link(r.name, horseLink(r.number)) : link(r.name, personLink(r.name));
-  const cells = board === "bettors"
-    ? [r.bets, `${r.won} (${pct(r.won / r.bets)})`, coins(r.profit)]
-    : [r.races, r.wins, r.top3];
-  const who = node("td");
-  who.append(name);
-  tr.append(node("td", r.rank), who, ...cells.map((c) => node("td", String(c))));
-  if (board === "bettors") tr.lastChild.className = r.profit >= 0 ? "up" : "down";
-  return tr;
-}
-
 // ---- A horse's or a person's page ---------------------------------------------
 
 let routed = 0; // pages asked for, so a slow answer for an old one is dropped
 
-/// The page the address asks for, or the front page.
+/// Fills in the record page, if the address asks for one.
 async function route() {
   const mine = ++routed;
-  const hash = decodeURIComponent(location.hash.slice(1));
-  const [kind, value] = hash.split(/=(.*)/s);
-  const open = (kind === "horse" || kind === "person") && value;
-  document.body.classList.toggle("record-open", Boolean(open));
-  $("record").hidden = !open;
-  if (!open) return;
-  scrollTo(0, 0);
+  const { page, kind, value } = pageOf(location.hash);
+  if (page !== "record") return;
   $("record-body").replaceChildren(node("p", "Loading…", "note"));
   $("record-title").textContent = value;
   $("record-sub").textContent = "";
@@ -133,7 +74,7 @@ async function route() {
 }
 
 /// Numbers side by side: [[label, value]].
-function tiles(list) {
+export function tiles(list) {
   const box = node("div", undefined, "tiles");
   for (const [label, value] of list) {
     const t = node("div", undefined, "tile");
@@ -198,20 +139,20 @@ function personPage(p) {
     const kinds = b.by_kind.map((k) => ({
       label: KINDS[k.kind] ?? k.kind,
       share: k.won / k.bets,
-      text: `${k.won} of ${k.bets} (${pct(k.won / k.bets)}) · ${coins(k.profit)}`,
+      text: `${k.won} of ${k.bets} (${pct(k.won / k.bets)}) · ${signedCoins(k.profit)}`,
     }));
-    const points = b.over_time.map((o) => ({ profit: o.profit, tip: `${when(o.at_ms)} · ${coins(o.profit)}` }));
+    const points = b.over_time.map((o) => ({ profit: o.profit, tip: `${when(o.at_ms)} · ${signedCoins(o.profit)}` }));
     const best = node("ol", undefined, "mybets");
     for (const w of b.best) {
       const li = node("li", undefined, "won");
       const what = node("span");
       const names = w.picks.map((n) => n ?? "A rider");
-      what.append(node("b", betText(w.kind, names)), node("small", `${when(w.starts_at_ms)} · ${coins(w.stake).replace("+", "")} at ${w.coefficient.toFixed(2)}`));
-      li.append(what, node("span", `won ${coins(w.payout).replace("+", "")}`, "result"));
+      what.append(node("b", betText(w.kind, names)), node("small", `${when(w.starts_at_ms)} · ${signedCoins(w.stake).replace("+", "")} at ${w.coefficient.toFixed(2)}`));
+      li.append(what, node("span", `won ${signedCoins(w.payout).replace("+", "")}`, "result"));
       best.append(li);
     }
     parts.push(section("Betting",
-      tiles([["bets", b.bets], ["won", `${b.won} (${pct(b.won / b.bets)})`], ["staked", b.staked.toLocaleString()], ["profit", coins(b.profit)]]),
+      tiles([["bets", b.bets], ["won", `${b.won} (${pct(b.won / b.bets)})`], ["staked", b.staked.toLocaleString()], ["profit", signedCoins(b.profit)]]),
       node("p", "Profit over time", "sublabel"),
       profitChart(points, `${p.name}'s profit, bet by bet`),
       node("p", "Bets that came in, by kind", "sublabel"),
@@ -229,8 +170,8 @@ const BET_TEXT = {
   exact: (n) => `${n.join(" – ")}, exactly`,
   h2h: (n) => `${n[0]} ahead of ${n[1]}`,
 };
-const betText = (kind, names) => BET_TEXT[kind]?.(names) ?? kind;
+/// A bet in words: "Ironhoof to win".
+export const betText = (kind, names) => BET_TEXT[kind]?.(names) ?? kind;
 
 addEventListener("hashchange", route);
 route();
-loadBoard();
