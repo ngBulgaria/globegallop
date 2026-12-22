@@ -97,11 +97,13 @@ deploy() {
   fi
 
   echo "$target" >"$state/failed"
-  log "$(short "$target") didn't come up healthy: back to ${live:+$(short "$live")}${live:-the version before}"
+  local old="the version before"
+  [ -z "$live" ] || old="$(short "$live")"
+  log "$(short "$target") didn't come up healthy: back to $old"
   quiet git checkout -q --detach "$before"
   if [ -n "$live" ]; then use "$live"; else rm -f docker-compose.override.yml; fi
   if start "$target" "$live"; then
-    log "${live:+$(short "$live")}${live:-the version before} is live again; $(short "$target") waits for a newer commit"
+    log "$old is live again; $(short "$target") waits for a newer commit"
   else
     log "the version before didn't come up either: see docker compose ps"
   fi
