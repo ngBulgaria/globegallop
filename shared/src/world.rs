@@ -275,11 +275,11 @@ fn chunk_salt(seed: u64, index: i64) -> u64 {
         .wrapping_mul(0x9E37_79B9_7F4A_7C15)
 }
 
-/// A hazard site's id: its chunk and its place in it (unique along the road).
 /// Herds of cattle number their ids from here within a chunk (after its
 /// hazard sites).
 const HERD_IDS_FROM: usize = 2048;
 
+/// A hazard site's id: its chunk and its place in it (unique along the road).
 fn site_id(chunk: i64, k: usize) -> u32 {
     ((chunk as u32) << 12) | (k as u32 & 0xFFF)
 }

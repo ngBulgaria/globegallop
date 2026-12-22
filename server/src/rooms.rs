@@ -980,8 +980,6 @@ fn find(rooms: &mut BTreeMap<String, Room>, conn: u64) -> Option<(&String, &mut 
     })
 }
 
-/// Four random letters and digits. From the OS, so a private race's code
-/// can't be worked out from another's.
 /// The featured race's room code, the same for a race whichever server opens
 /// it (an update in the last 10 minutes keeps everybody's link; the featured
 /// race is public, so a code anybody can work out is no harm).
@@ -997,6 +995,8 @@ pub fn featured_code(race: i64) -> String {
         .collect()
 }
 
+/// Four random letters and digits. From the OS, so a private race's code
+/// can't be worked out from another's.
 fn random_code() -> String {
     (0..CODE_LEN)
         .map(|_| getrandom::u32().expect("no OS randomness") as usize)

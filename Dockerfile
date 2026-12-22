@@ -37,7 +37,7 @@ RUN --mount=type=cache,target=/usr/local/cargo/registry \
     --mount=type=cache,target=/root/.cache/.wasm-pack \
     cargo build --release --locked -p gallop-server \
  && cp target/release/gallop-server /usr/local/bin/ \
- && wasm-pack build shared --release --target web --out-dir ../client/pkg --no-pack -- --features wasm --locked \
+ && wasm-pack build shared --profile wasm --target web --out-dir ../client/pkg --no-pack -- --features wasm --locked \
  && rm -f client/pkg/.gitignore
 
 # ---- Stage 2: slim runtime image ----

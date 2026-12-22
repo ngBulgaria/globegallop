@@ -69,7 +69,7 @@ test("tufts grow beside a steppe road, never more than the cap", () => {
   const track = new Track(world);
   track.focus(0);
   const names = ["terrain", "road", "decal", "water", "scenery", "shadow", "billboard", "tufts"];
-  const materials = Object.fromEntries(names.map((n) => [n, new THREE.MeshBasicMaterial()]));
+  const materials = { ...Object.fromEntries(names.map((n) => [n, new THREE.MeshBasicMaterial()])), life: {} };
   const chunks = new Chunks(track, world, materials, new THREE.Group());
   const tufts = chunks.build(3).tufts;
   assert.ok(tufts.count > 100 && tufts.count <= MAX_TUFTS, `${tufts.count} tufts`);

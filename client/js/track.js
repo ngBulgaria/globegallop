@@ -60,6 +60,8 @@ const STEPPE = {
   neon1: [60, 226, 255],
   neon2: [255, 72, 184],
   lamp: [255, 238, 186],
+  window: [255, 190, 104], // the light in lit windows (M39 C)...
+  officeLight: [246, 236, 206], // ...and on lit office floors
   plaster: [230, 218, 194],
   plaster2: [216, 178, 134],
   plaster3: [190, 204, 186],
@@ -241,6 +243,7 @@ export const PALETTES = [
     postTop: [180, 70, 50],
   },
 ];
+export const DESERT = 1;
 export const SNOW = 2;
 export const FOREST = 3;
 // The light of each region kind (M24 A), in the order of PALETTES: the sun's

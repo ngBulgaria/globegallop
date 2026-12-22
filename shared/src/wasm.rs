@@ -1177,6 +1177,12 @@ pub fn protocol_version() -> u32 {
     protocol::PROTOCOL_VERSION
 }
 
+/// Horses in every featured race, people's and AI ones together.
+#[wasm_bindgen]
+pub fn featured_horses() -> usize {
+    tuning::FEATURED_HORSES
+}
+
 /// Binary `Hello` message for the current protocol version. `session_token`
 /// is the hex string from an earlier `Welcome`, to get the same rider back;
 /// `name` the display name typed in the lobby; `mode` "endless", "watch"

@@ -8,6 +8,7 @@ import { Game, decode_server_msg, encode_hello } from "../pkg/gallop_shared.js";
 import { app, $, options, KEYS, UPDATING_MESSAGE } from "./app.js";
 import { useGame, useOfflineGame } from "./world.js";
 import { showFlash } from "./hud.js";
+import { RETRY_MS, UPDATING_MS, joinThroughUpdate } from "./joining.js";
 import { updateRequired } from "./updates.js";
 
 const CONNECT_TIMEOUT_MS = 3000;
@@ -15,10 +16,8 @@ const RECONNECT_EVERY_MS = 2000;
 // After losing the connection this long the server has dropped our rider
 // (its grace period), so ride offline instead of waiting.
 const GIVE_UP_AFTER_MS = 30000;
-// While the server updates: it is back within seconds, and the new one keeps
-// our rider as long as the grace from when it started.
-const UPDATE_RETRY_MS = 1000;
-const UPDATE_GIVE_UP_MS = 60000;
+// While the server updates it is back within seconds, and the new one keeps
+// our rider as long as the grace from when it started: RETRY_MS, UPDATING_MS.
 // Background checks whether online play is possible.
 const PROBE_UNREACHABLE_MS = 10000;
 const PROBE_FULL_MS = 30000;
@@ -66,13 +65,13 @@ export function closeSocket() {
 /// From the lobby: joins online (unless ?offline), else rides offline and
 /// says why.
 export async function joinOrRideOffline() {
-  let joined = options.forceOffline ? null : await connect();
-  // Caught in the middle of an update: the next server is there in a moment.
-  for (let tries = 0; joined?.updating && tries < 30; tries++) {
-    $("start-msg").textContent = UPDATING_MESSAGE;
-    await new Promise((resolve) => setTimeout(resolve, UPDATE_RETRY_MS));
-    joined = await connect();
-  }
+  const joined = options.forceOffline ? null : await joinThroughUpdate({
+    connect,
+    away: serverAway,
+    waiting: () => ($("start-msg").textContent = UPDATING_MESSAGE),
+    sleep: (ms) => new Promise((resolve) => setTimeout(resolve, ms)),
+    now: () => performance.now(),
+  });
   if (joined?.game) {
     goOnline(joined, "Joined the world!");
   } else if (joined?.outdated) {
@@ -134,7 +133,8 @@ export function openSocket({ hello, answer, opened, onMessage, onClose }) {
       } else if (reply) {
         ws.close();
       }
-      if (reply !== null) settle(reply);
+      if (reply === null) settled = true; // the page reloads: nobody gets an answer
+      else settle(reply);
     };
   });
 }
@@ -197,7 +197,7 @@ function onConnectionLost() {
   app.socket = null;
   app.connection = "lost";
   lostSince = performance.now();
-  setTimeout(reconnect, app.updating ? UPDATE_RETRY_MS : RECONNECT_EVERY_MS);
+  setTimeout(reconnect, app.updating ? RETRY_MS : RECONNECT_EVERY_MS);
 }
 
 /// Another tab (a duplicate shares our session) took over the rider.
@@ -221,7 +221,7 @@ async function reconnect() {
     if (result?.game) closeSocket();
     return;
   }
-  const giveUp = app.updating ? UPDATE_GIVE_UP_MS : GIVE_UP_AFTER_MS;
+  const giveUp = app.updating ? UPDATING_MS : GIVE_UP_AFTER_MS;
   if (result?.game) {
     goOnline(result, app.updating ? "Updated: ride on!" : "Reconnected!");
   } else if (result?.outdated) {
@@ -231,7 +231,7 @@ async function reconnect() {
   } else if (performance.now() - lostSince > giveUp) {
     rideOffline("Server unreachable: riding offline with bots", PROBE_UNREACHABLE_MS);
   } else {
-    setTimeout(reconnect, app.updating ? UPDATE_RETRY_MS : RECONNECT_EVERY_MS);
+    setTimeout(reconnect, app.updating ? RETRY_MS : RECONNECT_EVERY_MS);
   }
 }
 
@@ -263,6 +263,16 @@ export function leaveOnline() {
 
 // ---- Background check: can we join? ------------------------------------------
 // Uses /healthz rather than the WebSocket, so checking never creates a rider.
+
+/// No server, but the proxy in front of it answers for it (502 and up).
+async function serverAway() {
+  try {
+    const signal = AbortSignal.timeout?.(CONNECT_TIMEOUT_MS);
+    return (await fetch("/healthz", { cache: "no-store", signal })).status > 500;
+  } catch {
+    return false;
+  }
+}
 
 async function serverHasRoom() {
   try {

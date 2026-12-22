@@ -7,6 +7,7 @@
 
 import * as THREE from "../vendor/three/three.module.js";
 import { hash01, mix } from "./track.js";
+import { FOG_NEAR, FOG_NEAR_RAIN, greyed, moodOf, weather } from "./weather.js";
 
 // The sun's direction. The world never turns (the floating origin only moves
 // it), so this is the same in the world and in the sky's own frame. A golden
@@ -21,6 +22,18 @@ export const SUN = new THREE.Vector3(SUN_FROM.x * Math.cos(SUN_HEIGHT), Math.sin
 export const SHADOW_DIR = [-SUN.x / Math.hypot(SUN.x, SUN.z), -SUN.z / Math.hypot(SUN.x, SUN.z)];
 export const SHADOW_REACH = Math.hypot(SUN.x, SUN.z) / SUN.y;
 const CLOUDS = 16;
+// Their shapes, one after another round the sky (M39 E; one for all until
+// then): how many puffs, how big (times), how far up and down they lie and
+// how high they heap up in the middle (texels), where the heap is (1: in the
+// middle, less: toward the right, more: the left), how long the cloud is and
+// how tall for that (times). Fair-weather heaps, long flat banks, a tall
+// one, small torn ones.
+const CLOUD_SHAPES = [
+  { puffs: 14, puff: 1, spread: 24, heap: 14, lean: 1, size: 1, flat: 1 },
+  { puffs: 18, puff: 0.55, spread: 10, heap: 3, lean: 1, size: 1.35, flat: 0.6 },
+  { puffs: 20, puff: 0.85, spread: 22, heap: 24, lean: 1.6, size: 0.9, flat: 1.5 },
+  { puffs: 9, puff: 0.6, spread: 34, heap: 6, lean: 0.7, size: 0.6, flat: 0.9 },
+];
 const CLOUD_DRIFT = 0.003; // rad/s the clouds drift round (about 2.5 m/s at their distance)
 const CAMERA_UP = 5; // m the camera rides above the road (render.js CAMERA_HEIGHT)
 // Fog (M24 A): thinner high up, so the valley floor is hazier than the tops of
@@ -63,8 +76,9 @@ const ROWS = [[1, -0.5, 0.72], [0.62, 0.28, 0.8], [0.3, 0.62, 0.88], [0, 1, 0.96
 
 /// Replaces three.js's fog with ours, for every material compiled from now
 /// on: by real distance (not depth, so it doesn't shift as the camera turns
-/// in a bend), thinner high up, and warmer and brighter toward the sun. It
-/// mixes in the screen's colours, after tone mapping, as three.js's own does.
+/// in a bend), thinner high up, and warmer and brighter toward the sun (not
+/// in rain: the nearer the fog starts, the less). It mixes in the screen's
+/// colours, after tone mapping, as three.js's own does.
 export function installAir() {
   const sun = new THREE.Vector2(SUN.x, SUN.z).normalize();
   const f = (v) => v.toFixed(4);
@@ -91,6 +105,9 @@ export function installAir() {
 	fogFactor = pow( fogFactor, mix( 1.0, ${f(AIR_HIGH)}, smoothstep( ${f(AIR_LOW)}, ${f(AIR_TOP)}, vFogRel.y + ${f(CAMERA_UP)} ) ) );
 	vec2 fogAcross = vFogRel.xz / max( length( vFogRel.xz ), 0.001 );
 	float fogSun = pow( max( dot( fogAcross, vec2( ${f(sun.x)}, ${f(sun.y)} ) ), 0.0 ), ${f(AIR_SUN)} );
+	#ifndef FOG_EXP2
+		fogSun *= smoothstep( ${f(FOG_NEAR_RAIN)}, ${f(FOG_NEAR)}, fogNear );
+	#endif
 	vec3 fogGlow = min( fogColor * vec3( 1.12, 1.0, 0.84 ) + vec3( 0.07, 0.035, 0.0 ), vec3( 1.0 ) );
 	gl_FragColor.rgb = mix( gl_FragColor.rgb, mix( fogColor, fogGlow, fogSun ), fogFactor );
 #endif`;
@@ -100,8 +117,31 @@ export function installAir() {
 /// it lies now (Sky.moveCloudShadows).
 export const cloudShadows = { map: { value: null }, shift: { value: new THREE.Vector2() } };
 
+/// Gives `shader` the function `skyMirror(vec3 way, float sharp, float
+/// glint)`: the light from the sky that way (a direction in the world), as it
+/// is now, with the sun's glint in it: `glint` times its colour, the higher
+/// `sharp` the smaller. For wet roads and rivers, where USE_MIRROR is set
+/// (graphics.js mirror).
+export function mirrorsSky(shader) {
+  const f = (v) => v.toFixed(4);
+  Object.assign(shader.uniforms, { skyTop: weather.skyTop, skyHorizon: weather.skyHorizon, skySun: weather.skySun,
+    skyClear: weather.clear });
+  shader.fragmentShader = shader.fragmentShader.replace("#include <common>", `#include <common>
+#ifdef USE_MIRROR
+uniform vec3 skyTop;
+uniform vec3 skyHorizon;
+uniform vec3 skySun;
+uniform float skyClear;
+vec3 skyMirror( vec3 way, float sharp, float glint ) {
+	float toSun = max( dot( way, vec3( ${f(SUN.x)}, ${f(SUN.y)}, ${f(SUN.z)} ) ), 0.0 );
+	return mix( skyHorizon, skyTop, sqrt( max( way.y, 0.0 ) ) )
+		+ skySun * skyClear * ( pow( toSun, sharp ) * glint + pow( toSun, 8.0 ) * 0.15 );
+}
+#endif`);
+}
+
 /// Lets the clouds' shadows fall on what `material` draws when its define
-/// USE_CLOUDS is set (setClouds): less sun under them, the sky light stays.
+/// USE_CLOUDS is set (setDefine): less sun under them, the sky light stays.
 /// Keeps the material's own changes to its shader.
 export function clouded(material) {
   const before = material.onBeforeCompile;
@@ -111,6 +151,7 @@ export function clouded(material) {
     before.call(material, shader, renderer);
     shader.uniforms.cloudMap = cloudShadows.map;
     shader.uniforms.cloudShift = cloudShadows.shift;
+    shader.uniforms.cloudAmount = weather.clouds;
     shader.vertexShader = shader.vertexShader
       .replace("#include <common>", "#include <common>\n#ifdef USE_CLOUDS\nvarying vec2 vCloudAt;\n#endif")
       .replace("#include <project_vertex>", `#include <project_vertex>
@@ -123,25 +164,27 @@ vCloudAt = cameraPosition.xz + ( mvPosition.xyz * mat3( viewMatrix ) ).xz;
 varying vec2 vCloudAt;
 uniform sampler2D cloudMap;
 uniform vec2 cloudShift;
+uniform float cloudAmount;
 #endif`)
       .replace("#include <lights_fragment_end>", `#include <lights_fragment_end>
 #ifdef USE_CLOUDS
 float cloud = texture2D( cloudMap, ( vCloudAt + cloudShift ) * ${f(1 / CLOUD_TILE)} ).r;
-reflectedLight.directDiffuse *= 1.0 - ${f(CLOUD_SHADE)} * smoothstep( ${f(CLOUD_FROM)}, ${f(CLOUD_TO)}, cloud );
+reflectedLight.directDiffuse *= 1.0 - ${f(CLOUD_SHADE)} * cloudAmount * smoothstep( ${f(CLOUD_FROM)}, ${f(CLOUD_TO)}, cloud );
 #endif`);
   };
   material.customProgramCacheKey = () => `${key}|clouds`;
   return material;
 }
 
-/// Turns the clouds' shadows on or off on these clouded materials (each
-/// kind of their shaders is built once and kept).
-export function setClouds(materials, on) {
+/// Turns what `define` stands for in the shaders of these materials on or
+/// off: USE_CLOUDS (the clouds' shadows: clouded), USE_MIRROR (the sky in
+/// what is wet: mirrorsSky). Each kind of their shaders is built once and kept.
+export function setDefine(materials, define, on) {
   for (const m of materials) {
-    if (Boolean(m.defines?.USE_CLOUDS !== undefined) === on) continue;
+    if ((m.defines?.[define] !== undefined) === on) continue;
     m.defines = { ...m.defines };
-    if (on) m.defines.USE_CLOUDS = "";
-    else delete m.defines.USE_CLOUDS;
+    if (on) m.defines[define] = "";
+    else delete m.defines[define];
     m.needsUpdate = true;
   }
 }
@@ -180,10 +223,11 @@ export class Sky {
 
     this.dome = new THREE.Mesh(new THREE.SphereGeometry(2000, 32, 16), new THREE.ShaderMaterial({
       uniforms: {
-        top: { value: new THREE.Color() },
-        horizon: { value: new THREE.Color() },
+        top: weather.skyTop,
+        horizon: weather.skyHorizon,
         sun: { value: SUN },
-        sunColor: { value: new THREE.Color() },
+        sunColor: weather.skySun,
+        clear: weather.clear,
       },
       vertexShader: `
         varying vec3 vDir;
@@ -195,12 +239,13 @@ export class Sky {
       // A sky lit by the sun (M26 C), in the region's colours: deeper blue
       // overhead, paler low down, a warm glow along the horizon under the sun
       // and a cooler, dimmer one opposite; then the disc, its halo and a
-      // wide haze round it.
+      // wide haze round it. Rain clouds hide the sun and all it does (`clear`).
       fragmentShader: `
         uniform vec3 top;
         uniform vec3 horizon;
         uniform vec3 sun;
         uniform vec3 sunColor;
+        uniform float clear;
         varying vec3 vDir;
         void main() {
           vec3 d = normalize(vDir);
@@ -209,10 +254,10 @@ export class Sky {
           c = mix(c, top * vec3(0.75, 0.85, 1.0), smoothstep(0.3, 1.0, up) * 0.6);
           float low = pow(1.0 - up, 3.0);
           float toward = dot(normalize(d.xz + vec2(1e-5)), normalize(sun.xz));
-          c = mix(c, c * 0.55 + sunColor * vec3(0.62, 0.45, 0.25), low * pow(max(toward, 0.0), 3.0) * 0.6);
+          c = mix(c, c * 0.55 + sunColor * vec3(0.62, 0.45, 0.25), low * pow(max(toward, 0.0), 3.0) * 0.6 * clear);
           c *= 1.0 - 0.1 * low * max(-toward, 0.0);
           float s = max(dot(d, sun), 0.0);
-          c += sunColor * (pow(s, 900.0) * 4.0 + pow(s, 80.0) * 0.35 + pow(s, 10.0) * 0.25 + pow(s, 3.0) * 0.08);
+          c += sunColor * clear * (pow(s, 900.0) * 4.0 + pow(s, 80.0) * 0.35 + pow(s, 10.0) * 0.25 + pow(s, 3.0) * 0.08);
           gl_FragColor = vec4(c, 1.0);
           #include <tonemapping_fragment>
           #include <colorspace_fragment>
@@ -220,7 +265,9 @@ export class Sky {
       side: THREE.BackSide,
       depthWrite: false,
     }));
-    this.dome.renderOrder = -10;
+    // Drawn after everything solid, so its costly pixels are worked out only
+    // where nothing covers it (the clouds, see-through, come after it anyway).
+    this.dome.renderOrder = 10;
     this.dome.frustumCulled = false;
     this.group.add(this.dome);
 
@@ -231,13 +278,14 @@ export class Sky {
 
     // Clouds drift round slowly, each at its own pace, lighter and warmer
     // toward the sun, greyer away from it (a material each for its colour).
-    const cloudMap = cloudTexture();
+    const cloudMaps = CLOUD_SHAPES.map(cloudTexture);
     this.clouds = [];
     for (let k = 0; k < CLOUDS; k++) {
-      const material = new THREE.SpriteMaterial({ map: cloudMap, transparent: true, depthWrite: false, fog: false });
+      const material = new THREE.SpriteMaterial({ map: cloudMaps[k % CLOUD_SHAPES.length], transparent: true, depthWrite: false, fog: false });
       const cloud = new THREE.Sprite(material);
-      const w = 260 + hash01(k * 5 + 3) * 300;
-      cloud.scale.set(w, w * 0.35, 1);
+      const { size, flat } = CLOUD_SHAPES[k % CLOUD_SHAPES.length];
+      const w = (260 + hash01(k * 5 + 3) * 300) * size;
+      cloud.scale.set(w, w * 0.35 * flat, 1);
       cloud.renderOrder = -4;
       this.group.add(cloud);
       this.clouds.push({
@@ -272,7 +320,8 @@ export class Sky {
   /// m from foot to crest: faces with spurs and valleys, lit by the sun and
   /// lighter toward the top (vertex colours; the region's colour is the
   /// material's), the taller peaks under snow (`cap`: how much, when the
-  /// region has snow caps). Flat-shaded, each triangle its own light.
+  /// region has snow caps). Each point has the light of the slope round it:
+  /// with a light for each triangle the sunny side looked like broken glass.
   ridge(radius, low, high, salt, depth) {
     const n = 180;
     const rows = ROWS;
@@ -289,21 +338,24 @@ export class Sky {
     const pos = [];
     const col = [];
     const cap = [];
-    const e1 = new THREE.Vector3();
-    const e2 = new THREE.Vector3();
+    const along = new THREE.Vector3();
+    const up = new THREE.Vector3();
     const normal = new THREE.Vector3();
-    const tri = (p, q, r) => {
-      e1.set(q.x - p.x, q.y - p.y, q.z - p.z);
-      e2.set(r.x - p.x, r.y - p.y, r.z - p.z);
-      normal.crossVectors(e1, e2).normalize();
-      // Faces look toward the middle of the ring (where the camera is).
-      if (normal.x * p.x + normal.z * p.z > 0) normal.negate();
+    points.forEach((column, i) => column.forEach((p, k) => {
+      const [before, after] = [points[(i + n - 1) % n][k], points[(i + 1) % n][k]];
+      const [below, above] = [column[Math.max(0, k - 1)], column[Math.min(rows.length - 1, k + 1)]];
+      along.subVectors(after, before);
+      up.subVectors(above, below);
+      normal.crossVectors(along, up).normalize();
+      if (normal.y < 0) normal.negate(); // the ground's upper side
       const sun = Math.max(0, normal.dot(SUN));
-      const light = MOUNTAIN_SHADE + MOUNTAIN_SUN * sun;
-      const tint = mix(MOUNTAIN_COOL, MOUNTAIN_WARM, Math.min(1, sun * 1.5));
-      for (const v of [p, q, r]) {
+      const light = p.air * (MOUNTAIN_SHADE + MOUNTAIN_SUN * sun);
+      p.color = mix(MOUNTAIN_COOL, MOUNTAIN_WARM, Math.min(1, sun * 1.5)).map((v) => v * light);
+    }));
+    const tri = (...corners) => {
+      for (const v of corners) {
         pos.push(v.x, v.y, v.z);
-        col.push(v.air * light * tint[0], v.air * light * tint[1], v.air * light * tint[2]);
+        col.push(...v.color);
         cap.push(v.cap);
       }
     };
@@ -331,7 +383,7 @@ export class Sky {
         .replace("#include <color_pars_fragment>",
           "#include <color_pars_fragment>\nvarying float vCap;\nuniform vec3 capColor;\nuniform float capAmount;")
         .replace("#include <color_fragment>",
-          "vec3 faceLight = vColor;\n#include <color_fragment>\ndiffuseColor.rgb = mix( diffuseColor.rgb, capColor * faceLight, vCap * capAmount );");
+          "vec3 faceLight = vColor.rgb;\n#include <color_fragment>\ndiffuseColor.rgb = mix( diffuseColor.rgb, capColor * faceLight, vCap * capAmount );");
     };
     const mesh = new THREE.Mesh(g, material);
     mesh.renderOrder = -5;
@@ -406,13 +458,15 @@ export class Sky {
     const sunX = SUN.x / Math.hypot(SUN.x, SUN.z);
     const sunZ = SUN.z / Math.hypot(SUN.x, SUN.z);
     const base = this.cloudBase ?? [255, 255, 255];
+    const clear = weather.clear.value;
     for (const c of this.clouds) {
       c.angle += dt * CLOUD_DRIFT * c.pace;
       const x = Math.cos(c.angle);
       const z = Math.sin(c.angle);
       c.sprite.position.set(x * c.dist, c.height, z * c.dist);
       const toward = x * sunX + z * sunZ; // -1 (away from the sun) to 1
-      const tint = toward > 0 ? mix(base, [255, 228, 186], toward * 0.75) : mix(base, [200, 210, 228], -toward * 0.5);
+      const tint = toward > 0 ? mix(base, [255, 228, 186], toward * 0.75 * clear)
+        : mix(base, [200, 210, 228], -toward * 0.5 * clear);
       c.sprite.material.color.setRGB(tint[0] / 255, tint[1] / 255, tint[2] / 255, THREE.SRGBColorSpace);
     }
   }
@@ -429,53 +483,59 @@ export class Sky {
   /// Follows the camera at (x, y, z); `yaw` is how far the loop's copies
   /// have turned the world so far; `ground` the plain's height; `pal` the
   /// region palette here (sRGB); fog gets its colour; `wooded`: how wooded
-  /// the far hills are (track.js treesAt).
-  update(x, y, z, yaw, ground, pal, fog, wooded = 0) {
+  /// the far hills are (track.js treesAt); `rain`: how hard it rains (0-1).
+  update(x, y, z, yaw, ground, pal, fog, wooded = 0, rain = 0) {
     this.group.position.set(x, ground - 30, z);
     this.group.rotation.y = yaw;
     this.dome.position.y = y - (ground - 30);
     this.plain.position.set(x, ground - 30, z);
     // The sun light's place (and its shadow's) is the renderer's: placeSun.
     this.treeLine.userData.wooded.value = wooded;
-    if (pal === this.palette) return;
+    if (pal === this.palette && rain === this.rain) return;
     this.palette = pal;
-    const p = pal.srgb;
+    this.rain = rain;
+    const mood = moodOf(rain);
+    // Under rain clouds everything far off is greyer, and deeper in the haze.
+    const p = { ...pal.srgb };
+    for (const name of ["skyTop", "skyHorizon", "fog", "ridgeFar", "ridgeNear", "snow"]) p[name] = greyed(p[name], rain);
+    const haze = (c, amount) => mix(c, p.fog, amount + (1 - amount) * 0.5 * rain);
     const set = (color, c) => color.setRGB(c[0] / 255, c[1] / 255, c[2] / 255, THREE.SRGBColorSpace);
-    const u = this.dome.material.uniforms;
-    set(u.top.value, p.skyTop);
-    set(u.horizon.value, p.skyHorizon);
+    set(weather.skyTop.value, p.skyTop);
+    set(weather.skyHorizon.value, p.skyHorizon);
     // The far ring paler and bluer than the near one: more air between.
-    set(this.far.mesh.material.color, mix(mix(p.ridgeFar, p.skyTop, 0.3), p.fog, 0.5));
-    set(this.near.mesh.material.color, mix(p.ridgeNear, p.fog, 0.4));
-    set(this.treeLine.material.color, mix(mix(p.bush, [40, 50, 40], 0.45), p.fog, 0.45));
+    set(this.far.mesh.material.color, haze(mix(p.ridgeFar, p.skyTop, 0.3), 0.5));
+    set(this.near.mesh.material.color, haze(p.ridgeNear, 0.4));
+    set(this.treeLine.material.color, haze(mix(p.bush, [40, 50, 40], 0.45), 0.45));
     const light = pal.light;
-    set(this.far.snow.color.value, mix(p.snow, p.fog, 0.35));
-    set(this.near.snow.color.value, mix(p.snow, p.fog, 0.25));
+    set(this.far.snow.color.value, haze(p.snow, 0.35));
+    set(this.near.snow.color.value, haze(p.snow, 0.25));
     this.far.snow.amount.value = light.snowCaps;
     this.near.snow.amount.value = light.snowCaps;
-    set(this.plain.material.color, mix(p.grassA, p.fog, 0.5));
-    this.cloudBase = mix([255, 255, 255], p.skyHorizon, 0.25);
+    set(this.plain.material.color, haze(p.grassA, 0.5));
+    this.cloudBase = greyed(mix([255, 255, 255], pal.srgb.skyHorizon, 0.25), rain);
     this.drift(0);
     set(fog.color, p.fog);
     set(this.hemi.color, mix(p.skyTop, [255, 255, 255], SHADE_WHITE));
     set(this.hemi.groundColor, mix(p.grassA, [120, 110, 100], 0.4));
-    this.hemi.intensity = light.sky;
-    set(this.sun.color, light.sun);
-    this.sun.intensity = light.sunStrength;
-    set(u.sunColor.value, light.sun);
+    this.hemi.intensity = light.sky * mood.sky;
+    set(this.sun.color, greyed(light.sun, rain));
+    this.sun.intensity = light.sunStrength * mood.sun;
+    set(weather.skySun.value, light.sun);
   }
 }
 
 /// A soft white cloud on a transparent canvas.
-function cloudTexture() {
+/// `shape` (CLOUD_SHAPES), number `n` of them: round puffs along its length.
+function cloudTexture(shape, n) {
   const c = document.createElement("canvas");
   c.width = 256;
   c.height = 96;
   const g = c.getContext("2d");
-  for (let k = 0; k < 14; k++) {
-    const x = 40 + hash01(k * 3 + 100) * 176;
-    const y = 52 + (hash01(k * 3 + 101) - 0.5) * 24 - Math.sin(((x - 40) / 176) * Math.PI) * 14;
-    const r = 18 + hash01(k * 3 + 102) * 22;
+  for (let k = 0; k < shape.puffs; k++) {
+    const u = hash01(k * 3 + 100 + n * 61);
+    const x = 40 + u * 176;
+    const y = 52 + (hash01(k * 3 + 101 + n * 61) - 0.5) * shape.spread - Math.sin(u ** shape.lean * Math.PI) * shape.heap;
+    const r = (18 + hash01(k * 3 + 102 + n * 61) * 22) * shape.puff;
     const grad = g.createRadialGradient(x, y, 0, x, y, r);
     grad.addColorStop(0, "rgba(255,255,255,0.75)");
     grad.addColorStop(1, "rgba(255,255,255,0)");

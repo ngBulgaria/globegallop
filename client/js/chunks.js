@@ -18,6 +18,7 @@ import { FLAT, TERRAIN_EDGE, WATER_DOWN, hash, mix, toLinear, wrap } from "./tra
 import { SHADOW_DIR } from "./sky.js";
 import { BOX, FLEX, MeshBuilder, OBJECTS, REGION_SCENERY, ShadowBuilder } from "./scenery.js";
 import { buffersOf, geoData, toGeometry } from "./geodata.js";
+import { FLAGS_GONE, SMOKE_GONE, dropLife, lifeMeshes, lifeShapes } from "./life.js";
 import {
   MAX_TUFTS, REGION_TUFTS, TUFT_FAR, TUFT_GONE, TUFT_NEAR, WATER_PERIOD, tuftCount, tuftGeometry, tuftMesh,
 } from "./nature.js";
@@ -35,6 +36,7 @@ const BUILD_MS = 3; // time a frame for building far chunks, ms...
 const BUILD_SOON_MS = 10; // ...for closer ones, and until the first view is complete...
 const BUILD_COVERED_MS = 30; // ...and while nobody sees the picture yet
 const MAX_ASKED = 2; // chunks the chunk worker is asked for at a time
+const SIMPLER_KEEP = 20; // m farther before a chunk's scenery turns simpler again, so it doesn't flicker
 const LANE_HALF = 0.12; // m, half a lane dash's width
 const DECAL_LIFT = 0.03; // m above the road
 const TEX_PERIOD = 600; // m: texture coordinates repeat exactly every 600 m
@@ -234,7 +236,7 @@ export class ChunkBuilder {
     const i0 = c * CHUNK_SEGS;
     const i1 = i0 + CHUNK_SEGS;
     const o = track.point(i0);
-    const chunk = { c, ox: o.x, oz: o.z, geos: {}, tufts: null };
+    const chunk = { c, ox: o.x, oz: o.z, geos: {}, tufts: null, notes: null };
     const geos = chunk.geos;
     geos.terrain = yield* this.buildTerrain(i0, i1, chunk);
     yield;
@@ -250,6 +252,7 @@ export class ChunkBuilder {
     const boards = this.buildBillboards(c, chunk, objects);
     if (boards) geos.billboard = boards;
     if (!objects.empty) geos.scenery = objects.arrays();
+    if (objects.notes.length) chunk.notes = objects.notes; // what moves by itself (life.js)
     if (!shadows.empty) geos.shadow = shadows.arrays();
     yield;
     chunk.tufts = this.buildTufts(i0, i1, chunk);
@@ -786,7 +789,7 @@ export class ChunkBuilder {
 /// (see BUILD_NOW); kept up to MAX_CHUNKS.
 export class Chunks {
   /// materials: { terrain, road, decal, water, scenery, shadow, billboard,
-  /// tufts }; worker: a ChunkWorker (null: everything is built in the page).
+  /// tufts, life (life.js lifeMaterials) }; worker: a ChunkWorker (null: everything is built in the page).
   constructor(track, world, materials, parent, worker = null) {
     this.track = track;
     this.world = world;
@@ -799,7 +802,10 @@ export class Chunks {
     this.job = null; // the chunk being built in the page: { c, steps }
     this.filled = false; // everything in view was built once
     this.tuftShape = tuftGeometry();
+    this.lifeShapes = lifeShapes();
+    this.showLife = true; // the graphics level draws smoke (graphics.js)
     this.showTufts = true; // the graphics level draws them (graphics.js)
+    this.simplerFrom = 300; // m: scenery in chunks farther off is drawn in its simpler shapes (graphics.js)
     this.castShadows = false; // scenery and boards cast real sun shadows (High)
     this.worker = worker && !worker.broken ? worker : null;
     this.asked = new Set(); // chunks the worker is building for us
@@ -854,6 +860,9 @@ export class Chunks {
       this.show(chunk, origin);
       // Tufts only near the camera (they grow in before TUFT_GONE m).
       if (chunk.tufts) chunk.tufts.visible = this.showTufts && c * span < camU + TUFT_GONE;
+      if (chunk.life.flags) chunk.life.flags.visible = dist < FLAGS_GONE;
+      if (chunk.life.smoke) chunk.life.smoke.visible = this.showLife && dist < SMOKE_GONE;
+      this.pickShapes(chunk, dist);
       for (const mesh of chunk.casters ?? []) mesh.castShadow = this.castShadows;
     }
     pending.sort((a, b) => a.rank - b.rank);
@@ -863,6 +872,16 @@ export class Chunks {
     this.evict();
     this.builder.forget(track.road.indexOf(camU));
     return built;
+  }
+
+  /// The scenery of a chunk starting `dist` m ahead: as it looks close up, or
+  /// the simpler shapes for far off (scenery.js MeshBuilder; M39 B).
+  pickShapes(chunk, dist) {
+    const simpler = dist > this.simplerFrom + (chunk.simpler ? 0 : SIMPLER_KEEP);
+    if (simpler === (chunk.simpler ?? false)) return;
+    chunk.simpler = simpler;
+    const geo = chunk.geos.scenery;
+    if (geo) geo.setDrawRange(...(simpler ? geo.userData.far : geo.userData.near));
   }
 
   /// Asks the worker for the nearest missing chunks (`pending`, nearest
@@ -925,6 +944,7 @@ export class Chunks {
       chunk.tufts.geometry.dispose();
       chunk.tufts.dispose();
     }
+    dropLife(chunk.life);
   }
 
   dispose() {
@@ -977,6 +997,8 @@ export class Chunks {
       chunk.tufts.receiveShadow = true;
       g.add(chunk.tufts);
     }
+    chunk.life = lifeMeshes(this.lifeShapes, this.materials.life, data.notes ?? []);
+    for (const mesh of Object.values(chunk.life)) g.add(mesh);
     chunk.group = g;
     this.parent.add(g);
     this.chunks.set(data.c, chunk);
@@ -1102,13 +1124,15 @@ export function hollowLight(yl, y, yr, xl, x, xr, before, after) {
 }
 
 /// Darkens what the builder `b` got since `from` (numbers) toward its foot
-/// at height `base`, and where it faces down (see FOOT_DARK).
+/// at height `base`, and where it faces down (see FOOT_DARK); not what
+/// shines by itself.
 export function shadeFoot(b, from, base) {
-  const { pos, nor, col } = b;
+  const { pos, nor, col, sway } = b;
   let top = base;
   for (let k = from; k < b.size; k += 3) top = Math.max(top, pos[k + 1]);
   const up = Math.min(FOOT_MOST, (top - base) * FOOT_UP);
   for (let k = from; k < b.size; k += 3) {
+    if (sway[k / 3] < 0) continue;
     const t = up > 0 ? Math.min(1, Math.max(0, (pos[k + 1] - base) / up)) : 1;
     let light = FOOT_DARK + (1 - FOOT_DARK) * t * t * (3 - 2 * t);
     if (nor[k + 1] < -0.3) light *= UNDER_DARK;

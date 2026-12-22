@@ -5,7 +5,9 @@
 //
 // GeoData: { attrs: { name: { array (Float32Array), size } }, index
 // (Uint16Array / Uint32Array or null), sphere ([x, y, z, radius]: as
-// three.js's computeBoundingSphere finds it) }.
+// three.js's computeBoundingSphere finds it), near and far ([first vertex,
+// how many]: what to draw close up and far off, when they differ:
+// scenery.js MeshBuilder) }.
 
 import * as THREE from "../vendor/three/three.module.js";
 
@@ -57,6 +59,10 @@ export function toGeometry(data) {
   if (data.index) g.setIndex(new THREE.BufferAttribute(data.index, 1));
   const [x, y, z, r] = data.sphere;
   g.boundingSphere = new THREE.Sphere(new THREE.Vector3(x, y, z), r);
+  if (data.near) {
+    Object.assign(g.userData, { near: data.near, far: data.far });
+    g.setDrawRange(...data.near);
+  }
   return g;
 }
 

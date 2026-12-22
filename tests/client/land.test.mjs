@@ -83,7 +83,7 @@ test("the ground and the road carry their pattern to the shader", () => {
   const track = new Track(world);
   track.focus(0);
   const names = ["terrain", "road", "decal", "water", "scenery", "shadow", "billboard", "tufts"];
-  const materials = Object.fromEntries(names.map((n) => [n, new THREE.MeshBasicMaterial()]));
+  const materials = { ...Object.fromEntries(names.map((n) => [n, new THREE.MeshBasicMaterial()])), life: {} };
   const chunks = new Chunks(track, world, materials, new THREE.Group());
   const { geos } = chunks.build(3);
   for (const name of ["terrain", "road"]) {

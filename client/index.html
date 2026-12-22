@@ -12,6 +12,67 @@
   <link rel="icon" href="icons/icon.svg" type="image/svg+xml">
   <link rel="apple-touch-icon" href="icons/icon-180.png">
   <link rel="stylesheet" href="game.css">
+  <!-- Every file the game starts with, asked for at once: without this the browser finds them
+       one after the other. tests/client/preload.test.mjs keeps the list whole. -->
+  <link rel="preload" href="pkg/gallop_shared_bg.wasm" as="fetch" type="application/wasm" crossorigin>
+  <link rel="modulepreload" href="js/main.js">
+  <link rel="modulepreload" href="pkg/gallop_shared.js">
+  <link rel="modulepreload" href="vendor/three/three.core.js">
+  <link rel="modulepreload" href="vendor/three/three.module.js">
+  <link rel="modulepreload" href="js/account.js">
+  <link rel="modulepreload" href="js/app.js">
+  <link rel="modulepreload" href="js/audio.js">
+  <link rel="modulepreload" href="js/billboards.js">
+  <link rel="modulepreload" href="js/camera.js">
+  <link rel="modulepreload" href="js/chunks.js">
+  <link rel="modulepreload" href="js/chunkworker.js">
+  <link rel="modulepreload" href="js/connection.js">
+  <link rel="modulepreload" href="js/controls.js">
+  <link rel="modulepreload" href="js/downfall.js">
+  <link rel="modulepreload" href="js/dust.js">
+  <link rel="modulepreload" href="js/effects.js">
+  <link rel="modulepreload" href="js/events.js">
+  <link rel="modulepreload" href="js/featured.js">
+  <link rel="modulepreload" href="js/feed.js">
+  <link rel="modulepreload" href="js/format.js">
+  <link rel="modulepreload" href="js/geodata.js">
+  <link rel="modulepreload" href="js/glow.js">
+  <link rel="modulepreload" href="js/graphics.js">
+  <link rel="modulepreload" href="js/handoff.js">
+  <link rel="modulepreload" href="js/hud.js">
+  <link rel="modulepreload" href="js/input.js">
+  <link rel="modulepreload" href="js/joining.js">
+  <link rel="modulepreload" href="js/leaderboard.js">
+  <link rel="modulepreload" href="js/life.js">
+  <link rel="modulepreload" href="js/lobby.js">
+  <link rel="modulepreload" href="js/loop.js">
+  <link rel="modulepreload" href="js/menu.js">
+  <link rel="modulepreload" href="js/milestones.js">
+  <link rel="modulepreload" href="js/models.js">
+  <link rel="modulepreload" href="js/names.js">
+  <link rel="modulepreload" href="js/nature.js">
+  <link rel="modulepreload" href="js/overlay.js">
+  <link rel="modulepreload" href="js/pace.js">
+  <link rel="modulepreload" href="js/parse.js">
+  <link rel="modulepreload" href="js/prints.js">
+  <link rel="modulepreload" href="js/quality.js">
+  <link rel="modulepreload" href="js/quit.js">
+  <link rel="modulepreload" href="js/race.js">
+  <link rel="modulepreload" href="js/render.js">
+  <link rel="modulepreload" href="js/roaddata.js">
+  <link rel="modulepreload" href="js/room.js">
+  <link rel="modulepreload" href="js/scenery.js">
+  <link rel="modulepreload" href="js/search.js">
+  <link rel="modulepreload" href="js/settings.js">
+  <link rel="modulepreload" href="js/sky.js">
+  <link rel="modulepreload" href="js/storage.js">
+  <link rel="modulepreload" href="js/tips.js">
+  <link rel="modulepreload" href="js/track.js">
+  <link rel="modulepreload" href="js/tv.js">
+  <link rel="modulepreload" href="js/updates.js">
+  <link rel="modulepreload" href="js/watch.js">
+  <link rel="modulepreload" href="js/weather.js">
+  <link rel="modulepreload" href="js/world.js">
 </head>
 <body>
   <canvas id="view"></canvas>

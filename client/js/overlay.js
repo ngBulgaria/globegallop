@@ -1,11 +1,9 @@
 // A 2D canvas over the 3D view for everything flat: rising "+points" text,
-// impact rings, dust puffs, spell effects around riders, stunned stars,
-// weather and drafting streaks. Positions come from the 3D camera
+// impact rings, gusts around riders, stunned stars, names and drafting
+// streaks. (What has a place in the world is drawn there: effects.js,
+// downfall.js.) Positions come from the 3D camera
 // (`project`), sizes from its pixels-per-metre at that distance.
 
-import { wrap, hash } from "./track.js";
-
-const LEAF_COLORS = ["#c8782e", "#d9a23a", "#8a9a34", "#b4552a"];
 // Spell effect bits, as in the shared `effect` module.
 export const FX_SHIELD = 1;
 export const FX_THUNDER = 2;
@@ -75,87 +73,7 @@ export class Overlay {
       ctx.strokeText(p.text, sx, y);
       ctx.fillText(p.text, sx, y);
       ctx.restore();
-    } else if (p.type === "blast") {
-      // A Fire Rocket's fireball: a hot core, an orange ball, a smoke ring.
-      const y = sy - 1.5 * scale;
-      const r = (0.4 + t * 1.6) * scale;
-      ctx.save();
-      ctx.globalAlpha = 1 - t;
-      const fire = ctx.createRadialGradient(sx, y, 0, sx, y, r);
-      fire.addColorStop(0, "rgba(255, 250, 200, 1)");
-      fire.addColorStop(0.35, "rgba(255, 170, 40, 0.95)");
-      fire.addColorStop(1, "rgba(200, 60, 20, 0)");
-      ctx.fillStyle = fire;
-      ctx.beginPath();
-      ctx.arc(sx, y, r, 0, Math.PI * 2);
-      ctx.fill();
-      ctx.strokeStyle = `rgba(90, 80, 70, ${0.6 * (1 - t)})`;
-      ctx.lineWidth = Math.max(2, 0.25 * scale);
-      ctx.beginPath();
-      ctx.arc(sx, y, r * 1.25, 0, Math.PI * 2);
-      ctx.stroke();
-      ctx.restore();
-    } else if (p.type === "smoke") {
-      // A Fire Rocket's trail: grey puffs that grow and fade.
-      ctx.fillStyle = `rgba(150, 140, 130, ${(1 - t) * 0.45})`;
-      ctx.beginPath();
-      ctx.arc(sx, sy - p.up * scale, (0.12 + t * 0.35) * scale, 0, Math.PI * 2);
-      ctx.fill();
-    } else if (p.type === "puff") {
-      ctx.fillStyle = `rgba(222, 204, 168, ${(1 - t) * 0.7})`;
-      for (let k = 0; k < 7; k++) {
-        const ang = (k / 7) * Math.PI * 2;
-        const r = (0.3 + t * 0.9) * p.size;
-        ctx.beginPath();
-        ctx.arc(sx + Math.cos(ang) * r * scale, sy - (0.3 + Math.abs(Math.sin(ang)) * r * 0.5 + t * 0.4) * scale,
-          (0.3 + t * 0.4) * p.size * scale, 0, Math.PI * 2);
-        ctx.fill();
-      }
     }
-  }
-
-  /// A shimmering bubble around a shielded rider (sy: the rider's feet).
-  shield(sx, sy, scale, now) {
-    const { ctx } = this;
-    const pulse = 1 + Math.sin(now * 6) * 0.03;
-    ctx.save();
-    const glow = ctx.createRadialGradient(sx, sy - 1.4 * scale, 0.3 * scale, sx, sy - 1.4 * scale, 1.5 * scale);
-    glow.addColorStop(0, "rgba(140, 200, 255, 0.04)");
-    glow.addColorStop(0.8, "rgba(140, 200, 255, 0.16)");
-    glow.addColorStop(1, "rgba(170, 220, 255, 0.3)");
-    ctx.fillStyle = glow;
-    ctx.strokeStyle = "rgba(170, 220, 255, 0.85)";
-    ctx.lineWidth = Math.max(1.5, 0.05 * scale);
-    ctx.beginPath();
-    ctx.ellipse(sx, sy - 1.4 * scale, 1.25 * scale * pulse, 1.55 * scale * pulse, 0, 0, Math.PI * 2);
-    ctx.fill();
-    ctx.stroke();
-    ctx.restore();
-  }
-
-  /// Little lightning bolts crackling around a rider with a Thunder Kick ready.
-  sparks(sx, sy, scale, now) {
-    const { ctx } = this;
-    ctx.save();
-    ctx.strokeStyle = "#ffe14d";
-    ctx.lineWidth = Math.max(1, 0.05 * scale);
-    ctx.lineJoin = "round";
-    const flicker = Math.floor(now * 14);
-    for (let k = 0; k < 3; k++) {
-      const h = (hash(flicker * 3 + k) % 1000) / 1000;
-      const side = k % 2 ? 1 : -1;
-      let x = sx + side * (0.5 + h * 0.3) * scale;
-      let y = sy - (0.9 + h * 1.4) * scale;
-      ctx.beginPath();
-      ctx.moveTo(x, y);
-      for (let j = 0; j < 3; j++) {
-        x += side * 0.12 * scale;
-        y += (j % 2 ? -0.1 : 0.22) * scale;
-        ctx.lineTo(x, y);
-      }
-      ctx.stroke();
-    }
-    ctx.restore();
   }
 
   /// Green gusts swirling around a rider in a Wind Gallop.
@@ -304,86 +222,6 @@ export class Overlay {
       ctx.lineTo(x + side * len, y + len * 0.25);
       ctx.stroke();
     }
-    ctx.restore();
-  }
-
-  /// Falling snow, drifting leaves and rain, each 0-1 strong.
-  weather(snow, leaves, rain, dt) {
-    if (rain >= 0.02) this.rain(rain, dt);
-    if (snow < 0.02 && leaves < 0.02) return;
-    const { ctx, w, h } = this;
-    if (!this.flakes) {
-      this.flakes = Array.from({ length: 90 }, () => ({ x: Math.random(), y: Math.random(), z: Math.random() }));
-      this.leaves = Array.from({ length: 14 }, (_, i) => ({
-        x: Math.random(), y: Math.random(), z: Math.random(), spin: Math.random() * 6, color: LEAF_COLORS[i % 4],
-      }));
-    }
-    const t = performance.now() / 1000;
-    if (snow >= 0.02) {
-      ctx.fillStyle = `rgba(255, 255, 255, ${(0.85 * snow).toFixed(2)})`;
-      ctx.beginPath();
-      for (const f of this.flakes) {
-        f.y += dt * (0.06 + 0.14 * f.z);
-        f.x += dt * 0.03 * Math.sin(t * 0.8 + f.z * 10);
-        if (f.y > 1) {
-          f.y -= 1;
-          f.x = Math.random();
-        }
-        const r = 0.8 + 2.2 * f.z;
-        const px = wrap(f.x, 1) * w;
-        const py = f.y * h;
-        ctx.moveTo(px + r, py);
-        ctx.arc(px, py, r, 0, Math.PI * 2);
-      }
-      ctx.fill();
-    }
-    if (leaves >= 0.02) {
-      ctx.save();
-      ctx.globalAlpha = 0.9 * leaves;
-      for (const l of this.leaves) {
-        l.y += dt * (0.04 + 0.06 * l.z);
-        l.x += dt * 0.06 * Math.sin(t * 1.3 + l.spin);
-        l.spin += dt * (1.5 + l.z * 2);
-        if (l.y > 1) {
-          l.y -= 1;
-          l.x = Math.random();
-        }
-        const size = 3 + 4 * l.z;
-        ctx.fillStyle = l.color;
-        ctx.beginPath();
-        ctx.ellipse(wrap(l.x, 1) * w, l.y * h, size, size * Math.abs(Math.cos(l.spin)) * 0.5 + 1, l.spin, 0, Math.PI * 2);
-        ctx.fill();
-      }
-      ctx.restore();
-    }
-  }
-
-  /// Rain: a grey veil and streaks slanting down past the camera.
-  rain(amount, dt) {
-    const { ctx, w, h } = this;
-    if (!this.drops) this.drops = Array.from({ length: 140 }, () => ({ x: Math.random(), y: Math.random(), z: Math.random() }));
-    ctx.save();
-    ctx.fillStyle = `rgba(55, 65, 80, ${(0.22 * amount).toFixed(3)})`;
-    ctx.fillRect(0, 0, w, h);
-    ctx.strokeStyle = `rgba(210, 225, 240, ${(0.45 * amount).toFixed(2)})`;
-    ctx.lineWidth = 1.2;
-    ctx.beginPath();
-    const count = Math.round(this.drops.length * amount);
-    for (let k = 0; k < count; k++) {
-      const d = this.drops[k];
-      d.y += dt * (1.6 + 1.4 * d.z);
-      d.x -= dt * 0.12;
-      if (d.y > 1) {
-        d.y -= 1;
-        d.x = Math.random();
-      }
-      const len = 14 + 26 * d.z;
-      const px = wrap(d.x, 1) * w;
-      const py = d.y * h;
-      ctx.moveTo(px, py);
-      ctx.lineTo(px - len * 0.18, py + len);
-    }
-    ctx.stroke();
     ctx.restore();
   }
 }

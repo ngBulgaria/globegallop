@@ -81,7 +81,7 @@ else
   printf '\n== backups: skipped (TEST_DATABASE_URL is set; they need the throwaway Postgres)\n'
 fi
 step "deploying (tests/deploy_test.sh)" tests/deploy_test.sh
-step "WASM build (client/pkg)" wasm-pack build shared --target web --out-dir ../client/pkg --no-pack -- --features wasm
+step "WASM build (client/pkg)" wasm-pack build shared --profile wasm --target web --out-dir ../client/pkg --no-pack -- --features wasm
 step "client syntax (node --check)" node_check
 step "client tests (node --test)" node --test 'tests/client/*.test.mjs'
 

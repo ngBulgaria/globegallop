@@ -456,8 +456,6 @@ impl Rider {
         self.lift
     }
 
-    /// Throws the rider off and ends their streak and active spell effects
-    /// (the held spell stays). The horse carries on and slows to a stop.
     /// Fell through a broken bridge: horse and rider are in the river, and
     /// the sim gives a new horse after [`GAP_RESPAWN_DELAY`] seconds.
     pub fn fall_in_river(&mut self) {
@@ -503,6 +501,8 @@ impl Rider {
         }
     }
 
+    /// Throws the rider off and ends their streak and active spell effects
+    /// (the held spell stays). The horse carries on and slows to a stop.
     pub fn knock_off(&mut self) {
         if !self.is_mounted() {
             return;
