@@ -8,7 +8,9 @@ const { PAGES, pageOf, raceLink } = await import(new URL("airace/pages.js", dir)
 const html = readFileSync(new URL("airace/index.html", dir), "utf8");
 
 test("every page has its address; anything else is the front page", () => {
-  for (const page of Object.keys(PAGES)) assert.deepEqual(pageOf(`#${page}`), { page, menu: page });
+  for (const page of Object.keys(PAGES)) assert.equal(pageOf(`#${page}`).page, page);
+  assert.deepEqual(pageOf("#bet"), { page: "bet", menu: "bet" });
+  assert.deepEqual(pageOf("#watch"), { page: "watch", menu: "next" });
   for (const hash of ["", "#", "#nothing", "#toString", "#horse", "#horse="]) assert.equal(pageOf(hash).page, "next", hash);
 });
 
@@ -21,14 +23,14 @@ test("a horse's and a person's page, under the button they belong to", () => {
 test("the page has every page once, a menu button for each, and all its links lead somewhere", () => {
   const all = (re) => [...html.matchAll(re)].map((m) => m[1]);
   assert.deepEqual(all(/ data-page="(\w+)"/g).sort(), [...Object.keys(PAGES), "record"].sort());
-  assert.deepEqual(all(/ data-menu="(\w+)"/g).sort(), Object.keys(PAGES).sort());
+  assert.deepEqual(all(/ data-menu="(\w+)"/g).sort(), Object.keys(PAGES).filter((p) => p !== "watch").sort());
   for (const hash of all(/href="#(\w+)"/g)) assert.ok(Object.hasOwn(PAGES, hash), hash);
 });
 
 test("the scripts find everything they look for on the page, each id once", () => {
   const ids = [...html.matchAll(/ id="([\w-]+)"/g)].map((m) => m[1]);
   assert.equal(new Set(ids).size, ids.length);
-  for (const file of ["airace", "lineup", "past", "bets", "records", "airace-account"]) {
+  for (const file of ["airace", "lineup", "past", "watch", "bets", "records", "airace-account"]) {
     const js = readFileSync(new URL(`airace/${file}.js`, dir), "utf8");
     for (const [, id] of js.matchAll(/\$\("([\w-]+)"\)/g)) assert.ok(ids.includes(id), `${file}.js: ${id}`);
   }
@@ -37,4 +39,10 @@ test("the scripts find everything they look for on the page, each id once", () =
 test("Race yourself opens the featured race in Globe Gallop, saying if there is a sign-in to bring", () => {
   assert.equal(raceLink(null, false), "https://globegallop.fun/#featured");
   assert.equal(raceLink("http://localhost:8080", true), "http://localhost:8080/#featured=airace");
+});
+
+test("the race is loaded only by the Watch page: no frame has an address of its own", () => {
+  assert.equal([...html.matchAll(/<iframe/g)].length, 1);
+  assert.doesNotMatch(html, /<iframe[^>]* src=/);
+  assert.ok(html.indexOf("<iframe") > html.indexOf('data-page="watch"') && html.indexOf("<iframe") < html.indexOf('data-page="bet"'));
 });

@@ -1,10 +1,10 @@
-// The broadcast (M30 E3): this page as airace.fun's front page shows it, in a
+// The broadcast (M30 E3): this page as airace.fun's Watch page shows it, in a
 // frame, with ?tv#race=CODE. It joins that race's room as a watcher (the
 // room page counts down to the start), then watches the race from three
-// cameras up high (render.js placeBroadcast, camera.js Director): Auto cuts
-// between them, 1 2 3 hold one. No menus, no controls, no sound; game.css
-// hides the rest (`html.tv`). When the room is gone it tells the front page,
-// which shows the schedule again.
+// cameras up high or through the leader's eyes (render.js placeBroadcast,
+// camera.js Director): Auto cuts between them, 1 2 3 4 hold one. No menus, no controls, no sound; game.css
+// hides the rest (`html.tv`). When the room is gone it tells the page
+// around it, which says when the next race is.
 
 import { app, $, options } from "./app.js";
 import { typing } from "./input.js";
@@ -39,7 +39,7 @@ export function setupTv() {
   addEventListener("keydown", (e) => {
     if (typing(e) || e.repeat) return;
     if (e.key === "0") pick("auto");
-    else if (["1", "2", "3"].includes(e.key)) pick(String(Number(e.key) - 1));
+    else if (["1", "2", "3", "4"].includes(e.key)) pick(String(Number(e.key) - 1));
   });
   renderCams();
   // Scrolled out of sight on the page around us: nothing is drawn.

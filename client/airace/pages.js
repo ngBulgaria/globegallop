@@ -3,9 +3,11 @@
 // a person's page (#horse=3, #person=Name) are filled in by records.js.
 // What a page shows comes from the other scripts, whichever page is open.
 
-/// The pages behind the menu, by address; the first is the front page.
+/// The pages by address; the first is the front page. All have a menu button
+/// but Watch, which the front page leads to.
 export const PAGES = {
   next: "airace.fun",
+  watch: "Watch",
   bet: "Bet",
   past: "Past races",
   mybets: "My bets",
@@ -28,7 +30,7 @@ export function pageOf(hash) {
     return { page: "record", menu: RECORD_UNDER[kind], kind, value };
   }
   const page = Object.hasOwn(PAGES, kind) ? kind : "next";
-  return { page, menu: page };
+  return { page, menu: page === "watch" ? "next" : page };
 }
 
 /// Where "Race yourself" goes: the featured race's page in Globe Gallop on

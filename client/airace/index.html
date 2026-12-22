@@ -12,6 +12,7 @@
   <script type="module" src="/airace/bets.js"></script>
   <script type="module" src="/airace/airace.js"></script>
   <script type="module" src="/airace/past.js"></script>
+  <script type="module" src="/airace/watch.js"></script>
   <script type="module" src="/airace/airace-account.js"></script>
   <script type="module" src="/airace/records.js"></script>
 </head>
@@ -69,13 +70,9 @@
           <div class="tile"><b id="next-total">–</b><small>bet so far</small></div>
           <div class="tile"><b id="next-bettors">–</b><small id="next-bettors-word">bettors</small></div>
         </div>
-        <!-- The race on now, from the broadcast cameras (M30 E3): the game's page with ?tv. -->
-        <div id="tv-box" class="tv-box" hidden>
-          <iframe id="tv" title="The race on now" allow="fullscreen"></iframe>
-        </div>
         <div class="buttons">
           <a id="next-bet" class="ride" href="#bet">🪙 Bet</a>
-          <a id="watch" class="ride" href="/index.html">Watch</a>
+          <a id="watch" class="ride" href="#watch">👁 Watch</a>
           <a class="ride secondary" data-race-yourself href="https://globegallop.fun/#featured">🏇 Race yourself</a>
         </div>
         <p id="watch-note" class="note"></p>
@@ -99,6 +96,22 @@
         <li><b>AI riders</b>, each with its own strategy, and up to 6 seats for people</li>
         <li><b>Bet play money</b>: 1,000 coins to start, free, never real money</li>
       </ul>
+    </div>
+
+    <div data-page="watch" hidden>
+      <a class="back" href="#next">‹ Back</a>
+      <h2>Watch</h2>
+      <p id="watch-now" class="when"></p>
+      <!-- The race on now (watch.js): the game's page with ?tv, loaded only while this page is open. -->
+      <div id="tv-box" class="tv-box" hidden>
+        <iframe id="tv" title="The race on now" allow="fullscreen"></iframe>
+      </div>
+      <p id="watch-none" class="note">No race is open to watch right now: each opens 10 minutes before its start.
+        Meanwhile, the <a href="#past">past races</a>.</p>
+      <div class="buttons">
+        <button id="watch-full" class="ride" type="button" hidden>Full screen</button>
+        <a id="watch-game" class="ride secondary" href="/index.html" hidden>Follow any rider</a>
+      </div>
     </div>
 
     <div data-page="bet" hidden>

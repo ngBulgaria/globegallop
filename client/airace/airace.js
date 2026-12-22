@@ -1,7 +1,7 @@
 // airace.fun's page (M30 A): the featured race's schedule from the game server
 // (GET /featured, server/src/featured.rs): the next race with its countdown,
-// length, coins bet and line-up (lineup.js), Watch once its room is open (the game's own page on
-// this site, watching that race), the races of the next 24 hours, the horses
+// length, coins bet and line-up (lineup.js), Watch once its room is open
+// (watch.js), the races of the next 24 hours, the horses
 // and the people who rode. The bets are in bets.js, the past races in past.js. Which page of it all is open: pages.js.
 
 import { api } from "/js/account.js";
@@ -9,6 +9,7 @@ import { betOn, betsSchedule } from "/airace/bets.js";
 import { lineup, lineupNote, STRATEGIES } from "/airace/lineup.js";
 import { pageOf, setupPages } from "/airace/pages.js";
 import { horseLink, link, personLink } from "/airace/records.js";
+import { watchSchedule } from "/airace/watch.js";
 
 const $ = (id) => document.getElementById(id);
 const REFRESH_MS = 15_000;
@@ -43,6 +44,7 @@ async function load() {
   }
   render();
   if (schedule) betsSchedule({ ...schedule, skew });
+  watchSchedule(schedule, load);
   loadNextOdds();
 }
 
@@ -102,10 +104,7 @@ function renderNext(next) {
 
   const open = live && live.race === next.id;
   $("next-bet").hidden = next.starts_at_ms <= now();
-  $("watch").href = open ? `/index.html#race=${live.code}` : "/index.html";
   $("watch").setAttribute("aria-disabled", String(!open));
-  $("watch").textContent = open ? "Full screen" : "Watch";
-  showTv(open ? live.code : null);
   $("watch-note").textContent = open
     ? live.racing ? "On now." : "The room is open: watch them line up."
     : "Watching opens 10 minutes before the start.";
@@ -189,36 +188,15 @@ function renderStable() {
   ]);
 }
 
-/// The race on now in the frame, from when its room opens (the field fixed,
-/// 10 minutes before the start) until it closes (the frame says so).
-let tvCode = null;
-let tvOver = null; // the room the frame said is over (the schedule may still name it a moment)
-function showTv(code) {
-  if (code === tvOver) code = null;
-  if (code === tvCode) return;
-  tvCode = code;
-  $("tv-box").hidden = !code;
-  // A new address loads the page afresh (a different hash alone wouldn't).
-  $("tv").src = code ? `/index.html?tv=${Date.now()}#race=${code}` : "about:blank";
-}
-
-addEventListener("message", (e) => {
-  if (e.origin !== location.origin || e.source !== $("tv").contentWindow) return;
-  if (e.data?.type === "tv-over") {
-    // Lost, not over: the next refresh opens it again.
-    if (!e.data.again) tvOver = tvCode;
-    showTv(null);
-    if (!e.data.again) load(); // the next race
-  }
-});
-
 /// The countdown, every second.
 function tick() {
   if (!schedule) return;
   const next = nextRace();
   if (!next) return;
   const left = next.starts_at_ms - now();
-  $("next-in").textContent = left > 0 ? `in ${countdown(left)}` : schedule.live?.racing ? "on now" : "starting";
+  const at = left > 0 ? `in ${countdown(left)}` : schedule.live?.racing ? "on now" : "starting";
+  $("next-in").textContent = at;
+  $("watch-now").textContent = `The ${clock(next.starts_at_ms)} race: ${at}`;
 }
 
 setupPages();

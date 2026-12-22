@@ -33,17 +33,24 @@ export function ease(value, target, rate, dt) {
   return value + (target - value) * (1 - Math.exp(-rate * dt));
 }
 
-// ---- The broadcast (M30 E3): the race on airace.fun from cameras up high ----
+// ---- The broadcast (M30 E3): the race on airace.fun -------------------------
 
-/// Three cameras over the leader (the rider followed), all from above: how
+/// Three cameras over the leader (the rider followed), from above: how
 /// far behind (m along the road), how high (m), how far sideways (m; the
 /// tower swaps sides at each cut), how far ahead of the leader they look (m)
-/// and their field of view (degrees).
+/// and their field of view (degrees). The fourth (M32 D) looks through the
+/// leader's eyes: from the saddle over the horse's head, no zoom, no bob (the
+/// horse hops, the view doesn't).
 export const SHOTS = [
   { name: "Overhead", back: 16, up: 46, side: 0, ahead: 14, fov: 42 },
   { name: "Tower", back: 24, up: 26, side: 30, ahead: 2, fov: 36 },
   { name: "High chase", back: 26, up: 15, side: 0, ahead: 16, fov: 50 },
+  { name: "Rider's eyes", eyes: true, back: -0.05, up: 2.7, side: 0, ahead: 14, fov: 62 },
 ];
+/// While the leader is on foot there is nothing to ride: this one instead
+/// (High chase), for EYES_BACK_S seconds at least.
+const ON_FOOT = 2;
+export const EYES_BACK_S = 2.5;
 /// On Auto, a cut to the next camera every CUT_S seconds.
 export const CUT_S = 9;
 /// Each camera zooms slowly in and out: the view this much narrower and
@@ -60,12 +67,15 @@ export class Director {
     this.auto = true;
     this.index = 0;
     this.since = null; // s, when this shot began (null: a cut on the next shot)
-    this.cuts = 0; // shots so far (the tower's side alternates)
+    this.sided = 0; // shots from the side so far (the tower's side alternates)
+    this.shown = 0; // the camera on screen: `index`, or ON_FOOT in place of the eyes
+    this.who = null; // whose eyes
+    this.footUntil = -Infinity; // s: no eyes before then
   }
 
-  /// The shot at time `t` (s): { ...SHOTS[i], side, fov (zoomed), cut (it
-  /// began this frame: jump there, don't drift) }.
-  shot(t) {
+  /// The shot at time `t` (s) of `leader` ({ id, mounted }): { ...SHOTS[i],
+  /// side, fov (zoomed), cut (it began this frame: jump there, don't drift) }.
+  shot(t, leader = { id: 0, mounted: true }) {
     let cut = this.since === null;
     if (!cut && this.auto && t - this.since >= CUT_S) {
       this.index = (this.index + 1) % SHOTS.length;
@@ -73,15 +83,21 @@ export class Director {
     }
     if (cut) {
       this.since = t;
-      this.cuts++;
+      if (SHOTS[this.index].side) this.sided++;
     }
-    const s = SHOTS[this.index];
-    const zoom = 1 + ZOOM * Math.sin(((t - this.since) / ZOOM_S) * 2 * Math.PI);
-    const side = this.cuts % 2 === 0 ? -s.side : s.side;
+    if (!leader.mounted) this.footUntil = t + EYES_BACK_S;
+    const shown = SHOTS[this.index].eyes && t < this.footUntil ? ON_FOOT : this.index;
+    // Off the eyes, back to them, or to somebody else's: a clean cut.
+    if (shown !== this.shown || (SHOTS[shown].eyes && leader.id !== this.who)) cut = true;
+    this.shown = shown;
+    this.who = leader.id;
+    const s = SHOTS[shown];
+    const zoom = s.eyes ? 1 : 1 + ZOOM * Math.sin(((t - this.since) / ZOOM_S) * 2 * Math.PI);
+    const side = this.sided % 2 === 0 ? -s.side : s.side;
     return { ...s, side, fov: s.fov * zoom, cut };
   }
 
-  /// A camera picked (0-2): held there; or Auto again (null).
+  /// A camera picked (0-3): held there; or Auto again (null).
   pick(index) {
     this.auto = index === null;
     if (index !== null && index !== this.index) {
