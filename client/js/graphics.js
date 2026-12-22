@@ -52,6 +52,24 @@ export function snapToTexels(at, u, v, texel) {
   return at;
 }
 
+/// Does level `look` need the materials' other shaders than level `other`?
+/// Real shadows and the clouds' are part of them; how big the shadow map is
+/// or who casts isn't.
+export function shadersDiffer(look, other) {
+  return look.clouds !== other.clouds || look.shadows > SHADOWS_NONE !== other.shadows > SHADOWS_NONE;
+}
+
+/// The levels `steps` (see `ladder`) can lead to whose shaders aren't those
+/// of `look`, one for each kind: built before the ride, a step doesn't stop
+/// the picture for it (M33 D).
+export function looksToReady(look, steps) {
+  const ready = [look];
+  for (const { level } of steps) {
+    if (ready.every((l) => shadersDiffer(LOOKS[level], l))) ready.push(LOOKS[level]);
+  }
+  return ready.slice(1);
+}
+
 /// The level a setting starts at (`touch`: a touch screen).
 export function startLevel(setting, touch) {
   if (setting === "high") return HIGH;

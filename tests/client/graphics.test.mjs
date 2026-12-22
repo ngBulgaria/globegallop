@@ -2,7 +2,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 
-const { GRAPHICS, HIGH, LOOKS, LOW, MEDIUM, SHADOWS_ALL, SHADOWS_NONE, ladder, snapToTexels, startLevel } = await import(
+const { GRAPHICS, HIGH, LOOKS, LOW, MEDIUM, SHADOWS_ALL, SHADOWS_NONE, ladder, looksToReady, snapToTexels, startLevel } = await import(
   new URL("../../client/js/graphics.js", import.meta.url)
 );
 
@@ -85,4 +85,13 @@ test("the brightest things glow, colourful ones a little more; the rest of the p
   const orb = glowOf([0.71, 0.55, 1]);
   assert.ok(orb > 1, `${orb}`);
   assert.ok(glowOf([0.92, 0.92, 0.94]) < 0.4); // snow in the sun: only a little
+});
+
+test("before a ride Auto readies the shaders its steps may need, a chosen level none", () => {
+  const names = (level, setting, touch) => looksToReady(LOOKS[level], ladder(setting, touch, 4)).map((l) => l.name);
+  assert.deepEqual(names(HIGH, "auto", false), ["Low"]); // Medium's are High's
+  assert.deepEqual(names(MEDIUM, "auto", true), ["Low"]);
+  assert.deepEqual(names(LOW, "auto", true), ["Medium"]); // stepped down already
+  assert.deepEqual(names(HIGH, "high", false), []);
+  assert.deepEqual(names(LOW, "low", true), []);
 });

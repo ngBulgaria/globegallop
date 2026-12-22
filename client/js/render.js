@@ -23,7 +23,7 @@ import {
   material as bodies,
 } from "./models.js";
 import { AutoQuality, ratiosFor } from "./quality.js";
-import { LOOKS, SHADOWS_ALL, SHADOWS_RIDERS, ladder, snapToTexels, startLevel } from "./graphics.js";
+import { LOOKS, SHADOWS_ALL, SHADOWS_RIDERS, ladder, looksToReady, snapToTexels, startLevel } from "./graphics.js";
 import {
   Director, LEAN_RATE, SETTLE_RATE, SIDE_RATE, SPEED_FOV, SPEED_FOV_RATE, bendLean, ease, speedWiden,
 } from "./camera.js";
@@ -219,18 +219,43 @@ export class Renderer {
     buildModels();
     const vine = this.addVine();
     const rocket = rocketMesh().mesh;
+    this.scene.add(rocket);
+    this.compile([this.look]);
+    vine.visible = false;
+    rocket.visible = false;
+  }
+
+  /// Has the browser build the shaders of everything in the scene (and of a
+  /// river and grass tufts, which may not be) as each of `looks` needs them;
+  /// three.js keeps them. The look stays as it was.
+  compile(looks) {
     const water = new THREE.Mesh(new THREE.PlaneGeometry(1, 1), this.materials.water);
     water.geometry.setAttribute("waterAt", new THREE.Float32BufferAttribute(new Float32Array(8), 2));
     const tufts = tuftMesh(tuftGeometry(), this.materials.tufts, [{ x: 0, y: 0, z: 0, yaw: 0, size: 1,
       color: [1, 1, 1], bloom: [1, 1, 1] }]);
-    this.scene.add(rocket, water, tufts);
-    this.gl.compile(this.scene, this.camera);
-    vine.visible = false;
-    rocket.visible = false;
+    this.scene.add(water, tufts);
+    const { sun } = this.sky;
+    for (const look of looks) {
+      setClouds(this.clouded, look.clouds);
+      sun.castShadow = look.shadows > 0;
+      this.gl.compile(this.scene, this.camera);
+    }
+    setClouds(this.clouded, this.look.clouds);
+    sun.castShadow = this.look.shadows > 0;
     this.scene.remove(water, tufts);
     water.geometry.dispose();
     tufts.geometry.dispose();
     tufts.dispose();
+  }
+
+  /// Readies the shaders of the levels automatic quality may step to, once
+  /// for each Graphics setting, while the picture is still covered and the
+  /// world is there: built at the step itself they froze the ride (M33 D).
+  readySteps() {
+    if (this.readied === this.graphics) return;
+    this.readied = this.graphics;
+    const looks = looksToReady(this.look, this.steps);
+    if (looks.length) this.compile(looks);
   }
 
   /// Switches to another world (e.g. the server's after connecting).
@@ -278,6 +303,7 @@ export class Renderer {
   uncover(built, playing) {
     const needed = this.jumped ? BUILD_NOW : playing ? SHOW_FROM : this.look.drawAhead;
     if (!this.covered || built < needed) return;
+    this.readySteps();
     this.covered = false;
     this.canvas.classList.add("ready");
   }
@@ -291,7 +317,7 @@ export class Renderer {
     const full = Math.min(devicePixelRatio || 1, touch ? MAX_PIXEL_RATIO_TOUCH : MAX_PIXEL_RATIO);
     const ratios = ratiosFor(full);
     // Automatic quality's step: a graphics level and a sharpness (graphics.js).
-    const steps = ladder(this.graphics, touch, ratios.length);
+    const steps = (this.steps = ladder(this.graphics, touch, ratios.length));
     this.quality.setLevels(steps.length);
     const step = steps[this.quality.level];
     this.setLook(LOOKS[step.level]);
@@ -315,6 +341,7 @@ export class Renderer {
     this.graphics = setting;
     this.quality.restart();
     this.resize();
+    if (!this.covered) this.readySteps();
   }
 
   /// Draws what graphics level `look` (graphics.js LOOKS) draws.
@@ -326,7 +353,7 @@ export class Renderer {
     this.chunks.showTufts = look.tufts;
     this.chunks.castShadows = look.shadows >= SHADOWS_ALL;
     setClouds(this.clouded, look.clouds);
-    // Turning the sun's shadow on or off rebuilds the materials (once).
+    // Turning the sun's shadow on or off takes the materials' other shaders (`readySteps`).
     const sun = this.sky.sun;
     sun.castShadow = look.shadows > 0;
     if (!look.shadows) return;

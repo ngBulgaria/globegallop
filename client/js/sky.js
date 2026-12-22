@@ -134,8 +134,8 @@ reflectedLight.directDiffuse *= 1.0 - ${f(CLOUD_SHADE)} * smoothstep( ${f(CLOUD_
   return material;
 }
 
-/// Turns the clouds' shadows on or off on these clouded materials (their
-/// shaders are built again once).
+/// Turns the clouds' shadows on or off on these clouded materials (each
+/// kind of their shaders is built once and kept).
 export function setClouds(materials, on) {
   for (const m of materials) {
     if (Boolean(m.defines?.USE_CLOUDS !== undefined) === on) continue;
