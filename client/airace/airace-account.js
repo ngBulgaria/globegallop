@@ -45,9 +45,12 @@ function render() {
   const signedIn = Boolean(state?.signed_in);
   $("account").hidden = !state || (!state.enabled && !signedIn);
   $("acct-none").hidden = !$("account").hidden;
-  // The menu: your name, and Race yourself with this sign-in (M32 A).
+  // Your name in the menu, and Race yourself with this sign-in (M32 A).
   $("menu-account").textContent = signedIn ? state.name || "Your account" : "Sign in";
-  for (const a of document.querySelectorAll("[data-race-yourself]")) a.href = raceLink(otherSite, signedIn);
+  for (const a of document.querySelectorAll("[data-race-yourself]")) {
+    // Only one site (nobody has to run the second): the game is right here.
+    a.href = raceLink(state && !otherSite ? location.origin : otherSite, signedIn);
+  }
   $("acct-out").hidden = signedIn;
   $("acct-in").hidden = !signedIn;
   $("acct-handoff").hidden = !otherSite;
@@ -55,7 +58,7 @@ function render() {
   if (signedIn) {
     $("acct-who").textContent = state.name
       ? `Signed in as “${state.name}”`
-      : `Signed in. Pick your name on ${siteName(otherSite)}.`;
+      : `Signed in. Pick your name on ${otherSite ? siteName(otherSite) : "the game's Profile page"}.`;
     $("acct-airace").checked = Boolean(state.shown_on_airace);
   }
   // Your page (M30 E2): only while you're shown on airace.fun.

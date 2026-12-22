@@ -1,7 +1,7 @@
 import "./setup.mjs";
 import { test } from "node:test";
 import assert from "node:assert/strict";
-const { keyLabel, cleanKeys, cleanSettings, DEFAULT_KEYS } = await import("../../client/js/settings.js");
+const { keyLabel, cleanKeys, cleanSettings, DEFAULT_KEYS, LatestSaver } = await import("../../client/js/settings.js");
 
 test("key codes are shown the way people know them", () => {
   assert.equal(keyLabel("KeyA"), "A");
@@ -47,4 +47,38 @@ test("settings: the graphics level is one of the four, Auto otherwise", () => {
   assert.equal(cleanSettings(null).graphics, "auto");
   assert.equal(cleanSettings({ graphics: "low" }).graphics, "low");
   assert.equal(cleanSettings({ graphics: "ultra" }).graphics, "auto");
+});
+
+test("the account gets only the last of quick changes, one save at a time", async (t) => {
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  const settled = () => new Promise(setImmediate);
+  const sent = [];
+  let answer;
+  const saver = new LatestSaver((v) => (sent.push(v), new Promise((done) => (answer = done))), 500);
+  for (const v of [1, 2, 3]) {
+    saver.push(v);
+    t.mock.timers.tick(499);
+  }
+  assert.deepEqual(sent, []);
+  assert.ok(saver.waiting);
+  t.mock.timers.tick(1);
+  assert.deepEqual(sent, [3]);
+  // A change while that one is on its way waits for the answer.
+  saver.push(4);
+  t.mock.timers.tick(500);
+  assert.deepEqual(sent, [3]);
+  answer();
+  await settled();
+  assert.deepEqual(sent, [3, 4]);
+  answer();
+  await settled();
+  assert.equal(saver.waiting, false);
+  // Signed out before it went: not sent. The page closing: sent at once.
+  saver.push(5);
+  saver.drop();
+  t.mock.timers.tick(500);
+  saver.push(6);
+  saver.flush();
+  t.mock.timers.tick(500);
+  assert.deepEqual(sent, [3, 4, 6]);
 });

@@ -1,5 +1,5 @@
 // How the camera rides (M24 D): leaning into bends, following you sideways a
-// moment late, and seeing a little wider at speed. Pure, so Node can test it
+// moment late, and seeing wider at speed. Pure, so Node can test it
 // (tests/client/); render.js moves the camera with it.
 
 /// The camera leans into a bend by the lean a rider would need there
@@ -11,8 +11,8 @@ export const LEAN_RATE = 3; // 1/s: how fast the lean follows the bend
 /// Sideways the camera follows the player at this rate (1/s; 0.2 s behind).
 export const SIDE_RATE = 5;
 /// At top speed the view is SPEED_FOV degrees wider (from half of top speed,
-/// eased), changing at SPEED_FOV_RATE 1/s.
-export const SPEED_FOV = 3;
+/// eased), changing at SPEED_FOV_RATE 1/s (M37: was 3, more of a rush now).
+export const SPEED_FOV = 6.5;
 export const SPEED_FOV_RATE = 2;
 const G = 9.81;
 

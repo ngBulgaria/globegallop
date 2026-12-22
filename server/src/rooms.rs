@@ -55,6 +55,8 @@ pub struct Newcomer {
     pub name: Option<String>,
     /// Signed in: their account as it is saved.
     pub account: Option<SavedAccount>,
+    /// They agreed to be shown on airace.fun: else no name in the featured race.
+    pub shown: bool,
     /// Where they connect from; only in memory, never logged.
     pub address: Option<IpAddr>,
     pub conn: u64,
@@ -431,6 +433,22 @@ impl Rooms {
         room.featured = Some((race, false));
     }
 
+    /// `account` goes by `name` in the featured race from now on (none: they
+    /// took back being shown on airace.fun), if they are in it.
+    pub fn show(&mut self, account: i64, name: Option<String>) {
+        for room in self.rooms.values_mut().filter(|r| r.featured.is_some()) {
+            for m in &mut room.members {
+                if m.account.is_some_and(|a| a.id == account) {
+                    m.name = name.clone();
+                }
+            }
+            if let Some(run) = &mut room.run {
+                run.rename(account, name.clone());
+            }
+            room.changed();
+        }
+    }
+
     /// Featured races started since the last call.
     pub fn featured_started(&mut self) -> Vec<i64> {
         std::mem::take(&mut self.featured_started)
@@ -579,7 +597,12 @@ impl Rooms {
     /// [`Mode::JoinRace`]). With the token of a member of that room they get
     /// their place back; otherwise they are new, if the server has `space`
     /// for another player. `Err`: what to answer instead.
-    pub fn enter(&mut self, mode: &Mode, who: Newcomer, space: bool) -> Result<Entered, ServerMsg> {
+    pub fn enter(
+        &mut self,
+        mode: &Mode,
+        mut who: Newcomer,
+        space: bool,
+    ) -> Result<Entered, ServerMsg> {
         let code = match mode {
             Mode::JoinRace(typed) => {
                 let code = clean_code(typed).filter(|c| self.rooms.contains_key(c));
@@ -587,6 +610,12 @@ impl Rooms {
             }
             _ => None,
         };
+        let featured = code
+            .as_ref()
+            .is_some_and(|c| self.rooms[c].featured.is_some());
+        if featured && who.account.is_some() && !who.shown {
+            who.name = None;
+        }
         if let Some(code) = &code
             && let Some(back) = self.come_back(code, &who)
         {
@@ -997,6 +1026,7 @@ mod tests {
             new_token: [conn as u8; 16],
             name: None,
             account: None,
+            shown: true,
             address: None,
             conn,
         }
@@ -1765,6 +1795,49 @@ mod tests {
             .welcome
             .member_id;
         assert!(r.rooms[&code].run.as_ref().unwrap().spectates(late));
+    }
+
+    #[test]
+    fn who_no_longer_agrees_to_be_shown_has_no_name_in_the_featured_race() {
+        let mut r = rooms();
+        let mut log = UnseatLog::new(1);
+        let code = featured_room(&mut r);
+        let join = Mode::JoinRace(code.clone());
+        let ada = |conn, shown| Newcomer {
+            name: Some("Ada".into()),
+            shown,
+            ..signed_in(conn, 5)
+        };
+        r.enter(&join, ada(1, true), true).unwrap();
+        r.enter(&join, newcomer(2), true).unwrap();
+        let in_room = |r: &Rooms| view(r, &code).members[0].name.clone();
+        assert_eq!(in_room(&r).as_deref(), Some("Ada"));
+        // What the race tells Bob, who watches, about the person in it: each
+        // time a name is told.
+        let told = |sent: Vec<(u64, ServerMsg)>| -> Vec<Option<String>> {
+            (sent.into_iter().filter(|(conn, _)| *conn == 2))
+                .filter_map(|(_, msg)| match msg {
+                    ServerMsg::Snapshot(s) => Some(s.names),
+                    _ => None,
+                })
+                .flatten()
+                .filter(|n| !n.bot)
+                .map(|n| n.name)
+                .collect()
+        };
+        let sent = at(&mut r, &mut log, 10_000);
+        assert_eq!(told(sent), [Some("Ada".to_string())]);
+        r.show(5, None);
+        assert_eq!(in_room(&r), None);
+        assert_eq!(told(at(&mut r, &mut log, 10_050)), [None], "told again");
+        assert!(told(at(&mut r, &mut log, 10_100)).is_empty(), "once");
+        r.show(6, Some("Cy".into())); // not in it: nothing happens
+        assert_eq!(in_room(&r), None);
+        // Agreeing again brings the name back; coming in without it doesn't.
+        r.show(5, Some("Ada".into()));
+        assert_eq!(in_room(&r).as_deref(), Some("Ada"));
+        r.enter(&join, ada(3, false), true).unwrap();
+        assert_eq!(view(&r, &code).members[2].name, None);
     }
 
     #[test]

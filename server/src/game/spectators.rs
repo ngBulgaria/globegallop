@@ -2,7 +2,7 @@
 
 use std::collections::BTreeSet;
 
-use gallop_shared::protocol::Welcome;
+use gallop_shared::protocol::{RiderInfo, Welcome};
 use gallop_shared::watch::{WatchPick, Watcher};
 
 use super::GameServer;
@@ -44,6 +44,16 @@ impl GameServer {
         }
     }
 
+    /// A spectator's snapshot with these names didn't reach the client:
+    /// tell them again.
+    pub fn spectator_not_told(&mut self, conn: u64, names: &[RiderInfo]) {
+        if let Some(sp) = self.spectators.get_mut(&conn) {
+            for info in names {
+                sp.told.remove(&info.id);
+            }
+        }
+    }
+
     pub fn unwatch(&mut self, conn: u64) {
         self.spectators.remove(&conn);
     }
@@ -70,6 +80,30 @@ mod tests {
         let again = told(&mut g);
         assert_eq!(again.len(), 1);
         assert_eq!(again[0].name.as_deref(), Some("Ada L"));
+    }
+
+    #[test]
+    fn names_in_a_snapshot_that_was_skipped_are_told_again() {
+        let mut g = game(3);
+        let ada = g
+            .join(None, [1; 16], Some("Ada".into()), None)
+            .unwrap()
+            .rider_id;
+        g.watch(5).unwrap();
+        let out = g.tick();
+        let to_ada = snapshot_for(&out.snapshots, ada).names.clone();
+        let to_spectator = out.spectators[0].1.names.clone();
+        assert!(!to_ada.is_empty() && !to_spectator.is_empty());
+        // Neither got it: the same names come with the next.
+        g.not_told(ada, &to_ada);
+        g.spectator_not_told(5, &to_spectator);
+        let out = g.tick();
+        assert_eq!(snapshot_for(&out.snapshots, ada).names, to_ada);
+        assert_eq!(out.spectators[0].1.names, to_spectator);
+        // Those got through: told once.
+        let out = g.tick();
+        assert!(snapshot_for(&out.snapshots, ada).names.is_empty());
+        assert!(out.spectators[0].1.names.is_empty());
     }
 
     #[test]

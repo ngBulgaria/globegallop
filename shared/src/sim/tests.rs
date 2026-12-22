@@ -271,8 +271,8 @@ fn kicks_land_at_once_but_not_on_a_rider_in_the_air() {
 #[test]
 fn landing_on_a_rider_unseats_them() {
     let mut sim = straight_sim();
-    // Jumper 4 m behind at gallop closes in on a trotter during the jump.
-    let (a, b) = pair(&mut sim, (96.0, 0.0), (100.0, 0.3));
+    // Jumper 6 m behind at gallop closes in on a trotter during the jump.
+    let (a, b) = pair(&mut sim, (94.0, 0.0), (100.0, 0.3));
     pace(&mut sim, 0, GALLOP_SPEED);
     pace(&mut sim, 1, CANTER_SPEED);
     let jump = Input {
@@ -327,7 +327,7 @@ fn galloping_over_a_running_rider_tramples_them() {
 fn jumping_over_a_running_rider_does_not_trample() {
     let mut sim = straight_sim();
     runner_and_galloper(&mut sim);
-    // The galloper closes 16 m/s on a runner 10 m ahead (reach at ~0.55 s):
+    // The galloper closes 19 m/s on a runner 10 m ahead (reach at ~0.45 s):
     // take off at 0.35 s and fly over.
     let gallop = trot();
     let mut events = Vec::new();
@@ -1055,7 +1055,7 @@ fn a_shield_blocks_one_kick_then_pops() {
 fn a_shield_blocks_a_landing() {
     // The setup of `landing_on_a_rider_unseats_them`, with a shield.
     let mut sim = straight_sim();
-    let (a, b) = pair(&mut sim, (96.0, 0.0), (100.0, 0.3));
+    let (a, b) = pair(&mut sim, (94.0, 0.0), (100.0, 0.3));
     pace(&mut sim, 0, GALLOP_SPEED);
     pace(&mut sim, 1, CANTER_SPEED);
     sim.riders[1].shield = SHIELD_TIME;

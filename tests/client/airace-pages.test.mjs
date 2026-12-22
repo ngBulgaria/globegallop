@@ -41,6 +41,15 @@ test("Race yourself opens the featured race in Globe Gallop, saying if there is 
   assert.equal(raceLink("http://localhost:8080", true), "http://localhost:8080/#featured=airace");
 });
 
+test("the top bar shows your coins, Race yourself is only in the next race, the odds have no Form column", () => {
+  const bar = html.slice(html.indexOf("<header"), html.indexOf("</header>"));
+  assert.match(bar, / id="wallet"/);
+  assert.doesNotMatch(bar, /data-race-yourself/);
+  assert.equal([...html.matchAll(/data-race-yourself/g)].length, 1);
+  const odds = html.slice(html.indexOf("oddsbook"), html.indexOf('id="odds"'));
+  assert.deepEqual([...odds.matchAll(/<th>([^<]+)</g)].map((m) => m[1]), ["Runner", "Win", "Top 3"]);
+});
+
 test("the race is loaded only by the Watch page: no frame has an address of its own", () => {
   assert.equal([...html.matchAll(/<iframe/g)].length, 1);
   assert.doesNotMatch(html, /<iframe[^>]* src=/);

@@ -79,6 +79,8 @@ pub struct RiderAccount {
     pub name: Option<String>,
     /// Signed in: the account id, saved progress and place.
     pub account: Option<SavedAccount>,
+    /// They agreed to be shown on airace.fun.
+    pub shown: bool,
 }
 
 pub struct Auth {
@@ -169,6 +171,7 @@ impl Auth {
         hello: Option<String>,
     ) -> accounts::Result<RiderAccount> {
         let account = self.account(token).await?;
+        let shown = account.as_ref().is_some_and(|a| a.shown_on_airace);
         let saved = account.as_ref().map(|a| SavedAccount {
             id: a.id,
             progress_m: a.progress_m,
@@ -179,12 +182,14 @@ impl Auth {
             return Ok(RiderAccount {
                 name: Some(name),
                 account: saved,
+                shown,
             });
         }
         let Some(name) = hello.as_deref().and_then(clean_name) else {
             return Ok(RiderAccount {
                 name: None,
                 account: saved,
+                shown,
             });
         };
         let free = match self.accounts.name_owner(&name).await {
@@ -197,6 +202,7 @@ impl Auth {
         Ok(RiderAccount {
             name: free.then_some(name),
             account: saved,
+            shown,
         })
     }
 
@@ -386,7 +392,8 @@ pub async fn start(
     auth.may_email(&email, Instant::now())?;
     let code = auth.accounts.start_code(&email, now()).await?;
     let site = app.sites.of(&headers);
-    let (subject, text) = sign_in_email(&code, site, app.sites.host(site.other()));
+    let other = app.sites.other(&headers).map(|s| app.sites.host(s));
+    let (subject, text) = sign_in_email(&code, site, other);
     match auth.mailer.send(site, &email, &subject, &text).await {
         Ok(()) => {
             info!("sign-in code sent");
@@ -397,20 +404,22 @@ pub async fn start(
     }
 }
 
-/// The sign-in email of `site` (the other site's host name: the same
-/// account works there).
-fn sign_in_email(code: &str, site: Site, other: &str) -> (String, String) {
+/// The sign-in email of `site` (`other`: the other site's host name, if there
+/// is one: the same account works there).
+fn sign_in_email(code: &str, site: Site, other: Option<&str>) -> (String, String) {
     let name = match site {
         Site::Game => "Globe Gallop",
         Site::Airace => "airace.fun",
     };
     let subject = format!("{code} is your {name} code");
+    let both = other.map_or(String::new(), |o| {
+        format!("The same account works on {o}.\n\n")
+    });
     let text = format!(
         "Your sign-in code is {code}.\n\n\
          It works for {} minutes. If you didn't ask for it, ignore this email: \
          nobody can sign in without the code.\n\n\
-         The same account works on {other}.\n\n\
-         {name} does not keep your email address.\n",
+         {both}{name} does not keep your email address.\n",
         CODE_TTL_S / 60
     );
     (subject, text)
@@ -440,7 +449,7 @@ pub async fn verify(
 }
 
 /// Who is signed in here, and the other site's address (`other_site`: the
-/// hand-off page there brings the account over).
+/// hand-off page there brings the account over; null: there is only one).
 pub async fn me(
     State(app): State<AppState>,
     client: Client,
@@ -449,8 +458,10 @@ pub async fn me(
 ) -> Result<Response, ApiError> {
     let account = account.map(|SignedIn(a)| a);
     let mut body = account_with_places(&app, account.as_ref()).await?;
-    let other = app.sites.of(&headers).other();
-    body["other_site"] = app.sites.origin(other, &headers, client.https).into();
+    let other = app.sites.other(&headers);
+    body["other_site"] = other
+        .map(|site| app.sites.origin(site, &headers, client.https))
+        .into();
     Ok(reply(StatusCode::OK, body))
 }
 
@@ -463,7 +474,7 @@ pub async fn start_handoff(
     SignedIn(account): SignedIn,
 ) -> Result<Response, ApiError> {
     limit(&app.auth.handoffs_per_ip, client)?;
-    let other = app.sites.of(&headers).other();
+    let other = app.sites.other(&headers).ok_or(ApiError::NotFound)?;
     let host = app.sites.host(other);
     let token = app
         .auth
@@ -579,6 +590,7 @@ pub async fn delete_account(
 ) -> Result<Response, ApiError> {
     app.auth.accounts.delete_account(account.id).await?;
     app.auth.featured.forget_records();
+    app.game.show_in_featured(account.id, None).await;
     info!(account = account.id, "account deleted");
     Ok(signed_out(&app, client))
 }

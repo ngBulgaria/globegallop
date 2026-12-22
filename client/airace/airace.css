@@ -55,7 +55,23 @@ body.site main { margin: 0 auto; max-width: 720px; }
 .menu .short { display: none; }
 .sign { min-width: 0; }
 #menu-account { max-width: 9em; overflow: hidden; text-overflow: ellipsis; }
-.top .ride { white-space: nowrap; }
+/* Your coins (M35 A). */
+.wallet {
+  display: inline-flex;
+  align-items: center;
+  min-height: 44px;
+  box-sizing: border-box;
+  padding: 8px 14px;
+  border-radius: 12px;
+  background: rgba(242, 165, 65, 0.18);
+  color: var(--ink);
+  font-size: 15px;
+  font-weight: 800;
+  font-variant-numeric: tabular-nums;
+  text-decoration: none;
+  white-space: nowrap;
+}
+.wallet:hover { background: rgba(242, 165, 65, 0.3); }
 main section { scroll-margin-top: 80px; }
 /* The front page (M32 B): the next race in the centre. */
 .site .ring { width: 96px; }
@@ -94,7 +110,7 @@ main h2 { margin: 0 0 16px; font-size: 30px; }
 @media (max-width: 480px) {
   .top { gap: 6px; padding-left: 10px; padding-right: 10px; }
   .brand { font-size: 19px; }
-  .top .ride, .sign { padding: 8px 10px; font-size: 14px; }
+  .sign, .wallet { padding: 8px 10px; font-size: 14px; }
   .sign .icon { display: none; }
   #menu-account { max-width: 5.5em; }
 }
@@ -263,14 +279,6 @@ button.ride:disabled { opacity: 0.5; cursor: default; }
   color: var(--ink);
   font: inherit;
 }
-.wallet {
-  margin-left: auto;
-  padding: 6px 12px;
-  border-radius: 999px;
-  background: rgba(242, 165, 65, 0.18);
-  font-weight: 800;
-  font-variant-numeric: tabular-nums;
-}
 .kinds { display: flex; gap: 6px; flex-wrap: wrap; margin: 14px 0 0; }
 .kinds button, .stake button {
   min-height: 40px;
@@ -285,9 +293,32 @@ button.ride:disabled { opacity: 0.5; cursor: default; }
 }
 .kinds button[aria-pressed="true"] { background: var(--accent); color: #2a1606; border-color: var(--accent); }
 .kinds button:disabled { opacity: 0.35; cursor: default; }
-.oddsbook td small { display: block; font-weight: 400; font-size: 12px; opacity: 0.65; }
+/* Fixed columns: the table never gets wider than the page, and nothing moves
+   sideways when a form shows. */
+.oddsbook { table-layout: fixed; }
+.oddsbook th:nth-child(n + 2) { width: 60px; }
+.oddsbook td:nth-child(n + 2), .oddsbook th:nth-child(n + 2) { text-align: center; }
+.runner {
+  display: block;
+  width: 100%;
+  min-height: 36px;
+  padding: 0;
+  border: 0;
+  background: none;
+  color: inherit;
+  font: inherit;
+  text-align: left;
+  white-space: normal;
+  overflow-wrap: anywhere;
+  cursor: pointer;
+}
+.runner small { display: block; font-weight: 400; font-size: 12px; opacity: 0.65; }
+.runner small::after { content: " ▾"; }
+.runner .form { display: none; font-variant-numeric: tabular-nums; }
+.runner[aria-expanded="true"] .form { display: inline; }
+.runner[aria-expanded="true"] small::after { content: " ▴"; }
+@media (hover: hover) { .oddsbook tr:hover .form { display: inline; } }
 .oddsbook tr.person td { background: rgba(242, 165, 65, 0.12); }
-.oddsbook td:nth-child(3), .oddsbook td:nth-child(4), .oddsbook th:nth-child(3), .oddsbook th:nth-child(4) { text-align: center; }
 @media (max-width: 420px) { .oddsbook th:nth-child(2), .oddsbook td:nth-child(2) { display: table-cell; } }
 .coef {
   min-width: 58px;

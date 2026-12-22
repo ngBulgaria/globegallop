@@ -9,13 +9,15 @@ import { canSave } from "./storage.js";
 const $ = (id) => document.getElementById(id);
 
 /// JSON request; resolves to { ok, status, data } (status 0: no server).
-export async function api(method, path, body) {
+/// `keepalive`: it goes through even if the page is being closed.
+export async function api(method, path, body, keepalive = false) {
   try {
     const res = await fetch(path, {
       method,
       headers: body ? { "Content-Type": "application/json" } : {},
       body: body ? JSON.stringify(body) : undefined,
       cache: "no-store",
+      keepalive,
       credentials: "same-origin",
     });
     let data = {};
@@ -254,9 +256,10 @@ export class Account {
     return null;
   }
 
-  /// Saves settings to the signed-in account (best effort).
+  /// Saves settings to the signed-in account (best effort; settings.js sends
+  /// one at a time, the last perhaps as the page closes).
   async saveSettings(settings) {
-    const r = await api("PUT", "/account/settings", { settings });
+    const r = await api("PUT", "/account/settings", { settings }, true);
     if (r.ok) this.state = { ...this.state, settings };
   }
 

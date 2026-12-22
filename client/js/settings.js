@@ -10,6 +10,7 @@ import { GRAPHICS } from "./graphics.js";
 
 const STORAGE_KEY = "gallop.settings";
 const SLOTS = 2; // keys per action
+const SAVE_AFTER_MS = 500; // the account gets a change once nothing changed for this long
 
 /// What can be bound, in panel order.
 export const ACTIONS = [
@@ -108,6 +109,53 @@ export function cleanSettings(raw) {
 /// Whether this browser can vibrate (Android yes, iPhone no).
 export const CAN_VIBRATE = typeof navigator.vibrate === "function";
 
+/// Sends the newest value on once no newer one came for `wait` ms, one at a
+/// time: a slider's every step isn't sent, and an older value never lands
+/// after a newer one.
+export class LatestSaver {
+  constructor(send, wait) {
+    this.send = send;
+    this.wait = wait;
+    this.next = null; // { value } not sent yet
+    this.timer = null;
+    this.busy = false;
+  }
+
+  /// Is something not saved yet?
+  get waiting() {
+    return this.busy || this.next !== null;
+  }
+
+  push(value) {
+    this.next = { value };
+    clearTimeout(this.timer);
+    this.timer = setTimeout(() => this.flush(), this.wait);
+  }
+
+  /// Sends what is waiting now (after the one being sent).
+  async flush() {
+    clearTimeout(this.timer);
+    this.timer = null;
+    if (this.busy || !this.next) return;
+    const { value } = this.next;
+    this.next = null;
+    this.busy = true;
+    try {
+      await this.send(value);
+    } finally {
+      this.busy = false;
+    }
+    if (this.timer === null) await this.flush();
+  }
+
+  /// Forgets what is waiting.
+  drop() {
+    clearTimeout(this.timer);
+    this.timer = null;
+    this.next = null;
+  }
+}
+
 export class Settings {
   /// account: the lobby's Account; onChange(values) runs whenever anything
   /// changes; graphicsNow() names the level drawn now (shown beside Auto).
@@ -121,6 +169,8 @@ export class Settings {
       saved = JSON.parse(load(STORAGE_KEY) ?? "null");
     } catch {}
     this.values = cleanSettings(saved);
+    this.saver = new LatestSaver((values) => account.saveSettings(values), SAVE_AFTER_MS);
+    addEventListener("pagehide", () => this.saver.flush());
 
     $("settings-close").addEventListener("click", () => this.close());
     $("settings-reset").addEventListener("click", () => this.update({ keys: cleanKeys(DEFAULT_KEYS) }));
@@ -211,7 +261,7 @@ export class Settings {
     if (this.isOpen) this.render();
     if (!changed) return;
     this.saveLocal();
-    if (this.account.signedIn) this.account.saveSettings(values);
+    if (this.account.signedIn) this.saver.push(values);
     this.onChange(values);
   }
 
@@ -225,9 +275,11 @@ export class Settings {
   }
 
   /// After signing in (or loading signed in): take the account's settings,
-  /// or give it ours if it has none yet.
+  /// or give it ours if it has none yet. A change of ours on its way there
+  /// is newer than what it has.
   fromAccount(state) {
-    if (!state.signed_in) return;
+    if (!state.signed_in) return this.saver.drop();
+    if (this.saver.waiting) return;
     if (state.settings && typeof state.settings === "object") {
       const values = cleanSettings(state.settings);
       if (!same(values, this.values)) {
@@ -237,7 +289,7 @@ export class Settings {
         this.onChange(values);
       }
     } else {
-      this.account.saveSettings(this.values);
+      this.saver.push(this.values);
     }
   }
 

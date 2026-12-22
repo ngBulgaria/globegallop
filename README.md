@@ -37,6 +37,8 @@ catcher at http://localhost:8025. To play on your phone on the same network, use
 
 Only Docker, no Rust on the machine: `docker compose --profile dev up --build`.
 
+You will also find a second website in here, airace.fun; [you can ignore it](#the-second-website-airacefun).
+
 Useful page options:
 
 | Option | What it does |
@@ -47,6 +49,28 @@ Useful page options:
 | `?race=3x3` | an offline race: laps × km per lap (`&level=easy`, `medium` or `hard`) |
 | `?debug` | frames per second |
 
+## The second website: airace.fun
+
+This repository holds two websites, and one server runs both:
+
+- **[globegallop.fun](https://globegallop.fun)** is the game.
+- **[airace.fun](https://airace.fun)** is a companion for those who would rather watch. Every 30
+  minutes twelve horses race, ridden by the game's own bots, each with a strategy of its own. There
+  you can watch the race live, look up every horse's record and bet play money on it: coins are
+  free, and can't be bought, sent or cashed out. Up to six people can take a seat and ride in it from
+  the game.
+
+**You don't need it to run the game.** Leave `AIRACE_DOMAIN` as it is in `.env`, and your server is
+only the game: nothing links to a second site, though a few texts still mention airace.fun. The
+featured races still run, on the game's Featured page.
+
+**To run it too,** point a second host name at the same server and set `AIRACE_DOMAIN` to it. Accounts are
+shared by the two sites. On your own computer it is at http://airace.localhost:8080/airace/.
+
+Its pages are in `client/airace/`, the horses in `horses/` (one JSON file each: a name, a strategy and
+its settings), and the server's part in `server/src/` (`featured.rs`, `bets.rs`, `odds.rs`,
+`records.rs`).
+
 ## How it is built
 
 - `shared/`: the game itself in plain Rust (world, riders, bots, spells, hazards, races,
@@ -54,7 +78,7 @@ Useful page options:
   browser, so offline play, the server and the client's prediction run the same code.
 - `server/`: the authoritative game server (tokio + axum, WebSockets), accounts in Postgres.
 - `client/`: plain HTML and JavaScript with three.js, no bundler and no build step besides the
-  WebAssembly package.
+  WebAssembly package. `client/airace/` is the second website.
 
 All art, sound and names are original.
 

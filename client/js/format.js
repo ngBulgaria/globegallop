@@ -40,7 +40,7 @@ export function lapText(done, laps) {
   return `Lap ${Math.min(done + 1, laps)}/${laps}`;
 }
 
-const RACE_M_PER_S = 22; // about what riders average, falls included
+const RACE_M_PER_S = 25; // about what riders average, falls included
 
 /// "3 laps × 3 km = 9 km, about 7 min".
 export function raceLength(laps, lapKm) {

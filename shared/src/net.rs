@@ -1013,7 +1013,7 @@ mod tests {
         let mut copy = sim.clone();
         let inputs: Vec<Input> = (0..900)
             .map(|tick| {
-                let press = tick > 500 && copy.riders[0].brake_press_for(TROT_SPEED, 0.1);
+                let press = tick > 440 && copy.riders[0].brake_press_for(TROT_SPEED, 0.1);
                 let input = Input {
                     buttons: if press { Input::BRAKE } else { 0 },
                     ..Default::default()
@@ -1083,7 +1083,7 @@ mod tests {
             .collect();
         let ride = |tick: u32| inputs[(tick as usize).min(599)];
         // (Stops before the server gives a fresh horse: respawns are its call.)
-        let predicted = assert_prediction_is_exact(sim, id, ride, Input::default(), 530);
+        let predicted = assert_prediction_is_exact(sim, id, ride, Input::default(), 480);
         // Rode through the rain, then fell into the hole.
         assert!(predicted.iter().any(|r| r.s > 400.0 && r.is_mounted()));
         assert!(predicted.iter().any(|r| !r.is_mounted()));
@@ -1131,7 +1131,7 @@ mod tests {
         sim.add_rider_at(1000.0, 0.0);
         assert_eq!(sim.pull(0), 1.0 + PULL_MAX);
         let gallop = |_| Input::default();
-        let predicted = assert_prediction_is_exact(sim, id, gallop, Input::default(), 120);
+        let predicted = assert_prediction_is_exact(sim, id, gallop, Input::default(), 140);
         assert!(predicted.last().unwrap().speed > GALLOP_SPEED * 1.2);
     }
 

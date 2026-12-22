@@ -267,7 +267,7 @@ export class Renderer {
     }
     this.trees?.clear();
     this.boulders?.clear();
-    for (const herd of this.herds?.values() ?? []) for (const cow of herd.cows) this.scene.remove(cow.mesh);
+    for (const herd of this.herds?.values() ?? []) this.removeHerd(herd);
     this.herds?.clear();
     // Covered until it is built (see `uncover`), not popping up bit by bit.
     this.cover(false);
@@ -399,8 +399,8 @@ export class Renderer {
     this.tanHalf = Math.tan((fov * Math.PI) / 360);
   }
 
-  /// The view's angle now: wider for a moment after a slingshot, and a
-  /// little wider at speed (camera.js).
+  /// The view's angle now: wider for a moment after a slingshot, and
+  /// wider at speed (camera.js).
   wantedFov() {
     if (this.broadcastFov) return this.broadcastFov;
     return this.baseFov + SLINGSHOT_FOV * this.fovKickAmount() + SPEED_FOV * (this.wide ?? 0);
@@ -1029,8 +1029,16 @@ export class Renderer {
     }
     for (const [id, herd] of this.herds) {
       if (shown.has(id)) continue;
-      for (const cow of herd.cows) this.scene.remove(cow.mesh);
+      this.removeHerd(herd);
       this.herds.delete(id);
+    }
+  }
+
+  /// Takes a herd off the scene, and its bones' textures off the graphics chip.
+  removeHerd(herd) {
+    for (const { mesh } of herd.cows) {
+      this.scene.remove(mesh);
+      mesh.skeleton.dispose();
     }
   }
 
@@ -1172,10 +1180,10 @@ export class Renderer {
     const weight = (kind) => (here.a === kind ? 1 - here.u : 0) + (here.b === kind ? here.u : 0);
     overlay.weather(weight(SNOW), weight(FOREST), view.rain ?? 0, frameDt);
     if (view.me.mounted) {
-      // Speed lines from about 80% of top speed, more the stronger the
-      // slipstream.
+      // Speed lines from 65% of top speed, all of them when boosted, more
+      // the stronger the slipstream.
       const top = this.world.topSpeed;
-      const fast = Math.max(0, Math.min(1, (view.me.speed - 0.8 * top) / (0.5 * top)));
+      const fast = Math.max(0, Math.min(1, (view.me.speed - 0.65 * top) / (0.6 * top)));
       overlay.speedLines(Math.min(1, fast + 0.45 * (view.wake ?? 0)), view.boosted);
     }
   }

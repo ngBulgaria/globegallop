@@ -20,8 +20,8 @@
 //! kept only until then, in `seat_reminders`, and never logged.
 
 use std::collections::BTreeMap;
-use std::sync::Arc;
 use std::sync::atomic::{AtomicI64, Ordering};
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use axum::Json;
@@ -43,9 +43,10 @@ use crate::AppState;
 use crate::accounts::normalize_email;
 use crate::api_error::{ApiError, reply};
 use crate::auth::limit;
-use crate::bets::{self, Refund};
+use crate::bets::{self, Market, Refund};
 use crate::fresh::Fresh;
 use crate::game_task::{Command, GameHandle};
+use crate::locks::lock;
 use crate::mail::Mailer;
 use crate::race_run::ResultLine;
 use crate::request::{Client, SignedIn};
@@ -58,6 +59,9 @@ type Result<T, E = sqlx::Error> = std::result::Result<T, E>;
 /// A race whose field is fixed may still start this late (seconds): the
 /// server was updating when the race was due. Later it is void.
 pub const START_GRACE_S: i64 = 60;
+/// A race still running this long after its start is void: its results never
+/// came (the longest takes 36 minutes, and they are tried for an hour more).
+pub(crate) const RUNNING_MOST_S: i64 = 2 * 3600;
 /// How often the schedule is looked after.
 const EVERY: Duration = Duration::from_secs(5);
 /// The schedule is worked out again at most this often (seconds), unless
@@ -305,6 +309,8 @@ pub struct Featured {
     cache: Fresh<Value>,
     /// The past races: they change only when one ends, or with a name or a consent.
     history: Fresh<History>,
+    /// What the bets on a race stand at, by race (bets.rs `market`).
+    pub(crate) markets: Mutex<BTreeMap<i64, Arc<Fresh<Option<Market>>>>>,
     /// The start slot (seconds) the schedule was last planned from.
     planned: AtomicI64,
 }
@@ -316,13 +322,15 @@ impl Featured {
             stable,
             cache: Fresh::default(),
             history: Fresh::default(),
+            markets: Mutex::default(),
             planned: AtomicI64::new(i64::MIN),
         }
     }
 
-    /// Something changed: the next page gets a new schedule.
+    /// Something changed: the next page gets a new schedule and new odds.
     pub(crate) fn forget(&self) {
         self.cache.forget();
+        lock(&self.markets).clear();
     }
 
     /// The past races or whom the pages may name changed: a race ended, a
@@ -410,17 +418,18 @@ impl Featured {
     }
 
     /// Races that should have started before `before` but didn't run are
-    /// void; with `running` (as the server starts) every race still running
+    /// void, and so are those running for [`RUNNING_MOST_S`] by then; with `running` (as the server starts) every race still running
     /// too, however lately it began: the server that ran it is gone.
     pub async fn void_missed(&self, before: i64, running: bool) -> Result<u64> {
         let mut tx = self.db.begin().await?;
         let void: Vec<(i64,)> = sqlx::query_as(
             "UPDATE featured_races SET state = 'void'
              WHERE (state IN ('planned', 'fixed') AND starts_at < to_timestamp($1))
-             OR (state = 'running' AND $2) RETURNING id",
+             OR (state = 'running' AND ($2 OR starts_at < to_timestamp($3))) RETURNING id",
         )
         .bind(before)
         .bind(running)
+        .bind(before - RUNNING_MOST_S)
         .fetch_all(&mut *tx)
         .await?;
         // Every bet on them comes back.
@@ -1288,6 +1297,8 @@ pub async fn consent(
     } else {
         featured.withdraw(account.id, now).await.map_err(server)?;
     }
+    let name = account.name.filter(|_| body.agree);
+    app.game.show_in_featured(account.id, name).await;
     let seat = featured.seat_of(account.id, now).await.map_err(server)?;
     Ok(reply(
         StatusCode::OK,
@@ -1308,6 +1319,7 @@ pub async fn delete_records(
     };
     let now = now();
     (featured.delete_records(account.id, now).await).map_err(server)?;
+    app.game.show_in_featured(account.id, None).await;
     let seat = featured.seat_of(account.id, now).await.map_err(server)?;
     Ok(reply(
         StatusCode::OK,
@@ -1723,6 +1735,30 @@ mod tests {
             0
         );
         assert_eq!(f.void_missed(later - START_GRACE_S, true).await.unwrap(), 1);
+    }
+
+    #[tokio::test]
+    async fn a_race_whose_results_never_came_is_void_after_a_while() {
+        let f = schedule().await;
+        f.plan(NOON).await.unwrap();
+        let start = NOON + EVERY;
+        let race = f.due(start).await.unwrap()[0].id;
+        f.running(race).await.unwrap();
+        // Only this one: the later ones of the schedule were never run.
+        let state = async || -> String {
+            let (state,) = sqlx::query_as("SELECT state FROM featured_races WHERE id = $1")
+                .bind(race)
+                .fetch_one(&f.db)
+                .await
+                .unwrap();
+            state
+        };
+        f.void_missed(start + RUNNING_MOST_S, false).await.unwrap();
+        assert_eq!(state().await, "running");
+        f.void_missed(start + RUNNING_MOST_S + 1, false)
+            .await
+            .unwrap();
+        assert_eq!(state().await, "void");
     }
 
     #[tokio::test]

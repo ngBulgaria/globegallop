@@ -53,8 +53,8 @@ test("places, race times and laps", () => {
 });
 
 test("a race room: how long the race is, and whom it waits for", () => {
-  assert.equal(raceLength(3, 3), "3 laps × 3 km = 9 km, about 7 min");
-  assert.equal(raceLength(1, 12), "1 lap × 12 km = 12 km, about 9 min");
+  assert.equal(raceLength(3, 3), "3 laps × 3 km = 9 km, about 6 min");
+  assert.equal(raceLength(1, 12), "1 lap × 12 km = 12 km, about 8 min");
   assert.equal(waitingFor(["Ada"]), "Waiting for Ada");
   assert.equal(waitingFor(["A", "B", "C", "D"]), "Waiting for A, B, C, D");
   assert.equal(waitingFor(["A", "B", "C", "D", "E"]), "Waiting for A, B, C and 2 more");

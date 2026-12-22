@@ -64,7 +64,7 @@ rust_pinned() {
 
 node_check() {
   local f
-  for f in client/*.js client/js/*.js; do
+  for f in client/*.js client/js/*.js client/airace/*.js client/handoff/*.js; do
     node --check "$f" || return 1
   done
 }

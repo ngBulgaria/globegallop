@@ -43,6 +43,7 @@ let quoteFor = ""; // the slip it was quoted for
 let wallet = null;
 let mine = null; // GET /bets: { coins, open, past, page, pages, totals }
 let minePage = 1; // of the finished bets
+let formOpen = null; // the runner (key) whose form a tap opened in the odds table
 
 const coins = (n) => `${Math.round(n).toLocaleString()} 🪙`;
 const coef = (c) => (c == null ? "–" : c.toFixed(2));
@@ -153,8 +154,13 @@ async function loadMine() {
   const asked = minePage;
   const r = await api("GET", `/bets?page=${asked}`);
   if (asked !== minePage) return; // another page meanwhile
-  if (r.status === 401) signedIn = false;
-  wallet = r.ok ? r.data.coins : null;
+  if (r.status === 401) {
+    signedIn = false;
+    loadMine(); // forgets the wallet and the bets
+    return render();
+  }
+  // Didn't get through: the coins last known stay in the top bar.
+  if (r.ok) wallet = r.data.coins;
   $("mybets-failed").hidden = r.ok;
   if (r.ok) {
     mine = r.data;
@@ -257,7 +263,10 @@ function render() {
   renderSlip();
   $("bet-signed-out").hidden = signedIn;
   $("wallet").hidden = !signedIn || wallet == null;
-  if (wallet != null) $("wallet").textContent = coins(wallet);
+  if (wallet != null) {
+    $("wallet").textContent = coins(wallet);
+    $("wallet").setAttribute("aria-label", `Your coins: ${wallet.toLocaleString()}. My bets`);
+  }
 }
 
 function renderKinds() {
@@ -289,18 +298,37 @@ function renderOdds() {
       const tr = document.createElement("tr");
       if (r.person) tr.className = "person";
       const rec = record(r);
-      const who = document.createElement("td");
-      const name = document.createElement("b");
-      name.textContent = (r.person ? "🏇 " : "") + runnerName(r);
-      const sub = document.createElement("small");
-      sub.textContent = r.person ? "rider" : (STRATEGIES[rec?.strategy] ?? "");
-      who.append(name, sub);
-      const form = document.createElement("td");
-      form.textContent = rec?.form?.length ? rec.form.join("-") : "new";
-      tr.append(who, form, oddsCell(r, "win"), oddsCell(r, "top3"));
+      tr.append(runnerCell(r, rec), oddsCell(r, "win"), oddsCell(r, "top3"));
       return tr;
     }),
   );
+}
+
+/// A runner's name and strategy; their form (the last places) shows while the
+/// mouse is over the row, or once the name is tapped (M35 B, airace.css).
+function runnerCell(r, rec) {
+  const td = document.createElement("td");
+  const b = document.createElement("button");
+  b.type = "button";
+  b.className = "runner";
+  b.setAttribute("aria-expanded", String(formOpen === r.key));
+  const name = document.createElement("b");
+  name.textContent = (r.person ? "🏇 " : "") + runnerName(r);
+  const sub = document.createElement("small");
+  sub.textContent = r.person ? "rider" : (STRATEGIES[rec?.strategy] ?? "");
+  const form = document.createElement("span");
+  form.className = "form";
+  form.textContent = rec?.form?.length ? ` · form ${rec.form.join("-")}` : " · first race";
+  sub.append(form);
+  b.append(name, sub);
+  b.addEventListener("click", () => {
+    formOpen = formOpen === r.key ? null : r.key;
+    for (const other of $("odds").querySelectorAll(".runner")) {
+      other.setAttribute("aria-expanded", String(other === b && formOpen === r.key));
+    }
+  });
+  td.append(b);
+  return td;
 }
 
 function oddsCell(runner, k) {
@@ -430,8 +458,9 @@ addEventListener("hashchange", () => {
   loadOdds();
   if (pageOf(location.hash).page === "mybets") loadMine();
 });
-// Settled bets come with the results: look again now and then while some are open.
+// Settled bets come with the results: look again now and then while some are
+// open, or while the coins haven't come yet.
 setInterval(() => {
-  if (signedIn && !document.hidden && mine?.open.length) loadMine();
+  if (signedIn && !document.hidden && (wallet == null || mine?.open.length)) loadMine();
 }, 30_000);
 render();

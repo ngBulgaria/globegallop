@@ -189,6 +189,24 @@ impl RaceRun {
         }
     }
 
+    /// The player with this account goes by `name` from now on; everyone is
+    /// told again.
+    pub(crate) fn rename(&mut self, account: i64, name: Option<String>) {
+        let theirs = self.accounts.iter().find(|&(_, &a)| a == account);
+        let Some((&id, _)) = theirs else { return };
+        match name {
+            Some(n) => self.names.insert(id, n),
+            None => self.names.remove(&id),
+        };
+        for p in self
+            .players
+            .values_mut()
+            .chain(self.spectators.values_mut())
+        {
+            p.told.remove(&id);
+        }
+    }
+
     /// This member spectates the race.
     pub(crate) fn spectate(&mut self, id: u32) {
         self.spectators.insert(id, Player::default());
@@ -635,33 +653,81 @@ mod tests {
         );
     }
 
-    /// How the strategies fare: `cargo test --release -p gallop-server
-    /// stable_balance -- --ignored --nocapture`.
+    /// How the strategies fare, and how often they come off their horses:
+    /// `cargo test --release -p gallop-server stable_balance -- --ignored --nocapture`.
     #[test]
     #[ignore]
     fn stable_balance() {
+        const RACES: usize = 240;
         let stable = crate::stable::repository();
-        let mut wins = [0; 12];
-        let mut top3 = [0; 12];
-        let mut places = [0; 12];
-        let races = 48;
-        for k in 0..races {
-            let lengths = crate::featured::lengths();
-            let (laps, km) = lengths[k as usize % lengths.len()];
-            let (order, _) = horses_race(RaceRules::new(laps, km), 1000 + k);
-            for (place, &n) in order.iter().enumerate() {
-                let h = n as usize - 1;
-                places[h] += place + 1;
-                wins[h] += (place == 0) as u32;
-                top3[h] += (place < 3) as u32;
+        let lengths = crate::featured::lengths();
+        // Each race: its km, the winner's time (none: nobody finished), the horses in place order,
+        // the falls by cause.
+        type Report = (f32, Option<f32>, Vec<u32>, BTreeMap<&'static str, u32>);
+        let race = |k: usize| -> Report {
+            let (laps, km) = lengths[k % lengths.len()];
+            let rules = RaceRules::new(laps, km);
+            let mut run = RaceRun::featured(rules, 1000 + k as u32, RATE, vec![], stable.to_vec());
+            let mut falls = BTreeMap::new();
+            while run.racing().is_some() {
+                run.step();
+                for e in &run.to_count {
+                    let cause = match e {
+                        Event::Unseat { .. } => "knocked off",
+                        Event::FellOffRoad { .. } => "off the road",
+                        Event::HitRock { thrown: true, .. } => "rock",
+                        Event::HazardHit { thrown: true, .. } => "hazard",
+                        Event::FellInGap { .. } => "bridge",
+                        Event::Slipped { .. } => "slipped in mud",
+                        _ => continue,
+                    };
+                    *falls.entry(cause).or_default() += 1;
+                }
             }
-        }
+            let results = run.results();
+            let order = results.iter().map(|l| l.horse.unwrap()).collect();
+            ((laps * km) as f32, results[0].finish, order, falls)
+        };
+        let threads = std::thread::available_parallelism().map_or(1, |n| n.get());
+        let reports: Vec<Report> = std::thread::scope(|scope| {
+            let race = &race;
+            let work: Vec<_> = (0..threads)
+                .map(|t| {
+                    scope.spawn(move || (t..RACES).step_by(threads).map(race).collect::<Vec<_>>())
+                })
+                .collect();
+            work.into_iter().flat_map(|w| w.join().unwrap()).collect()
+        });
+
         for (h, horse) in stable.iter().enumerate() {
-            let strategy = horse.strategy.name();
-            let average = places[h] as f32 / races as f32;
+            let places: Vec<usize> = (reports.iter())
+                .map(|(_, _, order, _)| {
+                    1 + order.iter().position(|&n| n as usize == h + 1).unwrap()
+                })
+                .collect();
             println!(
-                "{:>2} {:<16} {strategy:<13} wins {:>2}  top3 {:>2}  avg place {average:.1}",
-                horse.number, horse.name, wins[h], top3[h]
+                "{:>2} {:<16} {:<13} wins {:>2}  top3 {:>2}  avg place {:.1}",
+                horse.number,
+                horse.name,
+                horse.strategy.name(),
+                places.iter().filter(|&&p| p == 1).count(),
+                places.iter().filter(|&&p| p <= 3).count(),
+                places.iter().sum::<usize>() as f32 / RACES as f32,
+            );
+        }
+        let km: f32 = reports.iter().map(|r| r.0).sum();
+        let won: Vec<(f32, f32)> = reports.iter().filter_map(|r| Some((r.0, r.1?))).collect();
+        let (won_km, secs) = won.iter().fold((0.0, 0.0), |a, r| (a.0 + r.0, a.1 + r.1));
+        println!("winners: {:.1} m/s", won_km * 1000.0 / secs);
+        println!("races nobody finished: {} of {RACES}", RACES - won.len());
+        let mut falls = BTreeMap::new();
+        for (cause, n) in reports.iter().flat_map(|r| &r.3) {
+            *falls.entry(cause).or_insert(0) += n;
+        }
+        for (cause, n) in falls {
+            println!(
+                "{cause}: {:.2} per horse in 10 km",
+                n as f32 / (km * 12.0) * 10.0
             );
         }
     }

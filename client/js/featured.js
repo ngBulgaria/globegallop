@@ -23,7 +23,8 @@ const ERRORS = {
 };
 /// The seat's banners while riding the endless road, minutes before the start.
 const BANNERS_AT_MIN = [10, 2];
-/// How often the schedule is asked again for the reminders, signed in (ms).
+/// How often the schedule is asked again (ms): signed in for the reminders,
+/// for everybody while the Featured page is open.
 const SEAT_POLL_MS = 60_000;
 
 /// As last fetched: { now_ms, races, results, seat, live }, and the clock's
@@ -49,6 +50,13 @@ export const serverNow = () => Date.now() + skew;
 export function featuredMessage(text) {
   message = text;
   render();
+}
+
+/// Is a fresh schedule of use now?
+function scheduleWanted() {
+  if (document.hidden) return false;
+  if (!app.started && pageOpen("featured")) return true;
+  return Boolean(app.account?.signedIn) && (mySeat() != null || !app.started);
 }
 
 /// Gets the schedule and shows it.
@@ -267,12 +275,13 @@ export function setupFeatured() {
     callToRoom();
     seatBanner();
   }, 1000);
-  // Signed in: the seat stays known, for the home page and the banners.
+  // Signed in: the seat stays known, for the home page and the banners. The
+  // open Featured page stays true for guests too.
   setInterval(() => {
-    if (app.account?.signedIn && !document.hidden && (mySeat() || !app.started)) refreshFeatured();
+    if (scheduleWanted()) refreshFeatured();
   }, SEAT_POLL_MS);
   // Back on this tab: the room may have opened meanwhile.
   document.addEventListener("visibilitychange", () => {
-    if (!document.hidden && app.account?.signedIn && mySeat()) refreshFeatured();
+    if (scheduleWanted()) refreshFeatured();
   });
 }

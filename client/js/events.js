@@ -31,8 +31,9 @@ export function handleEvents(events, riders) {
   const c = {
     myId: app.watchMode ? -1 : app.game.player_id,
     rider: (id) => byId.get(id),
-    /// A sound at a rider's place.
-    at: (name, id) => app.sound.play(name, byId.get(id), me),
+    /// A sound at a rider's place; none for a rider not drawn (yet): we
+    /// don't know where it would come from.
+    at: (name, id) => byId.has(id) && app.sound.play(name, byId.get(id), me),
   };
   for (const e of events) {
     const words = worthWords(e);
