@@ -22,8 +22,9 @@ export const SHADOWS_RIDERS = 1;
 export const SHADOWS_ALL = 2;
 
 /// What each level draws (later parts of M26 add theirs here):
-/// tufts: grass tufts and flowers beside the road; dust: how much hoof dust
-/// (share of the most); drawAhead: m of road drawn ahead (the fog ends there);
+/// tufts: grass tufts and flowers beside the road; dust: how much hoof dust,
+/// smoke and fire (share of the most); fall: how much rain, snow and leaves
+/// (downfall.js); drawAhead: m of road drawn ahead (the fog ends there);
 /// shadows: who casts real ones, into a shadow map of shadowMap² texels
 /// covering shadowRange m either way round a point ahead of the player;
 /// clouds: the clouds' shadows drift over the land; mirror: rivers and the
@@ -31,12 +32,12 @@ export const SHADOWS_ALL = 2;
 /// gets darker); glow: bloom and a vignette over the finished picture
 /// (glow.js). Rain dims and greys everything and lamps shine on every level.
 export const LOOKS = [
-  { name: "Low", tufts: false, dust: 0.5, drawAhead: 700, shadows: SHADOWS_NONE, shadowMap: 0, shadowRange: 0,
+  { name: "Low", tufts: false, dust: 0.5, fall: 0.35, drawAhead: 700, shadows: SHADOWS_NONE, shadowMap: 0, shadowRange: 0,
     clouds: false, mirror: false, glow: false },
-  { name: "Medium", tufts: true, dust: 1, drawAhead: 1000, shadows: SHADOWS_RIDERS, shadowMap: 1024, shadowRange: 35,
-    clouds: true, mirror: true, glow: false },
-  { name: "High", tufts: true, dust: 1, drawAhead: 1000, shadows: SHADOWS_ALL, shadowMap: 2048, shadowRange: 50,
-    clouds: true, mirror: true, glow: true },
+  { name: "Medium", tufts: true, dust: 1, fall: 0.7, drawAhead: 1000, shadows: SHADOWS_RIDERS, shadowMap: 1024,
+    shadowRange: 35, clouds: true, mirror: true, glow: false },
+  { name: "High", tufts: true, dust: 1, fall: 1, drawAhead: 1000, shadows: SHADOWS_ALL, shadowMap: 2048,
+    shadowRange: 50, clouds: true, mirror: true, glow: true },
 ];
 
 /// Moves `at` (a point: x, y, z) across the sun's rays to the nearest

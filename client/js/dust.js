@@ -1,7 +1,8 @@
-// Hoof dust as 3D particles (M26 E), drawn by the graphics chip: one points
-// mesh with a ring of slots. A puff is written once into its slot (where,
+// Soft 3D particles: hoof dust (M26 E), landings, smoke and explosions
+// (effects.js, M39 D), drawn by the graphics chip: one points mesh with a
+// ring of slots. A puff is written once into its slot (where,
 // how fast, when, how big, what colour); the shader moves, grows and fades
-// it from then on, so nothing is done for it on the processor after that.
+// it from then on (toward the colour it ends in), so nothing is done for it on the processor after that.
 //
 // Positions are kept against an anchor in the world, not the camera's
 // moving origin, so puffs stay where they were kicked up; when the camera
@@ -9,12 +10,10 @@
 
 import * as THREE from "../vendor/three/three.module.js";
 
-export const DUST_SLOTS = 256;
+export const DUST_SLOTS = 512;
 const REANCHOR = 1000; // m from the anchor before it moves
 const DRAG = 3; // 1/s: how fast a puff's own speed dies away
-const RISE = 0.25; // m/s every puff drifts up
-const GROW = 1.4; // how much bigger a puff is at its end than at its start
-const OPACITY = 0.5;
+const PLAIN = { opacity: 0.5, rise: 0.25, grow: 1.4 }; // hoof dust: see `add`
 
 export class Dust {
   constructor(scene) {
@@ -32,9 +31,12 @@ export class Dust {
     this.life = attr("life", 1);
     this.size = attr("size", 1);
     this.tint = attr("tint", 3);
+    this.end = attr("tintEnd", 3);
+    this.style = attr("style", 3); // opacity, rise, grow
     this.born.array.fill(-1e6);
     this.life.array.fill(1);
     this.uniforms = {
+      ...THREE.UniformsUtils.clone(THREE.UniformsLib.fog),
       now: { value: 0 },
       shift: { value: new THREE.Vector3() },
       perMetre: { value: 500 },
@@ -42,6 +44,7 @@ export class Dust {
     const f = (v) => v.toFixed(3);
     const material = new THREE.ShaderMaterial({
       uniforms: this.uniforms,
+      fog: true,
       transparent: true,
       depthWrite: false,
       vertexShader: `
@@ -50,10 +53,14 @@ export class Dust {
         attribute float life;
         attribute float size;
         attribute vec3 tint;
+        attribute vec3 tintEnd;
+        attribute vec3 style;
         uniform float now;
         uniform vec3 shift;
         uniform float perMetre;
         varying vec4 vColor;
+        varying float vTurn;
+        #include <fog_pars_vertex>
         void main() {
           float age = now - born;
           float t = age / life;
@@ -63,24 +70,30 @@ export class Dust {
             return;
           }
           vec3 p = position + shift + velocity * (1.0 - exp(-${f(DRAG)} * age)) / ${f(DRAG)};
-          p.y += ${f(RISE)} * age;
-          vec4 mv = modelViewMatrix * vec4(p, 1.0);
-          gl_Position = projectionMatrix * mv;
-          gl_PointSize = size * (1.0 + ${f(GROW - 1)} * t) * perMetre / max(-mv.z, 0.5);
-          vColor = vec4(tint, (1.0 - t) * min(1.0, t * 8.0) * ${f(OPACITY)});
+          p.y += style.y * age;
+          vec4 mvPosition = modelViewMatrix * vec4(p, 1.0);
+          gl_Position = projectionMatrix * mvPosition;
+          gl_PointSize = size * (1.0 + (style.z - 1.0) * t) * perMetre / max(-mvPosition.z, 0.5);
+          vColor = vec4(mix(tint, tintEnd, t), (1.0 - t) * min(1.0, t * 8.0) * style.x);
+          vTurn = float(gl_VertexID) * 2.4;
+          #include <fog_vertex>
         }`,
       fragmentShader: `
         varying vec4 vColor;
+        varying float vTurn;
+        #include <fog_pars_fragment>
         void main() {
           vec2 c = gl_PointCoord - 0.5;
           float r = length(c) * 2.0;
-          // A soft round puff, a little lumpy.
-          float lump = 0.85 + 0.15 * sin(atan(c.y, c.x) * 5.0);
-          float a = smoothstep(1.0, 0.25, r / lump) * vColor.a;
+          // A soft round puff, a little lumpy, each in its own way.
+          float way = atan(c.y, c.x);
+          float lump = 0.9 + 0.06 * sin(way * 2.0 + vTurn) + 0.04 * sin(way * 3.0 - vTurn * 1.7);
+          float a = (1.0 - smoothstep(0.15, 1.0, r / lump)) * vColor.a;
           if (a < 0.01) discard;
           gl_FragColor = vec4(vColor.rgb, a);
           #include <tonemapping_fragment>
           #include <colorspace_fragment>
+          #include <fog_fragment>
         }`,
     });
     this.points = new THREE.Points(g, material);
@@ -102,8 +115,11 @@ export class Dust {
 
   /// A puff at (x, y, z) relative to the camera's origin `origin` (world x,
   /// z), moving at (vx, vy, vz) m/s at first, `size` m across, living `life`
-  /// s, in colour [r, g, b] (linear).
-  add(origin, x, y, z, vx, vy, vz, size, life, color) {
+  /// s, in colour [r, g, b] (linear). And if it isn't like hoof dust: the
+  /// colour it has at its `end`, its `opacity` (0-1), how fast it drifts up
+  /// all the time (`rise`, m/s; below 0 it falls), how many times as big it
+  /// gets (`grow`).
+  add(origin, x, y, z, vx, vy, vz, size, life, color, more = {}) {
     this.follow(origin);
     const k = this.next;
     this.next = (k + 1) % DUST_SLOTS;
@@ -113,6 +129,15 @@ export class Dust {
     this.life.array[k] = life;
     this.size.array[k] = size;
     this.tint.array.set(color, k * 3);
+    this.end.array.set(more.end ?? color, k * 3);
+    const { opacity, rise, grow } = { ...PLAIN, ...more };
+    this.style.array.set([opacity, rise, grow], k * 3);
+    this.dirty = true;
+  }
+
+  /// All puffs gone at once (another world).
+  clear() {
+    this.born.array.fill(-1e6);
     this.dirty = true;
   }
 
@@ -123,7 +148,7 @@ export class Dust {
     this.follow(origin);
     this.uniforms.shift.value.set(this.anchor.x - origin.x, 0, this.anchor.z - origin.z);
     if (this.dirty) {
-      for (const a of [this.at, this.speed, this.born, this.life, this.size, this.tint]) a.needsUpdate = true;
+      for (const a of [this.at, this.speed, this.born, this.life, this.size, this.tint, this.end, this.style]) a.needsUpdate = true;
       this.dirty = false;
     }
   }

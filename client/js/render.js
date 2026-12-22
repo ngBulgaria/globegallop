@@ -12,6 +12,8 @@ import * as THREE from "../vendor/three/three.module.js";
 import { FOREST, SNOW, Track, WATER_DOWN, hash, mix } from "./track.js";
 import { BUILD_NOW, Chunks, shadeFoot, startChunkWorker } from "./chunks.js";
 import { Dust } from "./dust.js";
+import { Downfall } from "./downfall.js";
+import { Auras, BUBBLE_UP, burst, explode, trail } from "./effects.js";
 import { Glow } from "./glow.js";
 import { BillboardArt } from "./billboards.js";
 import { MeshBuilder, OBJECTS, RAMP } from "./scenery.js";
@@ -121,7 +123,9 @@ const RIM = 0.3; // strength of the rim light round riders (models.js rim), by t
 const DUST = [1, 1.3, 1.1, 0.6, 0, 0.3, 1];
 const DUST_NEAR = 40; // m from the player
 const DUST_RATE = 16; // puffs a second at a gallop (half at a canter)
-const DUST_MAX = 200; // puffs alive at most (dust.js has DUST_SLOTS)
+const DUST_MAX = 300; // puffs alive when hooves raise no more (dust.js has DUST_SLOTS)
+const HERD_DUST_EVERY = 0.06; // s between the puffs a running herd raises, up to HERD_DUST_NEAR m away
+const HERD_DUST_NEAR = 160;
 const SPLASH = [0.55, 0.63, 0.73]; // linear
 const NAME_FULL = 40; // m: name tags are fully visible up to here
 const NAME_GONE = 70; // m: and faded out here
@@ -174,7 +178,9 @@ export class Renderer {
     this.statics = new THREE.Group();
     this.scene.add(this.statics);
     this.overlay = new Overlay(canvas);
-    this.dust = new Dust(this.scene); // hoof dust, 3D (M26 E)
+    this.dust = new Dust(this.scene); // hoof dust, smoke and fire, 3D (M26 E, M39 D)
+    this.downfall = new Downfall(this.scene); // rain, snow and leaves (M39 D)
+    this.auras = new Auras(this.scene); // bubbles and bolts round riders (M39 D)
     this.glow = new Glow(); // bloom and vignette on High (M26 F)
 
     // Soft round shadows under riders and orbs, one draw call for all.
@@ -219,15 +225,16 @@ export class Renderer {
   }
 
   /// Readies what first shows up in the middle of a ride (a vine, a Fire
-  /// Rocket): the browser prepares a material when it is first drawn, which
-  /// would hold up that frame. The horses' shapes too.
-  /// (Only what is visible is compiled, so they are hidden after.) The
-  /// river and the grass tufts too.
+  /// Rocket, a shield; rain and snow are always in the scene): the browser
+  /// prepares a material when it is first drawn, which would hold up that
+  /// frame. They stay in the scene, hidden, so `compile` finds them for other
+  /// levels too. The horses' shapes, the river and the grass tufts too.
   warmUp() {
     buildModels();
     const vine = this.addVine();
     const rocket = rocketMesh().mesh;
     this.scene.add(rocket);
+    this.auras.warmUp();
     this.compile([this.look]);
     vine.visible = false;
     rocket.visible = false;
@@ -260,14 +267,14 @@ export class Renderer {
     this.sky.sun.castShadow = look.shadows > 0;
   }
 
-  /// Readies the shaders of the levels automatic quality may step to, once
-  /// for each Graphics setting, while the picture is still covered and the
+  /// Readies the shaders of the level drawn (one chosen in the settings has
+  /// others than the constructor's) and of those automatic quality may step
+  /// to, once for each Graphics setting, while the picture is still covered and the
   /// world is there: built at the step itself they froze the ride (M33 D).
   readySteps() {
     if (this.readied === this.graphics) return;
     this.readied = this.graphics;
-    const looks = looksToReady(this.look, this.steps);
-    if (looks.length) this.compile(looks);
+    this.compile([this.look, ...looksToReady(this.look, this.steps)]);
   }
 
   /// Switches to another world (e.g. the server's after connecting).
@@ -298,6 +305,7 @@ export class Renderer {
     this.herdSpots = [];
     this.anim = new Map(); // rider id -> animation state
     this.overlay.particles = [];
+    this.dust.clear();
     this.shake = 0;
     this.lastCamU = null;
     this.gatheredAt = null;
@@ -460,7 +468,22 @@ export class Renderer {
 
   /// A dust puff at a rider's position (hits, falls, trampling).
   puff(rider, big = true, size = big ? 1.6 : 1) {
-    if (rider) this.overlay.add({ type: "puff", s: rider.s, x: rider.x, life: big ? 0.7 : 0.45, size });
+    if (rider && this.origin) this.groundPuff(rider.s, rider.x, size, big ? 0.7 : 0.45);
+  }
+
+  /// Puffs going out along the ground at s, x (effects.js burst), in the
+  /// ground's colour; splashes on a wet road. `n`: how many (Low: fewer).
+  groundPuff(s, x, size, life, n = 9) {
+    const wet = this.weather.wet > 0.5;
+    burst(this.dust, this.origin, this.at(s, x, 0), size, life, wet ? SPLASH : this.dustColor(s),
+      { wet, n: Math.ceil(n * this.look.dust) });
+  }
+
+  /// The colour of the dust at road position s (linear).
+  dustColor(s) {
+    const { a, b, u } = this.track.regionMix(s);
+    const pal = this.track.paletteAt(s).lin;
+    return (u < 0.5 ? a : b) === SNOW ? pal.snow : mix(pal.road, [1, 1, 1], 0.25);
   }
 
   /// A white impact ring where a kick or a landing hit.
@@ -537,6 +560,7 @@ export class Renderer {
     this.blobCount = 0;
     this.drawRiders(view, now);
     this.kickUpDust(view, frameDt);
+    this.dropDown(meU, frameDt);
     this.drawOrbs(view.orbs ?? [], now);
     this.drawVines(view.entities ?? []);
     this.drawHazards(view.entities ?? []);
@@ -773,7 +797,7 @@ export class Renderer {
     const { a, b, u } = this.track.regionMix(meU);
     const kind = u < 0.5 ? a : b;
     const pal = this.track.paletteAt(meU).lin;
-    const dust = kind === SNOW ? pal.snow : mix(pal.road, [1, 1, 1], 0.25);
+    const dust = this.dustColor(meU);
     const wet = (view.rain ?? 0) > 0.5;
     for (const r of view.riders) {
       if (!r.mounted || r.height > 0 || r.gait < 2 || Math.abs(r.s - meU) > DUST_NEAR) continue;
@@ -797,6 +821,16 @@ export class Renderer {
     }
   }
 
+  /// Snow, leaves and rain falling round the camera (downfall.js), as the
+  /// region and the weather at road position `meU` have it.
+  dropDown(meU, dt) {
+    const { a, b, u } = this.track.regionMix(meU);
+    const weight = (kind) => (a === kind ? 1 - u : 0) + (b === kind ? u : 0);
+    const pixels = [this.w * this.ratio, this.h * this.ratio];
+    this.downfall.update({ rain: this.weather.rain, snow: weight(SNOW), leaves: weight(FOREST) }, this.camera, this.origin,
+      dt, this.look.fall, wind.strength.value, pixels, pixels[1] / (2 * this.tanHalf));
+  }
+
   /// Is (s, x) over the hole of a broken bridge (off its beam)?
   inHole(s, x) {
     for (const r of this.track.rivers) {
@@ -817,6 +851,7 @@ export class Renderer {
 
   drawRiders(view, now) {
     const { world } = this;
+    this.auras.begin(now);
     for (const r of view.riders) {
       const look = lookFor(r.id, r.id === this.playerId, view.isBot(r.id));
       let entry = this.meshes.get(r.id);
@@ -842,6 +877,11 @@ export class Renderer {
         // Riding up a ramp (too slowly to fly off it, or just before the lip).
         const lift = r.height > 0 ? r.height : this.rampLift(r.s, r.x);
         this.placeObject(entry.horse, r.s, r.x, lift, a.yaw, -(a.lean + wobble) * 0.12);
+        if (fx & FX_SHIELD) this.placeObject(this.auras.shield(), r.s, r.x, lift + BUBBLE_UP, a.yaw);
+        if (fx & FX_THUNDER) {
+          const { mesh, yaw } = this.auras.sparks(r.id);
+          this.placeObject(mesh, r.s, r.x, lift, yaw);
+        }
         poseHorse(entry.horse, {
           phase: a.phase, gait: r.gait, speed: r.speed, tuck: Math.min(1, r.height * 4), kick: kickAmount,
           kickSide: r.kickSide, horseKick: (fx & FX_THUNDER_KICK) !== 0, time: now + r.id, wind: wind.strength.value,
@@ -868,6 +908,7 @@ export class Renderer {
         if (!sunk) this.blob(r.s, r.x, 0.4, mode === "lie" ? 0.9 : 0.4);
       }
     }
+    this.auras.end();
     for (const [id, entry] of this.meshes) {
       if (entry.frame === this.frameNo) continue;
       this.removeMeshes(entry);
@@ -922,12 +963,12 @@ export class Renderer {
       r.drawnS = s;
       if (now - r.smokeAt > SMOKE_EVERY) {
         r.smokeAt = now;
-        this.overlay.add({ type: "smoke", s: s - 0.4, x: r.x, up: ROCKET_UP, life: 0.5 });
+        trail(this.dust, this.origin, this.at(s - 0.4, r.x, ROCKET_UP));
       }
     }
     for (const [id, r] of this.rockets) {
       if (seen.has(id)) continue;
-      this.overlay.add({ type: "blast", s: r.drawnS ?? r.s, x: r.x, life: 0.55 });
+      explode(this.dust, this.origin, this.at(r.drawnS ?? r.s, r.x, ROCKET_UP), this.look.dust);
       this.scene.remove(r.mesh);
       this.rockets.delete(id);
     }
@@ -1138,11 +1179,11 @@ export class Renderer {
       this.blob(s, x, 0.6, 1.0);
     }
     // Dust kicked up behind a running herd.
-    if (herd.cows.length && now - herd.dustAt > 0.06 && Math.abs(front - this.camU) < 160) {
+    if (herd.cows.length && now - herd.dustAt > HERD_DUST_EVERY && Math.abs(front - this.camU) < HERD_DUST_NEAR) {
       herd.dustAt = now;
       const cow = herd.cows[Math.floor(Math.random() * herd.cows.length)];
       const x = herd.lo + ((cow.c + 0.5) * (herd.hi - herd.lo)) / herd.cols;
-      this.overlay.add({ type: "puff", s: front + 2 + cow.r * HERD_ROW_GAP, x: x * onRoad + (1 - onRoad) * side * edge, life: 0.9, size: 1.5 });
+      this.groundPuff(front + 2 + cow.r * HERD_ROW_GAP, x * onRoad + (1 - onRoad) * side * edge, 1.5, 0.9, 4);
     }
   }
 
@@ -1178,7 +1219,7 @@ export class Renderer {
     const leader = this.wakeLeader(view);
     if (leader) overlay.wakeStreamers(this.project, leader, view.wake ?? 0, now);
     for (const r of view.riders) {
-      const fx = r.mounted ? r.effects : 0;
+      const fx = r.mounted ? r.effects & (FX_WIND | FX_SLINGSHOT) : 0; // the rest is in the world (drawRiders)
       const bounty = r.mounted && this.bounty?.id === r.id;
       const stunned = !r.mounted && !r.running && !this.anim.get(r.id)?.spin;
       const named = r.id !== this.myId && view.nameOf;
@@ -1201,9 +1242,6 @@ export class Renderer {
       else this.riderMarks(item, view, now);
     }
 
-    const here = this.track.regionMix(this.camU + CAMERA_BACK);
-    const weight = (kind) => (here.a === kind ? 1 - here.u : 0) + (here.b === kind ? here.u : 0);
-    overlay.weather(weight(SNOW), weight(FOREST), view.rain ?? 0, frameDt);
     if (view.me.mounted) {
       // Speed lines from 65% of top speed, all of them when boosted, more
       // the stronger the slipstream.
@@ -1230,8 +1268,6 @@ export class Renderer {
     }
     if (fx & FX_WIND) overlay.windTrail(sx, sy, scale, now);
     if (fx & FX_SLINGSHOT) overlay.slingshotGust(sx, sy, scale, now);
-    if (fx & FX_THUNDER) overlay.sparks(sx, sy, scale, now);
-    if (fx & FX_SHIELD) overlay.shield(sx, sy, scale, now);
     if (bounty) overlay.bountyMark(sx, sy, scale, this.bounty.value);
     if (stunned) overlay.stars(sx, sy, scale, this.anim.get(r.id).phase);
   }
