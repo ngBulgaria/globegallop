@@ -322,10 +322,10 @@ mod tests {
         assert_eq!(snapshot_for(&s1, id).ack_seq, 1);
         let s2 = tick(&mut g);
         assert_eq!(snapshot_for(&s2, id).ack_seq, 2);
-        // No new input: the last one is repeated, ack stays.
+        // No new input: the last one is repeated and counted for it.
         let s3 = tick(&mut g);
         let snap = snapshot_for(&s3, id);
-        assert_eq!(snap.ack_seq, 2);
+        assert_eq!((snap.ack_seq, snap.waiting), (3, -1));
         assert_eq!(g.players[&id].last_input, lean);
     }
 

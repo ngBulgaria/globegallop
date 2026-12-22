@@ -27,7 +27,7 @@ pub use crate::watch::WatchPick;
 
 /// Bump whenever any message type changes in an incompatible way.
 /// The server answers a mismatching client with [`ServerMsg::UpdateRequired`].
-pub const PROTOCOL_VERSION: u32 = 30;
+pub const PROTOCOL_VERSION: u32 = 31;
 
 /// Players receive riders, orbs and spell objects within this distance
 /// (metres along the road).
@@ -156,8 +156,12 @@ pub struct RiderInfo {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Snapshot {
     pub tick: u64,
-    /// Sequence number of the last input from this client that was applied.
+    /// Sequence number of the last input from this client that was used:
+    /// applied, or the one before repeated for it when it didn't come in time.
     pub ack_seq: u32,
+    /// How many of its inputs were left waiting then; -1: none came in time
+    /// (the client keeps its distance by it, see `NetClient::pace`).
+    pub waiting: i8,
     /// Pull and slipstream the server will apply to this player's next tick
     /// (for prediction).
     pub around: Surroundings,
@@ -456,6 +460,7 @@ mod tests {
         let snapshot = Snapshot {
             tick: 77,
             ack_seq: 12,
+            waiting: -1,
             around: Surroundings {
                 pull: 1.1,
                 wake: 200,
@@ -596,6 +601,7 @@ mod tests {
         Snapshot {
             tick: 1_000_000,
             ack_seq: 50_000,
+            waiting: 1,
             around: Surroundings::default(),
             you: Rider::new(99, 0.0, 0.0),
             riders,

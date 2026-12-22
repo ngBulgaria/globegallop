@@ -68,8 +68,8 @@ const EASE_MAX_MS: f64 = 2000.0;
 /// Put further back than this (m) isn't late inputs but another place (the
 /// server respawned us where we thought we had remounted): the picture cuts.
 const EASE_BACK_MOST_M: f64 = 10.0;
-/// Others are drawn at the tick our own rider is at. When an input came too
-/// late or was let go, that tick moves by one or more at once; the others
+/// Others are drawn at the tick our own rider is at. When this page stood
+/// still or an input was let go, that tick moves by one or more at once; the others
 /// follow by at most this share of the time that passes, so they ride a bit
 /// slower or faster for a moment and never hop (M33 A)…
 const HOP_RATE: f64 = 0.4;
@@ -92,6 +92,18 @@ const CLOCK_LATE_FOR_MS: f64 = 500.0;
 /// the clock starts over. (Was: any snapshot 250 ms off reset the clock at
 /// once, and the riders drawn jumped back, then on, 2026-12-21.)
 const CLOCK_JUMP_MS: f64 = 2000.0;
+
+/// Our ticks run this much faster while some inputs reach the server too
+/// late, and slower while more than one is always waiting there (M38: it no
+/// longer throws any away, which drew our horse slower for a moment)…
+const PACE_STEP: f64 = 0.04;
+/// …judged by this many snapshots (2 s)…
+const PACE_SNAPSHOTS: usize = 40;
+/// …and never faster while this many are waiting.
+const PACE_WAITING_MOST: i8 = 3;
+/// Behind the server by this many inputs or more, this page stood still (a
+/// freeze, a hidden tab): it goes on from where the server is.
+const STOOD_STILL_INPUTS: i32 = 2;
 
 pub struct NetClient {
     pub world: World,
@@ -122,6 +134,12 @@ pub struct NetClient {
     next_seq: u32,
     /// Inputs not yet applied by the server, with the kick side we predicted.
     pending: VecDeque<(u32, Input, f32)>,
+    /// How many inputs were waiting on the server, by snapshot (see [`PACE_STEP`]).
+    waiting: VecDeque<i8>,
+    /// How many inputs we are ahead of what the server has used, on average.
+    ahead: f64,
+    /// We went on from where the server is: the time due isn't to be ridden.
+    skipped: bool,
     snapshots: VecDeque<Snapshot>,
     /// Client time (ms) minus server time (ms) as seen in arriving snapshots.
     clock_offset_ms: Option<f64>,
@@ -177,6 +195,9 @@ impl NetClient {
             gaps: (None, None),
             next_seq: 1,
             pending: VecDeque::new(),
+            waiting: VecDeque::new(),
+            ahead: 0.0,
+            skipped: false,
             snapshots: VecDeque::new(),
             clock_offset_ms: None,
             jitter_ms: 0.0,
@@ -444,6 +465,7 @@ impl NetClient {
         self.players = snap.players;
         let ack = snap.ack_seq;
         self.pending.retain(|&(seq, ..)| seq_is_after(seq, ack));
+        self.keep_distance(ack, snap.waiting);
         let mut me = snap.you.clone();
         for (tick, (_, input, aim)) in (snap.tick + 1..).zip(&self.pending) {
             if self.runs(tick) {
@@ -499,6 +521,48 @@ impl NetClient {
             self.hop_at = now_ms;
         }
         events
+    }
+
+    /// Notes how our inputs reach the server (`waiting`, see [`Snapshot`]).
+    /// When it has ridden on without us it has used numbers we haven't
+    /// given yet: the next input gets one it will still wait for.
+    fn keep_distance(&mut self, ack: u32, waiting: i8) {
+        self.waiting.push_back(waiting);
+        if self.waiting.len() > PACE_SNAPSHOTS {
+            self.waiting.pop_front();
+        }
+        if waiting >= 0 {
+            self.ahead += (self.pending.len() as f64 - self.ahead) * 0.05;
+        } else if self.pending.is_empty() {
+            let next = ack.wrapping_add(1 + self.ahead.round() as u32);
+            if next.wrapping_sub(self.next_seq) as i32 >= STOOD_STILL_INPUTS {
+                self.next_seq = next;
+                self.skipped = true;
+            }
+        }
+    }
+
+    /// How fast to run our ticks (1: as the clock says), so that our inputs
+    /// reach the server just in time (see [`PACE_STEP`]).
+    pub fn pace(&self) -> f64 {
+        let (Some(&least), Some(&last)) = (self.waiting.iter().min(), self.waiting.back()) else {
+            return 1.0;
+        };
+        if self.spectator {
+            1.0
+        } else if least > 1 {
+            1.0 - PACE_STEP
+        } else if least < 0 && last < PACE_WAITING_MOST {
+            1.0 + PACE_STEP
+        } else {
+            1.0
+        }
+    }
+
+    /// Did we just go on from where the server is (asked once)? Then the
+    /// time that went by is not to be ridden.
+    pub fn take_skipped(&mut self) -> bool {
+        std::mem::take(&mut self.skipped)
     }
 
     /// Everyone to draw at client time `now_ms`: me first (blended between the
@@ -620,7 +684,7 @@ fn moved_on(mut r: RiderView, t: f32) -> RiderView {
 }
 
 /// `true` if sequence number `a` comes after `b` (handles wrap-around).
-fn seq_is_after(a: u32, b: u32) -> bool {
+pub fn seq_is_after(a: u32, b: u32) -> bool {
     (a.wrapping_sub(b) as i32) > 0
 }
 
@@ -731,6 +795,7 @@ mod tests {
         Snapshot {
             tick: sim.tick,
             ack_seq,
+            waiting: 0,
             around: sim.surroundings(i),
             you: sim.riders[i].clone(),
             riders: sim
@@ -1505,6 +1570,57 @@ mod tests {
             let moved = client.clock_offset_ms.unwrap() - before;
             assert!((moved - 400.0).abs() < 1.0, "moved {moved} ms");
         }
+    }
+
+    /// `steady`, with snapshots telling how our inputs fare on the server.
+    fn told(client: &mut NetClient, snap: &mut Snapshot, ack: u32, waiting: i8) {
+        snap.tick += 1;
+        snap.ack_seq = ack;
+        snap.waiting = waiting;
+        client.on_snapshot(snap.clone(), snap.tick as f64 * 50.0);
+    }
+
+    #[test]
+    fn our_ticks_run_faster_while_inputs_come_late_and_slower_while_they_wait() {
+        let (mut client, mut snap) = steady();
+        client.step(Input::default(), 0.0);
+        client.step(Input::default(), 0.0);
+        assert_eq!(client.pace(), 1.0);
+        told(&mut client, &mut snap, 1, -1);
+        assert_eq!(client.pace(), 1.0 + PACE_STEP);
+        // Enough are waiting: no faster, though one was late.
+        told(&mut client, &mut snap, 1, PACE_WAITING_MOST);
+        assert_eq!(client.pace(), 1.0);
+        for _ in 0..PACE_SNAPSHOTS {
+            told(&mut client, &mut snap, 1, 2);
+        }
+        assert_eq!(client.pace(), 1.0 - PACE_STEP);
+        told(&mut client, &mut snap, 1, 1);
+        assert_eq!(client.pace(), 1.0, "one may wait");
+    }
+
+    #[test]
+    fn a_page_that_stood_still_goes_on_from_where_the_server_is() {
+        let (mut client, mut snap) = steady();
+        // Two inputs on their way all the time.
+        client.step(Input::default(), 0.0);
+        client.step(Input::default(), 0.0);
+        for ack in 1..=100 {
+            client.step(Input::default(), 0.0);
+            told(&mut client, &mut snap, ack, 0);
+        }
+        assert!(!client.take_skipped());
+        // It stops at input 102; the server uses those on their way, then
+        // counts on without us.
+        for ack in 101..=130 {
+            told(&mut client, &mut snap, ack, if ack <= 102 { 0 } else { -1 });
+        }
+        assert!(client.take_skipped() && !client.take_skipped());
+        let ClientMsg::Input { seq, .. } = client.step(Input::default(), 0.0) else {
+            panic!("an input");
+        };
+        assert!((131..=133).contains(&seq), "{seq}");
+        assert_eq!(client.pending.len(), 1);
     }
 
     #[test]

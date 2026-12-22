@@ -788,6 +788,25 @@ impl Game {
         }
     }
 
+    /// How fast to run the ticks (1: as the clock says; offline always): a
+    /// bit faster or slower keeps our inputs just in time for the server.
+    #[wasm_bindgen(getter)]
+    pub fn pace(&self) -> f64 {
+        match &self.backend {
+            Backend::Offline { .. } => 1.0,
+            Backend::Online(net) => net.pace(),
+        }
+    }
+
+    /// This page stood still and went on from where the server is: the time
+    /// due is not to be ridden. True once.
+    pub fn take_skipped(&mut self) -> bool {
+        match &mut self.backend {
+            Backend::Offline { .. } => false,
+            Backend::Online(net) => net.take_skipped(),
+        }
+    }
+
     /// The last correction of our predicted rider eased away: how far the
     /// server moved it along the road (m, negative back; 0 offline). For `?debug`.
     #[wasm_bindgen(getter)]

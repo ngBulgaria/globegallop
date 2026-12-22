@@ -122,7 +122,8 @@ function tick(elapsed, now) {
   const paused = (app.settings.isOpen || quitOpen()) && !game.is_online;
   const canPlay = app.started && app.connection !== "lost" && !portraitPhone.matches && !document.hidden && !paused;
   if (!canPlay) return false;
-  accumulator += elapsed;
+  if (game.take_skipped()) accumulator = 0; // stood still: the server rode on without us
+  else accumulator += elapsed * game.pace; // online, a bit faster or slower (M38)
   while (accumulator >= dt) {
     const { steer, buttons } = app.input.read();
     if (!app.watchMode) noteForTips(steer, buttons);

@@ -248,11 +248,11 @@ async fn inputs_are_acknowledged_and_move_the_rider() {
     let mut last = next_snapshot(&mut ws).await;
     for _ in 0..30 {
         last = next_snapshot(&mut ws).await;
-        if last.ack_seq == 10 {
+        if last.ack_seq >= 10 {
             break;
         }
     }
-    assert_eq!(last.ack_seq, 10);
+    assert!(last.ack_seq >= 10);
     assert!(last.you.odometer > start);
 }
 
@@ -311,7 +311,7 @@ async fn reconnect_within_grace_keeps_the_rider() {
     for _ in 0..40 {
         let snap = next_snapshot(&mut ws).await;
         odometer = snap.you.odometer;
-        if snap.ack_seq == 20 {
+        if snap.ack_seq >= 20 {
             break;
         }
     }

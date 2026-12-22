@@ -62,12 +62,12 @@ impl<'a> View<'a> {
     }
 
     /// The snapshot centred on rider index `i`: everything within the
-    /// interest radius. Names not yet in `told` are added (a spectator
+    /// interest radius. `ack` and `waiting`: see [`Player`](super::player::Player). Names not yet in `told` are added (a spectator
     /// also needs the name of whom they follow).
     pub(crate) fn snapshot(
         &self,
         i: usize,
-        ack: u32,
+        (ack, waiting): (u32, i8),
         told: &mut BTreeSet<u32>,
         spectator: bool,
     ) -> Snapshot {
@@ -134,6 +134,7 @@ impl<'a> View<'a> {
         Snapshot {
             tick: sim.tick,
             ack_seq: ack,
+            waiting,
             around: sim.surroundings_by(&self.by_road, i),
             you: me.clone(),
             riders,
@@ -171,14 +172,14 @@ impl GameServer {
             .filter(|(_, p)| p.away_since.is_none())
         {
             if let Some(i) = self.sim.index_of(id) {
-                out.push((id, view.snapshot(i, p.ack, &mut p.told, false)));
+                out.push((id, view.snapshot(i, (p.ack, p.waiting), &mut p.told, false)));
             }
         }
         let mut watched = Vec::with_capacity(self.spectators.len());
         for (&conn, sp) in &mut self.spectators {
             sp.watcher.update(&self.sim);
             if let Some(i) = sp.watcher.index(&self.sim) {
-                watched.push((conn, view.snapshot(i, 0, &mut sp.told, true)));
+                watched.push((conn, view.snapshot(i, (0, 0), &mut sp.told, true)));
             }
         }
         Snapshots {
@@ -224,7 +225,7 @@ mod tests {
                 .map(RiderView::from)
                 .filter(|v| v.id != me.id && (near(v.s) || near(v.horse_s)))
                 .collect();
-            let snap = view.snapshot(i, 0, &mut BTreeSet::new(), false);
+            let snap = view.snapshot(i, (0, 0), &mut BTreeSet::new(), false);
             assert_eq!(snap.riders, full, "rider {i}");
         }
     }
