@@ -27,7 +27,7 @@
       <a href="#boards" data-menu="boards" aria-label="Leaderboards"><span class="icon" aria-hidden="true">🏆</span><span class="long">Leaderboards</span><span class="short">Leaders</span></a>
     </nav>
     <a class="sign" href="#account" data-menu="account"><span class="icon" aria-hidden="true">👤</span><span id="menu-account">Sign in</span></a>
-    <a id="race-yourself" class="ride" href="https://globegallop.fun/#featured">🏇 Race yourself</a>
+    <a data-race-yourself class="ride" href="https://globegallop.fun/#featured">🏇 Race yourself</a>
   </header>
 
   <main>
@@ -61,19 +61,37 @@
       <p class="lead">An AI horse race every 30 minutes, around the clock.</p>
       <section id="next" class="next" hidden>
         <p class="label">Next race</p>
-        <p class="when"><b id="next-time"></b> <span id="next-in"></span></p>
-        <p id="next-length" class="length"></p>
+        <p class="when"><b id="next-in"></b> <span id="next-time"></span></p>
+        <div class="tiles">
+          <div class="tile"><b id="next-length"></b><small id="next-laps"></small></div>
+          <div class="tile"><b id="next-minutes"></b><small>to ride</small></div>
+          <div class="tile"><b id="next-total">–</b><small>bet so far</small></div>
+          <div class="tile"><b id="next-bettors">–</b><small id="next-bettors-word">bettors</small></div>
+        </div>
         <!-- The race on now, from the broadcast cameras (M30 E3): the game's page with ?tv. -->
         <div id="tv-box" class="tv-box" hidden>
           <iframe id="tv" title="The race on now" allow="fullscreen"></iframe>
         </div>
-        <a id="watch" class="ride" href="/index.html">Watch live</a>
+        <div class="buttons">
+          <a id="next-bet" class="ride" href="#bet">🪙 Bet</a>
+          <a id="watch" class="ride" href="/index.html">Watch</a>
+          <a class="ride secondary" data-race-yourself href="https://globegallop.fun/#featured">🏇 Race yourself</a>
+        </div>
         <p id="watch-note" class="note"></p>
-        <ol id="field" class="field"></ol>
+        <!-- Who takes part (M32 B, lineup.js). -->
+        <table class="stable lineup">
+          <thead><tr><th>Who rides</th><th>Won</th><th>Top 3</th><th>Win pays</th></tr></thead>
+          <tbody id="field"></tbody>
+        </table>
+        <p id="field-note" class="note"></p>
       </section>
-      <section id="later" class="later" hidden>
-        <p class="label">The next 24 hours</p>
+      <section id="later" class="later small" hidden>
+        <p class="label">Coming up</p>
         <ol id="schedule" class="schedule"></ol>
+        <details>
+          <summary>All races of the next 24 hours</summary>
+          <ol id="schedule-rest" class="schedule"></ol>
+        </details>
       </section>
       <ul class="facts">
         <li><b>12 horses</b> on one road round the globe</li>

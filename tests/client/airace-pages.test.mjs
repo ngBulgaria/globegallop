@@ -28,7 +28,7 @@ test("the page has every page once, a menu button for each, and all its links le
 test("the scripts find everything they look for on the page, each id once", () => {
   const ids = [...html.matchAll(/ id="([\w-]+)"/g)].map((m) => m[1]);
   assert.equal(new Set(ids).size, ids.length);
-  for (const file of ["airace", "bets", "records", "airace-account"]) {
+  for (const file of ["airace", "lineup", "bets", "records", "airace-account"]) {
     const js = readFileSync(new URL(`airace/${file}.js`, dir), "utf8");
     for (const [, id] of js.matchAll(/\$\("([\w-]+)"\)/g)) assert.ok(ids.includes(id), `${file}.js: ${id}`);
   }

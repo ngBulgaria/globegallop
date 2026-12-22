@@ -47,7 +47,7 @@ function render() {
   $("acct-none").hidden = !$("account").hidden;
   // The menu: your name, and Race yourself with this sign-in (M32 A).
   $("menu-account").textContent = signedIn ? state.name || "Your account" : "Sign in";
-  $("race-yourself").href = raceLink(otherSite, signedIn);
+  for (const a of document.querySelectorAll("[data-race-yourself]")) a.href = raceLink(otherSite, signedIn);
   $("acct-out").hidden = signedIn;
   $("acct-in").hidden = !signedIn;
   $("acct-handoff").hidden = !otherSite;

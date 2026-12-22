@@ -7,7 +7,7 @@
 // (server/src/records.rs).
 
 import { api } from "/js/account.js";
-import { STRATEGIES } from "/airace/bets.js";
+import { STRATEGIES } from "/airace/lineup.js";
 import { pageOf } from "/airace/pages.js";
 import { ordinal, placesChart, profitChart, shareBars } from "/airace/charts.js";
 

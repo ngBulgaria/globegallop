@@ -5,17 +5,10 @@
 // Play money only: coins can't be bought, sent or cashed out.
 
 import { api } from "/js/account.js";
+import { STRATEGIES } from "/airace/lineup.js";
+import { pageOf } from "/airace/pages.js";
 
 const $ = (id) => document.getElementById(id);
-
-export const STRATEGIES = {
-  front_runner: "Front runner",
-  closer: "Closer",
-  shadow: "Shadow",
-  brawler: "Brawler",
-  caster: "Spell caster",
-  risk_taker: "Risk taker",
-};
 
 const KINDS = {
   win: { picks: 1, name: "Win", help: "Your pick wins the race." },
@@ -114,8 +107,24 @@ export function betsDeleted() {
   loadMine();
 }
 
+/// Opens the Bet page with that race on the slip (M32 B, from the front page):
+/// `key` picked to win, or no pick yet. A race already started: the next one.
+export function betOn(id, key = null) {
+  if (upcoming().some((r) => r.id === id) && (race !== id || key)) {
+    if (race !== id) odds = null;
+    race = id;
+    kind = "win";
+    resetSlip();
+    picks[0] = key;
+    $("bet-race").value = id;
+    render();
+  }
+  location.hash = "bet"; // asks for the odds (below)
+}
+
+/// The odds of the slip's race, asked for only while the Bet page is open.
 async function loadOdds() {
-  if (race == null) return;
+  if (race == null || pageOf(location.hash).page !== "bet") return;
   const asked = race;
   const r = await api("GET", `/bets/odds?race=${asked}`);
   if (asked !== race) return;
@@ -392,6 +401,7 @@ for (const b of document.querySelectorAll("[data-stake]")) {
   });
 }
 $("slip-place").addEventListener("click", place);
+addEventListener("hashchange", loadOdds);
 // Settled bets come with the results: look again now and then while some are open.
 setInterval(() => {
   if (signedIn && !document.hidden && mine.some((b) => b.state === "open")) loadMine();

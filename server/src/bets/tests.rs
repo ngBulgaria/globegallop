@@ -470,3 +470,20 @@ async fn a_seat_and_a_bet_at_the_same_moment_dont_block_each_other() {
     }
     ledger_adds_up(&f).await;
 }
+
+#[tokio::test]
+async fn the_odds_say_how_much_is_bet_and_by_how_many_but_not_what_was_given_back() {
+    let (f, race) = schedule().await;
+    let so_far = async || {
+        let odds = f.odds(race, None, NOON).await.unwrap().unwrap();
+        (odds["total"].as_i64(), odds["bettors"].as_i64())
+    };
+    assert_eq!(so_far().await, (Some(0), Some(0)));
+    bet(&f, 1, race, Kind::Win, &["h3"], 400).await;
+    bet(&f, 1, race, Kind::H2h, &["h1", "h2"], 50).await;
+    bet(&f, 2, race, Kind::Top3, &["h4"], 30).await;
+    assert_eq!(so_far().await, (Some(480), Some(2)));
+    // A rider taking a seat gets their earlier bets back.
+    f.take_seat(2, race, NOON).await.unwrap();
+    assert_eq!(so_far().await, (Some(450), Some(1)));
+}

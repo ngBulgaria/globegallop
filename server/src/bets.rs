@@ -621,7 +621,8 @@ impl Featured {
     }
 
     /// The odds of a race: who rides, each one's Win and Top 3 coefficients,
-    /// whether bets are taken, and the bettor's own runner if they ride in it.
+    /// whether bets are taken, the bettor's own runner if they ride in it, and
+    /// the coins bet on it so far with by how many (not what was given back).
     pub async fn odds(&self, race: i64, account: Option<i64>, now: i64) -> Result<Option<Value>> {
         // Before a connection is taken: it may need one itself.
         let history = self.history(now).await?;
@@ -642,6 +643,13 @@ impl Featured {
                 .find(|(k, p, _)| k == kind.name() && p == key)
                 .map_or(0, |o| o.2)
         };
+        let (total, bettors): (i64, i64) = sqlx::query_as(
+            "SELECT coalesce(sum(stake), 0)::bigint, count(DISTINCT account_id) FROM bets
+             WHERE race_id = $1 AND state <> 'refunded'",
+        )
+        .bind(race)
+        .fetch_one(&mut *conn)
+        .await?;
         let own = match account {
             Some(account) => Self::seat_in(&mut conn, race, account).await?,
             None => None,
@@ -665,6 +673,8 @@ impl Featured {
             "open": field.open,
             "own": own.map(seat_key),
             "margin": BET_MARGIN,
+            "total": total,
+            "bettors": bettors,
             "runners": runners,
         })))
     }
