@@ -26,15 +26,17 @@ export const SHADOWS_ALL = 2;
 /// (share of the most); drawAhead: m of road drawn ahead (the fog ends there);
 /// shadows: who casts real ones, into a shadow map of shadowMap² texels
 /// covering shadowRange m either way round a point ahead of the player;
-/// clouds: the clouds' shadows drift over the land; glow: bloom and a
-/// vignette over the finished picture (glow.js).
+/// clouds: the clouds' shadows drift over the land; mirror: rivers and the
+/// wet road mirror the sky, with puddles (M39 C; without it the road only
+/// gets darker); glow: bloom and a vignette over the finished picture
+/// (glow.js). Rain dims and greys everything and lamps shine on every level.
 export const LOOKS = [
   { name: "Low", tufts: false, dust: 0.5, drawAhead: 700, shadows: SHADOWS_NONE, shadowMap: 0, shadowRange: 0,
-    clouds: false, glow: false },
+    clouds: false, mirror: false, glow: false },
   { name: "Medium", tufts: true, dust: 1, drawAhead: 1000, shadows: SHADOWS_RIDERS, shadowMap: 1024, shadowRange: 35,
-    clouds: true, glow: false },
+    clouds: true, mirror: true, glow: false },
   { name: "High", tufts: true, dust: 1, drawAhead: 1000, shadows: SHADOWS_ALL, shadowMap: 2048, shadowRange: 50,
-    clouds: true, glow: true },
+    clouds: true, mirror: true, glow: true },
 ];
 
 /// Moves `at` (a point: x, y, z) across the sun's rays to the nearest
@@ -53,10 +55,10 @@ export function snapToTexels(at, u, v, texel) {
 }
 
 /// Does level `look` need the materials' other shaders than level `other`?
-/// Real shadows and the clouds' are part of them; how big the shadow map is
-/// or who casts isn't.
+/// Real shadows, the clouds' and the mirrored sky are part of them; how big
+/// the shadow map is or who casts isn't.
 export function shadersDiffer(look, other) {
-  return look.clouds !== other.clouds || look.shadows > SHADOWS_NONE !== other.shadows > SHADOWS_NONE;
+  return look.clouds !== other.clouds || look.mirror !== other.mirror || look.shadows > SHADOWS_NONE !== other.shadows > SHADOWS_NONE;
 }
 
 /// The levels `steps` (see `ladder`) can lead to whose shaders aren't those

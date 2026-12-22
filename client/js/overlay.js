@@ -358,13 +358,12 @@ export class Overlay {
     }
   }
 
-  /// Rain: a grey veil and streaks slanting down past the camera.
+  /// Rain: streaks slanting down past the camera (what it does to the light
+  /// is weather.js's).
   rain(amount, dt) {
     const { ctx, w, h } = this;
     if (!this.drops) this.drops = Array.from({ length: 140 }, () => ({ x: Math.random(), y: Math.random(), z: Math.random() }));
     ctx.save();
-    ctx.fillStyle = `rgba(55, 65, 80, ${(0.22 * amount).toFixed(3)})`;
-    ctx.fillRect(0, 0, w, h);
     ctx.strokeStyle = `rgba(210, 225, 240, ${(0.45 * amount).toFixed(2)})`;
     ctx.lineWidth = 1.2;
     ctx.beginPath();

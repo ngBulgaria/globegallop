@@ -41,7 +41,7 @@ test("our fog replaces three.js's everywhere it is used", () => {
 });
 
 // Golden light and a real sky (M26 C).
-const { CLOUD_FROM, CLOUD_TO, SUN, SHADOW_REACH, cloudNoise, clouded, setClouds } = await import(
+const { CLOUD_FROM, CLOUD_TO, SUN, SHADOW_REACH, cloudNoise, clouded, setDefine } = await import(
   new URL("js/sky.js", dir)
 );
 
@@ -85,11 +85,11 @@ test("clouds' shadows patch the lit shader, keep the material's own changes, and
   assert.ok(shader.vertexShader.includes("vCloudAt = cameraPosition.xz"));
   assert.ok(shader.fragmentShader.includes("reflectedLight.directDiffuse *="));
   assert.ok(shader.uniforms.cloudMap && shader.uniforms.cloudShift);
-  setClouds([material], true);
+  setDefine([material], "USE_CLOUDS", true);
   assert.equal(material.defines.USE_CLOUDS, "");
   const version = material.version;
-  setClouds([material], true);
+  setDefine([material], "USE_CLOUDS", true);
   assert.equal(material.version, version);
-  setClouds([material], false);
+  setDefine([material], "USE_CLOUDS", false);
   assert.equal(material.defines.USE_CLOUDS, undefined);
 });

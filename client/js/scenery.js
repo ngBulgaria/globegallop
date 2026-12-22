@@ -168,7 +168,8 @@ const BOTH = 1;
 const FAR = 2;
 
 /// Collects transformed, coloured triangles into one BufferGeometry, with
-/// how far each vertex sways in the wind (nature.js `swaying`).
+/// how far each vertex sways in the wind, or below 0 how strongly it shines
+/// by itself (nature.js `swaying`).
 ///
 /// Things can have two shapes (M39 B): the one seen close up and a simpler
 /// one drawn far off (chunks.js picks). Both lie in the same buffers, with
@@ -223,7 +224,8 @@ export class MeshBuilder {
 
   /// Adds `shape` scaled by (sx, sy, sz), rotated (roll about z, pitch
   /// about x, then yaw about y) and moved to (x, y, z). Colours run from
-  /// `color` at the shape's bottom to `top` at its top.
+  /// `color` at the shape's bottom to `top` at its top. With `shine` it
+  /// shines by itself, that many times its colour (nature.js `swaying`).
   add(shape, t, color, top = color) {
     const { tris, y0, y1 } = shape;
     const sx = t.sx ?? 1;
@@ -239,6 +241,7 @@ export class MeshBuilder {
     const k = [0, 0, 0];
     this.grow(tris.length);
     const { pos, nor, col, sway, flex, flexBase, flexTop } = this;
+    const shine = t.shine ?? 0;
     let n = this.size;
     for (let o = 0; o < tris.length; o += 9) {
       for (let j = 0; j < 3; j++) {
@@ -285,7 +288,7 @@ export class MeshBuilder {
         col[n + 1] = color[1] + (top[1] - color[1]) * f;
         col[n + 2] = color[2] + (top[2] - color[2]) * f;
         const up = flex ? Math.min(1, Math.max(0, (v[j * 3 + 1] - flexBase) / flexTop)) : 0;
-        sway[n / 3] = flex * up * up;
+        sway[n / 3] = shine ? -shine : flex * up * up;
       }
     }
     this.size = n;
@@ -392,22 +395,45 @@ function block(b, x, y, z, w, d, top, yaw, color, topColor = color, shape = STAN
   b.add(shape, { x, y: y + (top - SINK) / 2, z, sx: w, sy: top + SINK, sz: d, yaw }, color, topColor);
 }
 
-/// A row of windows in a block's long sides, `n` panes each, at height `at`.
-/// Far off they run together into one band, as dark as panes and `wall` are
-/// together.
-function windows(b, x, y, z, w, d, at, n, yaw, color, wall, pane = 1.2) {
+/// What shines by itself (M39 C), times its colour in fair weather: street
+/// lamps, lanterns and neon; windows with somebody home, one in WINDOWS_LIT,
+/// their light WINDOW_LIGHT of the palette's; in the tech city whole floors
+/// of a tower (one in TOWER_LIT) and an office block (one in OFFICE_LIT).
+const LAMP_SHINE = 0.9;
+const NEON_SHINE = 0.9;
+const WINDOW_SHINE = 1.6;
+const WINDOW_LIGHT = 0.35;
+const WINDOWS_LIT = 5;
+const TOWER_LIT = 6;
+const OFFICE_LIT = 4;
+
+/// Is one in `n` of a building's (hash `h`) windows or floors lit: this one?
+function isLit(h, at, n) {
+  return hash(h + Math.round(at * 10) * 31) % n === 0;
+}
+
+const lightOf = (c) => 0.3 * c[0] + 0.59 * c[1] + 0.11 * c[2];
+
+/// A row of windows in a block's long sides, `n` panes each, at height `at`,
+/// some of them lit (`light`; `h`: the building's hash). Far off they run
+/// together into one band, as dark and as lit as panes and `wall` are together.
+function windows(b, x, y, z, w, d, at, n, yaw, h, { dark, light, wall, pane = 1.2 }) {
   const wide = Math.min(1, d / n * 0.5);
+  const panes = Array.from({ length: n }, (_, k) => isLit(h, at + k, WINDOWS_LIT));
   b.twoShapes((far) => {
     if (far) {
-      const share = (wide * n) / d;
-      b.add(SIDES, { x, y: y + at, z, sx: w + 0.12, sy: pane, sz: d, yaw },
-        color.map((c, i) => c * share + wall[i] * (1 - share)));
+      const share = wide / d; // of the wall, a pane
+      const lit = panes.filter(Boolean).length * share;
+      const band = wall.map((c, i) => c * (1 - n * share) + dark[i] * (n * share - lit) + light[i] * lit);
+      b.add(SIDES, { x, y: y + at, z, sx: w + 0.12, sy: pane, sz: d, yaw,
+        shine: (WINDOW_SHINE * lit * lightOf(light)) / lightOf(band) }, band);
       return;
     }
-    for (let k = 0; k < n; k++) {
+    panes.forEach((lit, k) => {
       const [px, pz] = turned(x, z, yaw, 0, ((k + 0.5) / n - 0.5) * d);
-      b.add(PANE, { x: px, y: y + at, z: pz, sx: w + 0.12, sy: pane, sz: wide, yaw }, color);
-    }
+      b.add(PANE, { x: px, y: y + at, z: pz, sx: w + 0.12, sy: pane, sz: wide, yaw, shine: lit ? WINDOW_SHINE : 0 },
+        lit ? light : dark);
+    });
   });
 }
 
@@ -596,17 +622,20 @@ export const OBJECTS = {
     block(b, x, y, z, w, d, s, yaw, shade(c.glass, 0.75), c.glassTop);
     b.twoShapes((far) => {
       for (let at = 4; at < s - 1; at += 4) {
-        b.add(far ? WALLS : BAND, { x, y: y + at, z, sx: w + 0.12, sy: 0.3, sz: d + 0.12, yaw }, c.steel);
+        const lit = isLit(h, at, TOWER_LIT); // somebody still at work: a taller, lit band
+        b.add(far ? WALLS : BAND, { x, y: y + at, z, sx: w + 0.12, sy: lit ? 1.5 : 0.3, sz: d + 0.12, yaw,
+          shine: lit ? WINDOW_SHINE : 0 }, lit ? shade(c.officeLight, WINDOW_LIGHT) : c.steel);
       }
     });
     block(b, x, y + s, z, w * 0.6, d * 0.6, 3, yaw, c.concrete);
     if (h % 3 === 0) {
       b.add(STEM4, { x, y: y + s + 3, z, sx: 0.15, sy: 7, sz: 0.15, yaw }, c.steel);
-      b.add(BOX, { x, y: y + s + 10, z, sx: 0.5, sy: 0.5, sz: 0.5, yaw }, c.neon2);
+      b.add(BOX, { x, y: y + s + 10, z, sx: 0.5, sy: 0.5, sz: 0.5, yaw, shine: NEON_SHINE }, c.neon2);
     }
     if (h % 2 === 0) {
       const [px, pz] = turned(x, z, yaw, -w / 2, d / 2);
-      b.add(BOX, { x: px, y: y + s * 0.45, z: pz, sx: 0.5, sy: s * 0.8, sz: 0.5, yaw }, h % 4 ? c.neon1 : c.neon2);
+      b.add(BOX, { x: px, y: y + s * 0.45, z: pz, sx: 0.5, sy: s * 0.8, sz: 0.5, yaw, shine: NEON_SHINE },
+        h % 4 ? c.neon1 : c.neon2);
     }
     return 0;
   },
@@ -617,7 +646,9 @@ export const OBJECTS = {
     block(b, x, y, z, w, d, s, yaw, shade(c.concrete, 0.8), c.concrete);
     b.twoShapes((far) => {
       for (let at = 2.2; at < s - 1; at += 3.5) {
-        b.add(far ? WALLS : BAND, { x, y: y + at, z, sx: w + 0.12, sy: 1.5, sz: d + 0.12, yaw }, shade(c.glass, 0.9));
+        const lit = isLit(h, at, OFFICE_LIT);
+        b.add(far ? WALLS : BAND, { x, y: y + at, z, sx: w + 0.12, sy: 1.5, sz: d + 0.12, yaw,
+          shine: lit ? WINDOW_SHINE : 0 }, lit ? shade(c.officeLight, WINDOW_LIGHT) : shade(c.glass, 0.9));
       }
     });
     for (const [ox, oz] of [[-2, -3], [2.5, 2]]) {
@@ -633,7 +664,7 @@ export const OBJECTS = {
       if (!far) b.add(BOX, { x, y: y + 6, z, sx: 0.12, sy: 0.12, sz: 2.6, yaw }, c.steel);
       for (const oz of [-1.3, 1.3]) {
         const [px, pz] = turned(x, z, yaw, 0, oz);
-        b.add(far ? WALLS : BOX, { x: px, y: y + 5.85, z: pz, sx: 0.4, sy: 0.18, sz: 0.7, yaw }, c.lamp);
+        b.add(far ? WALLS : BOX, { x: px, y: y + 5.85, z: pz, sx: 0.4, sy: 0.18, sz: 0.7, yaw, shine: LAMP_SHINE }, c.lamp);
       }
     });
     return 0;
@@ -641,8 +672,8 @@ export const OBJECTS = {
   /// Tech city: a slim pylon with glowing panels.
   pylon(b, x, y, z, s, yaw, c, h) {
     b.add(STANDING, { x, y: y + 2, z, sx: 0.4, sy: 4, sz: 0.4, yaw }, c.steel);
-    b.add(BOX, { x, y: y + 3.6, z, sx: 0.25, sy: 1.8, sz: 0.9, yaw }, h % 2 ? c.neon1 : c.neon2);
-    b.add(BOX, { x, y: y + 2.2, z, sx: 0.22, sy: 0.6, sz: 0.7, yaw }, h % 2 ? c.neon2 : c.neon1);
+    b.add(BOX, { x, y: y + 3.6, z, sx: 0.25, sy: 1.8, sz: 0.9, yaw, shine: NEON_SHINE }, h % 2 ? c.neon1 : c.neon2);
+    b.add(BOX, { x, y: y + 2.2, z, sx: 0.22, sy: 0.6, sz: 0.7, yaw, shine: NEON_SHINE }, h % 2 ? c.neon2 : c.neon1);
     return 0;
   },
   /// Old city: a townhouse `s` m tall in one of three plaster colours, with
@@ -653,7 +684,8 @@ export const OBJECTS = {
     const wall = [c.plaster, c.plaster2, c.plaster3][h % 3];
     block(b, x, y, z, w, d, s, yaw, shade(wall, 0.85), wall, WALLS);
     const panes = d > 7.5 ? 3 : 2;
-    for (let at = 1.6; at < s - 1.5; at += 3) windows(b, x, y, z, w, d, at, panes, yaw, [0.05, 0.05, 0.07], wall, 1.3);
+    const glass = { dark: [0.05, 0.05, 0.07], light: shade(c.window, WINDOW_LIGHT), wall, pane: 1.3 };
+    for (let at = 1.6; at < s - 1.5; at += 3) windows(b, x, y, z, w, d, at, panes, yaw, h, glass);
     b.add(PRISM, { x, y: y + s, z, sx: w + 0.5, sy: w * 0.42, sz: d + 0.3, yaw }, shade(c.roofTile, 0.8), c.roofTile);
     const [px, pz] = turned(x, z, yaw, w * 0.2, d * 0.3);
     b.add(STANDING, { x: px, y: y + s + w * 0.35, z: pz, sx: 0.6, sy: 1.6, sz: 0.6, yaw }, c.stone);
@@ -694,7 +726,7 @@ export const OBJECTS = {
   lantern(b, x, y, z, s, yaw, c) {
     b.twoShapes((far) => {
       b.add(far ? STEM3 : STEM6, { x, y, z, sx: 0.08, sy: 3.2, sz: 0.08, yaw }, [0.05, 0.05, 0.05]);
-      b.add(far ? WALLS : BOX, { x, y: y + 3.4, z, sx: 0.4, sy: 0.5, sz: 0.4, yaw }, c.lamp);
+      b.add(far ? WALLS : BOX, { x, y: y + 3.4, z, sx: 0.4, sy: 0.5, sz: 0.4, yaw, shine: LAMP_SHINE }, c.lamp);
     });
     b.add(CONE4, { x, y: y + 3.65, z, sx: 0.35, sy: 0.3, sz: 0.35, yaw: yaw + Math.PI / 4 }, [0.05, 0.05, 0.05]);
     return 0;
@@ -706,7 +738,8 @@ export const OBJECTS = {
     const d = s * 1.3;
     const wall = h % 3 ? c.plaster : shade(c.timber, 1.4);
     block(b, x, y, z, w, d, s * 0.5, yaw, shade(wall, 0.85), wall, WALLS);
-    windows(b, x, y, z, w, d, s * 0.28, 2, yaw, [0.06, 0.05, 0.05], wall, 0.8);
+    windows(b, x, y, z, w, d, s * 0.28, 2, yaw, h,
+      { dark: [0.06, 0.05, 0.05], light: shade(c.window, WINDOW_LIGHT), wall, pane: 0.8 });
     b.add(STANDING, { x, y: y + 0.9, z, sx: w + 0.1, sy: 1.8, sz: 0.9, yaw }, c.timber);
     b.add(PRISM, { x, y: y + s * 0.5, z, sx: w + 0.8, sy: s * 0.55, sz: d + 0.6, yaw }, shade(c.thatch, 0.75), c.thatch);
     const [px, pz] = turned(x, z, yaw, w * 0.18, -d * 0.32);

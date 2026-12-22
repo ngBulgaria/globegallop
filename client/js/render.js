@@ -15,7 +15,8 @@ import { Dust } from "./dust.js";
 import { Glow } from "./glow.js";
 import { BillboardArt } from "./billboards.js";
 import { MeshBuilder, OBJECTS, RAMP } from "./scenery.js";
-import { SHADOW_DIR, SHADOW_REACH, SUN, Sky, clouded, installAir, setClouds } from "./sky.js";
+import { SHADOW_DIR, SHADOW_REACH, SUN, Sky, clouded, installAir, setDefine } from "./sky.js";
+import { FOG_NEAR, Weather, weather } from "./weather.js";
 import { FX_SHIELD, FX_SLINGSHOT, FX_STUMBLE, FX_THUNDER, FX_THUNDER_KICK, FX_WIND, Overlay, WAKE } from "./overlay.js";
 import {
   Parts, buildModels, createCow, createHorse, createPerson, lookFor, paint, poseCow, poseHorse, posePerson, rim,
@@ -29,7 +30,9 @@ import {
 import {
   Director, LEAN_RATE, SETTLE_RATE, SIDE_RATE, SPEED_FOV, SPEED_FOV_RATE, bendLean, ease, speedWiden,
 } from "./camera.js";
-import { WIND_CALM, WIND_RAIN, swaying, tuftGeometry, tuftMaterial, tuftMesh, waterMaterial, wind } from "./nature.js";
+import {
+  WIND_CALM, WIND_RAIN, swaying, tuftGeometry, tuftMaterial, tuftMesh, waterMaterial, wetted, wind,
+} from "./nature.js";
 
 const DRAW_BEHIND = 40; // m behind the camera
 const DRAW_BEHIND_BROADCAST = 110; // m: from up high the pack behind the leader is in view
@@ -48,7 +51,6 @@ const SLINGSHOT_FOV = 7;
 const SLINGSHOT_FOV_TIME = 0.7;
 /// Hint at the wake of a rider up to this far ahead (metres), even out of it.
 const WAKE_HINT = 15;
-const FOG_NEAR = 140; // the fog ends where the road drawn ends (graphics.js drawAhead)
 // Tone mapping (M24 A): "Neutral" keeps the palettes' colours and rolls off
 // the brightest ones instead of clipping them to white; a little more
 // exposure makes up for the touch of contrast it adds in the dark.
@@ -105,6 +107,8 @@ const SHADE = 0.75;
 const SHADOW_SOFT = 2.5;
 const SHADOW_BIAS = -0.0004;
 const SHADOW_NORMAL_BIAS = 0.04;
+const BLOB_DARK = 0.45; // the soft blobs under riders and orbs, in fair weather...
+const SCENERY_BLOB_DARK = 0.3; // ...and those under scenery
 // The blob a horse casts away from the sun where no real shadow falls: its
 // middle and half its length this many metres per SHADOW_REACH (how far
 // shadows reach per metre of height) away from the horse.
@@ -142,7 +146,8 @@ export class Renderer {
     this.scene = new THREE.Scene();
     this.graphics = "auto"; // the Graphics setting (graphics.js); settings set it
     this.look = LOOKS[startLevel(this.graphics, COARSE_POINTER.matches)];
-    this.scene.fog = new THREE.Fog(0xffffff, FOG_NEAR, this.look.drawAhead);
+    this.scene.fog = new THREE.Fog(0xffffff, FOG_NEAR, this.look.drawAhead); // it ends where the road drawn does
+    this.weather = new Weather(); // the rain's mood (M39 C)
     this.camera = new THREE.PerspectiveCamera(FOV, 1, 0.3, 2600);
     this.camera.rotation.order = "YXZ";
     this.sky = new Sky(this.scene);
@@ -165,6 +170,7 @@ export class Renderer {
     const m = this.materials;
     this.clouded = [m.terrain, m.road, m.decal, m.water, m.scenery, m.tufts, bodies];
     for (const material of this.clouded) clouded(material);
+    this.mirrors = [m.road, m.water]; // wet, they show the sky (M39 C; by graphics level)
     this.statics = new THREE.Group();
     this.scene.add(this.statics);
     this.overlay = new Overlay(canvas);
@@ -173,7 +179,7 @@ export class Renderer {
 
     // Soft round shadows under riders and orbs, one draw call for all.
     const blob = new THREE.MeshBasicMaterial({
-      color: 0x000000, map: this.materials.shadow.map, transparent: true, opacity: 0.45, depthWrite: false,
+      color: 0x000000, map: this.materials.shadow.map, transparent: true, opacity: BLOB_DARK, depthWrite: false,
       polygonOffset: true, polygonOffsetFactor: -4, polygonOffsetUnits: -4,
     });
     this.blobs = new THREE.InstancedMesh(new THREE.PlaneGeometry(2, 2).rotateX(-Math.PI / 2), blob, MAX_SHADOWS);
@@ -236,18 +242,22 @@ export class Renderer {
     const tufts = tuftMesh(tuftGeometry(), this.materials.tufts, [{ x: 0, y: 0, z: 0, yaw: 0, size: 1,
       color: [1, 1, 1], bloom: [1, 1, 1] }]);
     this.scene.add(water, tufts);
-    const { sun } = this.sky;
     for (const look of looks) {
-      setClouds(this.clouded, look.clouds);
-      sun.castShadow = look.shadows > 0;
+      this.setShaders(look);
       this.gl.compile(this.scene, this.camera);
     }
-    setClouds(this.clouded, this.look.clouds);
-    sun.castShadow = this.look.shadows > 0;
+    this.setShaders(this.look);
     this.scene.remove(water, tufts);
     water.geometry.dispose();
     tufts.geometry.dispose();
     tufts.dispose();
+  }
+
+  /// Has every material use the shaders `look` needs (graphics.js shadersDiffer).
+  setShaders(look) {
+    setDefine(this.clouded, "USE_CLOUDS", look.clouds);
+    setDefine(this.mirrors, "USE_MIRROR", look.mirror);
+    this.sky.sun.castShadow = look.shadows > 0;
   }
 
   /// Readies the shaders of the levels automatic quality may step to, once
@@ -354,15 +364,11 @@ export class Renderer {
     if (look === this.look && this.lookApplied) return;
     this.look = look;
     this.lookApplied = true; // the constructor picks a look before it can apply it
-    this.scene.fog.far = look.drawAhead;
     this.chunks.showTufts = look.tufts;
     this.chunks.castShadows = look.shadows >= SHADOWS_ALL;
-    setClouds(this.clouded, look.clouds);
-    // Turning the sun's shadow on or off takes the materials' other shaders (`readySteps`).
-    const sun = this.sky.sun;
-    sun.castShadow = look.shadows > 0;
+    this.setShaders(look); // built before the ride (`readySteps`)
     if (!look.shadows) return;
-    const shadow = sun.shadow;
+    const shadow = this.sky.sun.shadow;
     if (shadow.mapSize.x !== look.shadowMap) {
       shadow.map?.dispose();
       shadow.map = null;
@@ -515,17 +521,14 @@ export class Renderer {
     const angle = view.broadcast ? this.broadcastFov : this.baseFov;
     this.chunks.simplerFrom = simplerFrom(this.h * this.ratio, Math.tan((angle * Math.PI) / 360));
     const built = this.chunks.update(camU, behind, this.look.drawAhead, origin, this.covered);
+    this.setMood(view.rain ?? 0, frameDt);
     this.uncover(built, view.playing);
-    this.sky.update(0, this.camY, 0, 0, track.lowest, track.paletteAt(meU), this.scene.fog, track.treesAt(meU));
+    const pal = track.paletteAt(meU);
+    this.sky.update(0, this.camY, 0, 0, track.lowest, pal, this.scene.fog, track.treesAt(meU), this.weather.rain);
     this.sky.drift(frameDt);
     this.placeSun(meU);
     this.sky.moveCloudShadows(origin, frameDt);
-    const pal = track.paletteAt(meU);
-    if (pal !== this.rimPalette) {
-      this.rimPalette = pal;
-      const c = pal.srgb.skyHorizon;
-      rim.color.value.setRGB(c[0] / 255, c[1] / 255, c[2] / 255, THREE.SRGBColorSpace).multiplyScalar(RIM);
-    }
+    rim.color.value.copy(weather.skyHorizon.value).multiplyScalar(RIM);
     // The wind: plants, tufts and rivers move on; it blows harder in rain.
     wind.time.value += frameDt;
     const gale = WIND_CALM + (WIND_RAIN - WIND_CALM) * (view.rain ?? 0);
@@ -545,6 +548,20 @@ export class Renderer {
     this.gl.render(this.scene, camera);
     if (this.glowing) this.glow.apply(this.gl);
     this.drawOverlay(view, frameDt, now);
+  }
+
+  /// What `rain` (0-1, where I am) does to the light, the fog and the shadows
+  /// (weather.js; the sky's colours: Sky.update).
+  setMood(rain, frameDt) {
+    const mood = this.weather.step(rain, frameDt, this.covered);
+    const { fog } = this.scene;
+    fog.near = mood.fogNear;
+    fog.far = this.look.drawAhead * mood.fogFar;
+    const { shadow } = this.sky.sun;
+    shadow.intensity = SHADE * mood.shade;
+    shadow.radius = SHADOW_SOFT * mood.soft;
+    this.blobs.material.opacity = BLOB_DARK * (0.5 + 0.5 * mood.shade); // under a horse it stays darker
+    this.materials.shadow.opacity = SCENERY_BLOB_DARK * mood.shade;
   }
 
   /// The camera riding behind and above me (the game's own view): following
@@ -1276,20 +1293,20 @@ function makeMaterials(gl, billboardTexture) {
     // The ground's patterns, one a colour channel, picked by region (M26 D:
     // surfaced; track.js SURFACES).
     terrain: surfaced(new THREE.MeshLambertMaterial({ vertexColors: true, map: groundTexture(aniso) })),
-    road: surfaced(new THREE.MeshLambertMaterial({ vertexColors: true, map: roadTexture(aniso) })),
+    road: wetted(surfaced(new THREE.MeshLambertMaterial({ vertexColors: true, map: roadTexture(aniso) }))),
     decal: new THREE.MeshLambertMaterial({
       vertexColors: true, polygonOffset: true, polygonOffsetFactor: -2, polygonOffsetUnits: -2,
     }),
-    // River water: its glints drift (nature.js).
+    // River water: it mirrors the sky (nature.js).
     water: waterMaterial(),
-    // Plants sway in the wind (nature.js); buildings and posts stand still.
+    // Plants sway in the wind, lamps shine (nature.js); buildings and posts stand still.
     scenery: swaying(new THREE.MeshLambertMaterial({ vertexColors: true, side: THREE.DoubleSide })),
     tufts: tuftMaterial(),
     // Billboard faces: lit boards, so not shaded nor tone mapped: the art
     // shows as drawn (fog still applies).
     billboard: new THREE.MeshBasicMaterial({ map: billboardTexture, toneMapped: false }),
     shadow: new THREE.MeshBasicMaterial({
-      color: 0x000000, map: blobTexture(), transparent: true, opacity: 0.3, depthWrite: false,
+      color: 0x000000, map: blobTexture(), transparent: true, opacity: SCENERY_BLOB_DARK, depthWrite: false,
       polygonOffset: true, polygonOffsetFactor: -4, polygonOffsetUnits: -4,
     }),
   };

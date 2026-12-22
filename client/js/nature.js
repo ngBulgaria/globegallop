@@ -1,5 +1,6 @@
-// Life in the scenery (M24 B): the wind that sways plants, grass tufts and
-// flowers right beside the road, and rivers that shimmer. All of it moves on
+// Life in the scenery (M24 B): the wind that sways plants, lamps and neon
+// that shine (M39 C), grass tufts and flowers right beside the road, rivers
+// that mirror the sky, and the road when it is wet. All of it moves on
 // the graphics chip (a few shader lines), from one clock: `wind`.
 //
 // Places for the wind and the water are chunk-local or road positions, never
@@ -8,6 +9,8 @@
 
 import * as THREE from "../vendor/three/three.module.js";
 import { hash } from "./track.js";
+import { cloudShadows, mirrorsSky } from "./sky.js";
+import { weather } from "./weather.js";
 
 /// The shared clock and strength of the wind (render.js moves them on).
 export const wind = { time: { value: 0 }, strength: { value: 1 } };
@@ -53,15 +56,25 @@ vec2 windPush( vec2 p ) {
   return vec2( 0.8, 0.6 ) * windStrength * gust * ( 0.5 + 0.4 * sin( t ) + 0.2 * sin( t * 2.7 + 1.3 ) );
 }`;
 
-/// Makes the scenery material sway: each vertex by its `sway` attribute (m
-/// at wind strength 1; 0 for what doesn't move, MeshBuilder `flex`).
+/// Makes the scenery material sway and shine: each vertex by its `sway`
+/// attribute (m at wind strength 1; 0 for what doesn't move, MeshBuilder
+/// `flex`). Below 0 it stands still and shines by itself (M39 C), that many
+/// times its colour in fair weather and more in rain (weather.js): lamps,
+/// neon, lit windows (MeshBuilder `shine`).
 export function swaying(material) {
   material.onBeforeCompile = (shader) => {
     shader.uniforms.windTime = wind.time;
     shader.uniforms.windStrength = wind.strength;
+    shader.uniforms.lights = weather.lights;
     shader.vertexShader = shader.vertexShader
-      .replace("#include <common>", `#include <common>\nattribute float sway;\n${WIND}`)
-      .replace("#include <begin_vertex>", "#include <begin_vertex>\ntransformed.xz += windPush( position.xz ) * sway;");
+      .replace("#include <common>", `#include <common>\nattribute float sway;\nvarying float vShine;\n${WIND}`)
+      .replace("#include <begin_vertex>", `#include <begin_vertex>
+transformed.xz += windPush( position.xz ) * max( sway, 0.0 );
+vShine = max( - sway, 0.0 );`);
+    shader.fragmentShader = shader.fragmentShader
+      .replace("#include <common>", "#include <common>\nvarying float vShine;\nuniform float lights;")
+      .replace("#include <emissivemap_fragment>",
+        "#include <emissivemap_fragment>\ntotalEmissiveRadiance += diffuseColor.rgb * vShine * lights;");
   };
   return material;
 }
@@ -174,12 +187,16 @@ export function tuftMesh(geometry, material, list) {
   return mesh;
 }
 
-// Water (rivers under broken bridges): glints that drift over it. The road
-// position comes in as `waterAt` ([s from a multiple of 600 m, x]); the
+// Water (rivers under broken bridges): the sky mirrored in it, the more the
+// lower you look at it, broken by ripples, with the sun glittering (M39 C);
+// on Low only glints that drift over it. The road position comes in as
+// `waterAt` ([s from a multiple of 600 m, x]); the
 // waves' frequencies along s are whole numbers of turns per 600 m, so the
 // pattern is the same whatever multiple a chunk counts from.
 export const WATER_PERIOD = 600;
 const TURN = (2 * Math.PI) / WATER_PERIOD;
+const RIPPLES_TO = 35; // m: ripples as steep as they are up to here
+const GLITTER = [250, 14]; // how small each glint of the sun is, and how bright (sky.js skyMirror)
 
 export function waterMaterial() {
   const material = new THREE.MeshLambertMaterial({
@@ -187,16 +204,85 @@ export function waterMaterial() {
   });
   const k = (turns) => (turns * TURN).toFixed(5);
   material.onBeforeCompile = (shader) => {
+    mirrorsSky(shader);
     shader.uniforms.windTime = wind.time;
+    shader.uniforms.roadWet = weather.wet;
     shader.vertexShader = shader.vertexShader
       .replace("#include <common>", "#include <common>\nattribute vec2 waterAt;\nvarying vec2 vWater;")
       .replace("#include <begin_vertex>", "#include <begin_vertex>\nvWater = waterAt;");
     shader.fragmentShader = shader.fragmentShader
-      .replace("#include <common>", "#include <common>\nuniform float windTime;\nvarying vec2 vWater;")
+      .replace("#include <common>", "#include <common>\nuniform float windTime;\nuniform float roadWet;\nvarying vec2 vWater;")
       .replace("#include <color_fragment>", `#include <color_fragment>
+#ifndef USE_MIRROR
 float waves = sin( vWater.x * ${k(86)} + vWater.y * 0.35 + windTime * 1.7 ) * sin( vWater.x * ${k(38)} - vWater.y * 0.8 - windTime * 1.2 );
 diffuseColor.rgb += smoothstep( 0.45, 0.9, waves ) * vec3( 0.16, 0.26, 0.32 );
-diffuseColor.rgb *= 0.92 + 0.08 * sin( vWater.x * ${k(12)} + vWater.y * 0.05 - windTime * 0.6 );`);
+#endif
+diffuseColor.rgb *= 0.92 + 0.08 * sin( vWater.x * ${k(12)} + vWater.y * 0.05 - windTime * 0.6 );`)
+      // The ripples' slopes: four waves across one another, livelier in the
+      // rain, flatter far off, where they are too small to see.
+      .replace("#include <opaque_fragment>", `#ifdef USE_MIRROR
+float waterFar = length( vFogRel );
+vec3 waterWay = vFogRel / waterFar;
+vec2 ripple = vec2( 0.03, 0.05 ) * cos( vWater.x * ${k(86)} + vWater.y * 0.35 + windTime * 1.7 )
+	+ vec2( -0.05, 0.03 ) * cos( vWater.x * ${k(38)} - vWater.y * 0.8 - windTime * 1.2 )
+	+ vec2( 0.04, 0.04 ) * cos( vWater.x * ${k(240)} + vWater.y * 1.6 + windTime * 2.6 )
+	+ vec2( -0.03, 0.05 ) * cos( vWater.x * ${k(410)} - vWater.y * 2.9 - windTime * 3.4 );
+ripple *= ( 1.0 + roadWet ) * min( 1.0, ${RIPPLES_TO.toFixed(1)} / waterFar );
+vec3 waterUp = normalize( vec3( ripple.x, 1.0, ripple.y ) );
+float waterFacing = max( dot( - waterWay, waterUp ), 0.0 );
+outgoingLight = mix( outgoingLight, skyMirror( reflect( waterWay, waterUp ), ${GLITTER[0].toFixed(1)}, ${GLITTER[1].toFixed(1)} ),
+	0.04 + 0.96 * pow( 1.0 - waterFacing, 5.0 ) );
+#endif
+#include <opaque_fragment>`);
+  };
+  return material;
+}
+
+// The wet road (M39 C): how much darker it gets, dry spots and puddles; how
+// much of the sky they mirror at most (from low down; hardly any from above);
+// how small the sun's glint is and how bright (it must not hide the road).
+// Puddles lie where the clouds' noise, laid over PUDDLE_TILE m (across, along;
+// a whole part of 600 m, chunks.js TEX_PERIOD), is over PUDDLE_FROM to
+// PUDDLE_TO. ROAD_TILE: the road's texture covers this much of it.
+const WET_DARK = 0.22;
+const PUDDLE_DARK = 0.4;
+const WET_SHINE = 0.45;
+const PUDDLE_SHINE = 0.9;
+const WET_GLINT = [60, 4];
+const PUDDLE_TILE = [24, 30];
+const PUDDLE_FROM = 0.59;
+const PUDDLE_TO = 0.63;
+const ROAD_TILE = [14, 20];
+
+/// Lets the road's material get wet (weather.js `wet`): darker, mirroring
+/// the sky at a low angle, with puddles (graphics levels that mirror).
+export function wetted(material) {
+  const before = material.onBeforeCompile;
+  const f = (v) => v.toFixed(3);
+  material.onBeforeCompile = (shader, renderer) => {
+    before.call(material, shader, renderer);
+    mirrorsSky(shader);
+    shader.uniforms.roadWet = weather.wet;
+    shader.uniforms.puddleMap = cloudShadows.map;
+    shader.fragmentShader = shader.fragmentShader
+      .replace("#include <common>", "#include <common>\nuniform float roadWet;\nuniform sampler2D puddleMap;")
+      .replace("#include <color_fragment>", `#include <color_fragment>
+	float puddle = 0.0;
+	#ifdef USE_MIRROR
+		if ( roadWet > 0.0 ) puddle = smoothstep( ${f(PUDDLE_FROM)}, ${f(PUDDLE_TO)}, texture2D( puddleMap,
+			vMapUv * vec2( ${f(ROAD_TILE[0] / PUDDLE_TILE[0])}, ${(ROAD_TILE[1] / PUDDLE_TILE[1]).toFixed(7)} ) ).r );
+	#endif
+	diffuseColor.rgb *= 1.0 - roadWet * mix( ${f(WET_DARK)}, ${f(PUDDLE_DARK)}, puddle );`)
+      .replace("#include <opaque_fragment>", `#ifdef USE_MIRROR
+	if ( roadWet > 0.0 ) {
+		vec3 roadWay = normalize( vFogRel );
+		float roadFacing = saturate( dot( normal, normalize( vViewPosition ) ) );
+		float shine = roadWet * mix( ${f(WET_SHINE)}, ${f(PUDDLE_SHINE)}, puddle ) * ( 0.05 + 0.95 * pow( 1.0 - roadFacing, 5.0 ) );
+		outgoingLight = mix( outgoingLight, skyMirror( vec3( roadWay.x, abs( roadWay.y ), roadWay.z ),
+			${f(WET_GLINT[0])}, ${f(WET_GLINT[1])} ), shine );
+	}
+#endif
+#include <opaque_fragment>`);
   };
   return material;
 }

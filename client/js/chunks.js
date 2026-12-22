@@ -1115,13 +1115,15 @@ export function hollowLight(yl, y, yr, xl, x, xr, before, after) {
 }
 
 /// Darkens what the builder `b` got since `from` (numbers) toward its foot
-/// at height `base`, and where it faces down (see FOOT_DARK).
+/// at height `base`, and where it faces down (see FOOT_DARK); not what
+/// shines by itself.
 export function shadeFoot(b, from, base) {
-  const { pos, nor, col } = b;
+  const { pos, nor, col, sway } = b;
   let top = base;
   for (let k = from; k < b.size; k += 3) top = Math.max(top, pos[k + 1]);
   const up = Math.min(FOOT_MOST, (top - base) * FOOT_UP);
   for (let k = from; k < b.size; k += 3) {
+    if (sway[k / 3] < 0) continue;
     const t = up > 0 ? Math.min(1, Math.max(0, (pos[k + 1] - base) / up)) : 1;
     let light = FOOT_DARK + (1 - FOOT_DARK) * t * t * (3 - 2 * t);
     if (nor[k + 1] < -0.3) light *= UNDER_DARK;
