@@ -17,6 +17,13 @@ const AWAY_SPEED: f32 = WALK_SPEED;
 /// …at most this often (seconds), like a bot.
 const AWAY_BRAKE_EVERY: f32 = 0.15;
 
+/// After a hiccup inputs are left waiting: as many come as are used, so each
+/// would be answered that much later for the rest of the ride. When more
+/// than SPARE_INPUTS were left over at every tick for SPARE_TICKS ticks (2 s at 20 Hz), the
+/// oldest is let go (M33 A). One stays, for the next one that comes late.
+const SPARE_INPUTS: usize = 1;
+const SPARE_TICKS: u32 = 40;
+
 /// What a disconnected player's rider does this tick: no steering, and a
 /// brake press when it helps slow it to `AWAY_SPEED`.
 fn away_input(r: &Rider) -> Input {
@@ -32,6 +39,8 @@ pub(crate) struct Player {
     /// (seq, input, the rider a kick went at on the player's screen, 0 for
     /// nobody).
     pub(super) queue: VecDeque<(u32, Input, u32)>,
+    /// For how many ticks in a row more than [`SPARE_INPUTS`] were left over.
+    spare_for: u32,
     /// Reused when no new input arrived in time (buttons cleared).
     pub(super) last_input: Input,
     /// Sequence number of the last input applied.
@@ -88,14 +97,20 @@ impl Player {
         }
         self.queue.push_back((seq, input, target));
         while self.queue.len() > MAX_QUEUED_INPUTS {
-            // Drop the oldest, but never lose a kick or jump press (nor
-            // what the kick was aimed at).
-            let (_, dropped, dropped_target) = self.queue.pop_front().unwrap();
-            if let Some(next) = self.queue.front_mut() {
-                next.1.buttons |= dropped.buttons;
-                if dropped.pressed(Input::KICK) {
-                    next.2 = dropped_target;
-                }
+            self.let_go();
+        }
+    }
+
+    /// Drops the oldest input, but never loses a kick or jump press (nor
+    /// what the kick was aimed at): the next one gets it.
+    fn let_go(&mut self) {
+        let Some((_, dropped, dropped_target)) = self.queue.pop_front() else {
+            return;
+        };
+        if let Some(next) = self.queue.front_mut() {
+            next.1.buttons |= dropped.buttons;
+            if dropped.pressed(Input::KICK) {
+                next.2 = dropped_target;
             }
         }
     }
@@ -107,6 +122,15 @@ impl Player {
         if self.away_since.is_some() {
             return (away_input(r), None);
         }
+        if self.queue.len() > SPARE_INPUTS + 1 {
+            self.spare_for += 1;
+            if self.spare_for >= SPARE_TICKS {
+                self.let_go();
+                self.spare_for = 0;
+            }
+        } else {
+            self.spare_for = 0;
+        }
         let Some((seq, input, target)) = self.queue.pop_front() else {
             return (self.last_input, None);
         };
@@ -116,5 +140,58 @@ impl Player {
             ..input
         };
         (input, (target != 0).then_some(target))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use gallop_shared::sim::Sim;
+    use gallop_shared::world::World;
+
+    #[test]
+    fn inputs_left_waiting_after_a_hiccup_are_let_go_but_no_press_is_lost() {
+        let mut sim = Sim::new(World::generate(1), 1, 20);
+        sim.add_rider_at(100.0, 0.0);
+        let r = &sim.riders[0];
+        let mut p = Player::default();
+        // Four came at once; from then on one a tick, each a jump press.
+        let jump = Input {
+            steer: 0,
+            buttons: Input::JUMP,
+        };
+        for seq in 1..=3 {
+            p.queue_input(seq, Input::default(), 0);
+        }
+        let mut jumps = 0;
+        for seq in 4..=203 {
+            p.queue_input(seq, if seq == 43 { jump } else { Input::default() }, 0);
+            jumps += p.next_input(r).0.pressed(Input::JUMP) as u32;
+        }
+        assert_eq!(
+            p.queue.len(),
+            SPARE_INPUTS,
+            "one stays for the next late one"
+        );
+        assert_eq!(p.ack, 202);
+        assert_eq!(jumps, 1);
+    }
+
+    #[test]
+    fn a_shaky_line_keeps_its_inputs() {
+        let mut sim = Sim::new(World::generate(1), 1, 20);
+        sim.add_rider_at(100.0, 0.0);
+        let r = &sim.riders[0];
+        let mut p = Player::default();
+        // Three every third tick: never more than needed until the next.
+        for tick in 0..300u32 {
+            if tick.is_multiple_of(3) {
+                for k in 1..=3 {
+                    p.queue_input(tick + k, Input::default(), 0);
+                }
+            }
+            p.next_input(r);
+            assert_eq!(p.ack, tick + 1);
+        }
     }
 }

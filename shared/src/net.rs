@@ -51,6 +51,9 @@ const SNAPSHOT_BUFFER: usize = 20;
 const MAX_LEAD_S: f64 = 0.5;
 /// Moves bigger than this between two states are teleports (respawns): not blended.
 const TELEPORT_DISTANCE: f32 = 30.0;
+/// Back in the saddle this far (m) from where they were on foot is a respawn,
+/// however near: not blended either (on foot nobody gets that far in a tick).
+const RESPAWN_DISTANCE: f32 = 3.0;
 /// When the server corrects where our rider is (an input came late or not
 /// at all), the picture follows within this time (ms) instead of jumping…
 const EASE_MS: f64 = 200.0;
@@ -59,8 +62,19 @@ const EASE_MS: f64 = 200.0;
 /// than going backwards (2026-12-21: a big correction drew a frame or two
 /// back)…
 const EASE_PULL: f64 = 0.5;
-/// …but within this time (ms) whatever the speed (standing still, say).
-const EASE_MAX_MS: f64 = 1000.0;
+/// …but within this time (ms) whatever the speed (standing still, say; was
+/// 1000: at a stumble's walk that still pulled the picture back).
+const EASE_MAX_MS: f64 = 2000.0;
+/// Put further back than this (m) isn't late inputs but another place (the
+/// server respawned us where we thought we had remounted): the picture cuts.
+const EASE_BACK_MOST_M: f64 = 10.0;
+/// Others are drawn at the tick our own rider is at. When an input came too
+/// late or was let go, that tick moves by one or more at once; the others
+/// follow by at most this share of the time that passes, so they ride a bit
+/// slower or faster for a moment and never hop (M33 A)…
+const HOP_RATE: f64 = 0.4;
+/// …unless it is more than this many ticks: then they are drawn there at once.
+const HOP_MOST: f64 = 10.0;
 /// A correction smaller than this (m) is no new one: what is being eased goes
 /// on, it doesn't start over (every snapshot brings one, mostly 0)…
 const EASE_NEW_M: f64 = 0.01;
@@ -94,6 +108,10 @@ pub struct NetClient {
     ease_ms: f64,
     /// When (client time, ms) it must be gone.
     ease_until: f64,
+    /// How many ticks from our own the others were still drawn at `hop_at`
+    /// (client time, ms), on the way to 0 (see [`HOP_RATE`]).
+    hop: f64,
+    hop_at: f64,
     /// The last correction eased away: how far the server moved our rider
     /// along the road from where we had predicted (m; negative: back), and
     /// when (client time, ms). For `?debug`: a big one pulls the picture back.
@@ -151,6 +169,8 @@ impl NetClient {
             eased_at: 0.0,
             ease_ms: EASE_MS,
             ease_until: 0.0,
+            hop: 0.0,
+            hop_at: 0.0,
             last_correction: (0.0, 0.0),
             has_state: false,
             around: Surroundings::default(),
@@ -416,6 +436,8 @@ impl NetClient {
         self.lag_to = lag;
         self.lag_at = now_ms;
 
+        let tick_before = self.has_state.then(|| self.my_tick());
+
         // Reconcile: server state, then replay inputs it has not applied yet.
         self.around = snap.around;
         self.gaps = (snap.gap_ahead, snap.gap_behind);
@@ -435,6 +457,7 @@ impl NetClient {
         if !self.has_state
             || self.spectator
             || signed_delta(self.me.s, me.s).abs() > TELEPORT_DISTANCE
+            || self.me.s - me.s > EASE_BACK_MOST_M
         {
             self.prev_me = me.clone();
             self.ease = (0.0, 0.0);
@@ -469,6 +492,11 @@ impl NetClient {
         self.snapshots.push_back(snap);
         while self.snapshots.len() > SNAPSHOT_BUFFER {
             self.snapshots.pop_front();
+        }
+        if let Some(before) = tick_before {
+            let hop = self.hop_left(now_ms) + before - self.my_tick();
+            self.hop = if hop.abs() > HOP_MOST { 0.0 } else { hop };
+            self.hop_at = now_ms;
         }
         events
     }
@@ -517,13 +545,20 @@ impl NetClient {
         (self.ease.0 * left, self.ease.1 * left as f32)
     }
 
+    /// What is left at `now_ms` of `hop` (ticks).
+    fn hop_left(&self, now_ms: f64) -> f64 {
+        let most = HOP_RATE * (now_ms - self.hop_at).max(0.0) / self.tick_ms();
+        self.hop - self.hop.clamp(-most, most)
+    }
+
     /// Other riders at `now_ms`, moved on from the (past) time they are
     /// interpolated at to server tick `my_tick`, where our predicted rider
-    /// is: at gallop the gap is 2-4 m, so without this a rider level with us
+    /// is (or on their way there, see [`HOP_RATE`]): at gallop the gap is 2-4 m, so without this a rider level with us
     /// would be drawn (and aimed at) a horse length behind.
     fn others_now(&self, now_ms: f64, my_tick: f64) -> Vec<RiderView> {
         let (others, at) = self.others_at_tick(now_ms);
-        let lead = ((my_tick - at) * self.dt as f64).clamp(0.0, MAX_LEAD_S) as f32;
+        let lead =
+            ((my_tick + self.hop_left(now_ms) - at) * self.dt as f64).clamp(0.0, MAX_LEAD_S) as f32;
         others.into_iter().map(|r| moved_on(r, lead)).collect()
     }
 
@@ -589,8 +624,12 @@ fn seq_is_after(a: u32, b: u32) -> bool {
     (a.wrapping_sub(b) as i32) > 0
 }
 
-/// Blends two views of the same rider; teleports are not blended.
+/// Blends two views of the same rider; teleports and respawns are not blended.
 pub fn lerp_view(a: &RiderView, b: &RiderView, t: f32) -> RiderView {
+    let moved = signed_delta(a.s, b.s).abs();
+    if !a.mounted && b.mounted && moved > RESPAWN_DISTANCE {
+        return *b;
+    }
     let along = |from: f64, to: f64| {
         let d = signed_delta(from, to);
         if d.abs() > TELEPORT_DISTANCE {
@@ -602,7 +641,7 @@ pub fn lerp_view(a: &RiderView, b: &RiderView, t: f32) -> RiderView {
     let lerp = |from: f32, to: f32| from + (to - from) * t;
     RiderView {
         s: along(a.s, b.s),
-        x: if signed_delta(a.s, b.s).abs() > TELEPORT_DISTANCE {
+        x: if moved > TELEPORT_DISTANCE {
             b.x
         } else {
             lerp(a.x, b.x)
@@ -1303,6 +1342,60 @@ mod tests {
         let back = worst_step_back(&drawn);
         assert!(back < 1e-9, "drawn {back} m back");
         assert!(drawn.last().unwrap() - drawn[0] > 100.0, "and on it rides");
+    }
+
+    #[test]
+    fn others_dont_hop_when_an_input_comes_late_or_is_let_go() {
+        // The input of tick 60 comes a tick late, so the server repeats the
+        // one before; at tick 90 it lets two waiting inputs go at once.
+        let (mut sim, me, _, _) = line_rider();
+        let mut client = NetClient::new(&welcome(me));
+        client.on_snapshot(snapshot_of(&sim, me, 0), 0.0);
+        let mut ack = 0;
+        let mut drawn = Vec::new();
+        for k in 1..=160u32 {
+            let at = k as f64 * 50.0;
+            client.step(Input::default(), at);
+            sim.step(&vec![Input::default(); sim.riders.len()]);
+            ack = match k {
+                0..=3 | 60 => ack,
+                90 => ack + 3,
+                _ => ack + 1,
+            };
+            client.on_snapshot(snapshot_of(&sim, me, ack), at);
+            for f in 0..3 {
+                let now = at + f as f64 * 50.0 / 3.0;
+                drawn.push(client.view(now, f as f32 / 3.0)[1].s);
+            }
+        }
+        let steps: Vec<f64> = drawn[90..].windows(2).map(|w| w[1] - w[0]).collect();
+        let usual = steps[steps.len() - 1];
+        for d in steps {
+            assert!(
+                (d / usual - 1.0).abs() < 0.6,
+                "a step of {d} m, not {usual}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_respawn_close_by_cuts_instead_of_sliding() {
+        let mut sim = Sim::new(world(), 1, 20);
+        let id = sim.add_rider_at(100.0, 0.0);
+        let there = RiderView::from(&sim.riders[0]);
+        sim.riders[0].knock_off();
+        let on_foot = RiderView {
+            s: 112.0,
+            ..RiderView::from(&sim.riders[0])
+        };
+        assert_eq!(on_foot.id, id);
+        assert_eq!(lerp_view(&on_foot, &there, 0.3).s, 100.0);
+        // Remounting where they stand is blended as ever.
+        let near = RiderView {
+            s: 101.0,
+            ..on_foot
+        };
+        assert!((lerp_view(&near, &there, 0.5).s - 100.5).abs() < 1e-4);
     }
 
     #[test]
