@@ -30,7 +30,7 @@ function countdown(ms) {
 }
 
 function minutes(laps, lapKm) {
-  return Math.max(1, Math.round((laps * lapKm * 1000) / 21.5 / 60)); // a strong horse's pace
+  return Math.max(1, Math.round((laps * lapKm * 1000) / 25 / 60)); // about a strong horse's pace, falls included
 }
 
 async function load() {

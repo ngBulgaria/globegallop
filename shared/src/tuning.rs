@@ -13,8 +13,9 @@ use crate::world::ROAD_HALF_WIDTH;
 pub const WALK_SPEED: f32 = 3.0;
 pub const TROT_SPEED: f32 = 8.0;
 pub const CANTER_SPEED: f32 = 15.0;
-/// Top speed, about 79 km/h: arcade, not realistic.
-pub const GALLOP_SPEED: f32 = 22.0;
+/// Top speed, 90 km/h: arcade, not realistic (M37, user: "speed up more the
+/// horses"; was 22).
+pub const GALLOP_SPEED: f32 = 25.0;
 /// Speed cap on the grass beside the road.
 pub const OFFROAD_MAX_SPEED: f32 = 6.0;
 /// Leaving the road faster than this throws the rider off (trot is safe).
@@ -39,11 +40,11 @@ pub const BRAKE_PRESS_GAP: f32 = 0.1;
 
 /// How strongly bends push the rider outward: sideways drift (m/s) per unit
 /// of centripetal acceleration (m/s²). At full gallop every bend can be held,
-/// the tightest (80 m) with about 3/4 steering; boosted (about 30 m/s) the
-/// tightest need braking to about 26 m/s, and in the rain more (Dec 2026,
-/// second "lower its effect": was 1.2, full lock not enough below 92 m;
-/// before that 1.6).
-pub const CURVE_DRIFT: f32 = 0.8;
+/// the tightest (80 m) with about 3/4 steering; boosted (about 33 m/s) the
+/// tightest need braking to about 30 m/s, and in the rain more (M37: was 0.8
+/// at 22 m/s, so bends take as much steering as before; Dec 2026, second
+/// "lower its effect": was 1.2; before that 1.6).
+pub const CURVE_DRIFT: f32 = 0.66;
 /// Leaving the road at speed throws the rider off only once they are this
 /// far past its edge (metres onto the grass, where the speed cap already
 /// slows them), so a quick correction saves them (Dec 2026; was 0: the
@@ -250,7 +251,7 @@ pub const BOT_LAPSE_PER_S: (f32, f32) = (0.05, 0.0);
 pub const BOT_LAPSE_S: f32 = 1.0;
 /// Levels a race's creator can pick (M19 D): the skills its bots have, from
 /// and to. Medium is the endless road's mix. Over 9 km with 5 bots the first
-/// one needs about 424 s (easy), 410 s (medium) or 405 s (hard).
+/// one needs about 362 s (easy), 355 s (medium) or 350 s (hard).
 pub const BOT_SKILL_EASY: (f32, f32) = (0.0, 0.3);
 pub const BOT_SKILL_MEDIUM: (f32, f32) = (0.0, 1.0);
 pub const BOT_SKILL_HARD: (f32, f32) = (0.8, 1.0);
@@ -329,9 +330,10 @@ pub const MUD_WIDTH_MIN: f32 = 3.0;
 pub const MUD_WIDTH_MAX: f32 = 8.0;
 /// In mud: target speed times this.
 pub const MUD_SPEED_FACTOR: f32 = 0.6;
-/// Faster than this in mud (full speed there is 13.2) slips (a stumble)
-/// this often on average, per second: brake a little to stay safe.
-pub const MUD_SLIP_SPEED: f32 = 12.0;
+/// Faster than this in mud (full speed there is 15) slips (a stumble)
+/// this often on average, per second: brake a little to stay safe (M37: was
+/// 12 at 22 m/s, the same share of full speed).
+pub const MUD_SLIP_SPEED: f32 = 13.6;
 pub const MUD_SLIPS_PER_S: f32 = 0.25;
 
 /// One cliff in every 3 km stretch of road (chunk): a long straight for it
@@ -356,7 +358,7 @@ pub const BOOST_TIME: f32 = 2.5;
 /// A good landing from a cliff or ramp boosts by its time in the air
 /// (Dec 2026): `FLIGHT_BOOST_MIN` (+15%) after `FLIGHT_SHORT` seconds or
 /// less, up to `FLIGHT_BOOST_MAX` (+35%) after `FLIGHT_LONG` or more, for
-/// `BOOST_TIME`. (Flights last 0.8-1.5 s; ordinary jumps give no boost.)
+/// `BOOST_TIME`. (Flights last 0.8-1.7 s; ordinary jumps give no boost.)
 pub const FLIGHT_BOOST_MIN: f32 = 0.15;
 pub const FLIGHT_BOOST_MAX: f32 = 0.35;
 pub const FLIGHT_SHORT: f32 = 0.8;
@@ -375,7 +377,8 @@ pub const PAD_WIDTH: f32 = 2.6;
 pub const PAD_KICK: f32 = 4.0;
 /// A ramp: a wedge this long, wide and high at its lip. Leaving the lip
 /// faster than `LAUNCH_MIN_SPEED` launches you upward at `RAMP_SLOPE` ×
-/// your speed (at full speed about 1.3 s in the air, 2.7 m up, 29 m on).
+/// your speed (at full speed about 1.4 s in the air, 3.2 m up, 36 m on;
+/// boosted 1.7 s, 54 m).
 pub const RAMP_LENGTH: f32 = 4.0;
 pub const RAMP_WIDTH: f32 = 3.0;
 pub const RAMP_HEIGHT: f32 = 1.2;
@@ -386,7 +389,7 @@ pub const RAMP_SLOPE: f32 = 0.25;
 pub const BONUS_GAP_MIN: f32 = 110.0;
 pub const BONUS_GAP_MAX: f32 = 240.0;
 pub const RAMP_SHARE: f32 = 0.35;
-pub const RAMP_RUNOUT: f32 = 50.0;
+pub const RAMP_RUNOUT: f32 = 60.0;
 /// They keep this far from rocks and mud.
 pub const BONUS_CLEAR: f32 = 20.0;
 
@@ -484,7 +487,7 @@ pub const STAMPEDE_WIDE_CHANCE: f32 = 0.5;
 pub const STAMPEDE_TRIGGER_MIN: f32 = 60.0;
 pub const STAMPEDE_TRIGGER_MAX: f32 = 110.0;
 /// A herd never sets off on top of anyone: it waits while a rider is within
-/// this before its spot (about 1.5 s at full speed against it) or inside
+/// this before its spot (over a second at full speed against it) or inside
 /// where it appears (fixed after a code review, Dec 2026: a herd re-arming as
 /// riders passed it threw them off on the spot).
 pub const STAMPEDE_CLEAR_START: f32 = 40.0;
@@ -527,7 +530,7 @@ pub const RACE_COUNTDOWN: f32 = 5.0;
 /// whoever is still riding is placed by road position.
 pub const RACE_END_AFTER: f32 = 60.0;
 /// A race ends after this many seconds per km whatever happens (riding one
-/// takes about 45), so players who stopped playing can't keep it open.
+/// takes about 40), so players who stopped playing can't keep it open.
 pub const RACE_LIMIT_PER_KM: f32 = 180.0;
 /// A rider who finished rides on this long (seconds), then is gone.
 pub const RACE_ROLL_OUT: f32 = 5.0;
@@ -554,7 +557,7 @@ pub const FEATURED_KM_MAX: u32 = 12;
 pub const FEATURED_FIELD_FIXED_S: u32 = 600;
 /// A featured race ends this long after GO whatever happens, seconds, so it
 /// is over, results and all, before the next one's field is fixed (12 km take
-/// about 10 min; the next field is fixed 20 min after the start).
+/// about 8 min; the next field is fixed 20 min after the start).
 pub const FEATURED_LIMIT_S: f32 = 15.0 * 60.0;
 
 // ---- Play money and bets on the featured race (M30 D) -----------------------------

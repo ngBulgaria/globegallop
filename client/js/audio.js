@@ -18,7 +18,7 @@ const HEARING = 60;
 const HOOF_VOICES = 6;
 /// Hoof rhythm per gait: cycles per second at the gait's own speed, and the
 /// beats within one cycle (fractions).
-const GAIT_SPEEDS = [3, 8, 15, 22];
+const GAIT_SPEEDS = [3, 8, 15, 25];
 const GAIT_RATE = [0.95, 1.5, 1.9, 2.4];
 const GAIT_BEATS = [
   [0, 0.25, 0.5, 0.75], // walk: even four-beat
@@ -134,7 +134,7 @@ export class Sound {
 
     const flying = me.height > 0.3;
     const speed = me.mounted ? me.speed : 0;
-    const level = dt > 0 ? Math.min(1, (speed / 22) ** 2) * 0.1 + (flying ? 0.08 : 0) : 0;
+    const level = dt > 0 ? Math.min(1, (speed / GAIT_SPEEDS[3]) ** 2) * 0.1 + (flying ? 0.08 : 0) : 0;
     this.windGain.gain.setTargetAtTime(level, t, 0.15);
     this.windFilter.frequency.setTargetAtTime(300 + speed * 45 + (flying ? 600 : 0), t, 0.2);
     this.rainGain.gain.setTargetAtTime(dt > 0 ? 0.09 * this.rain : 0, t, 0.4);
