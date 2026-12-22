@@ -98,6 +98,7 @@ function sameChunk(a, b, c) {
     }
     assert.deepEqual(ga.index?.array, gb.index?.array, `chunk ${c} ${name} index`);
     assert.deepEqual(ga.boundingSphere, gb.boundingSphere, `chunk ${c} ${name} sphere`);
+    assert.deepEqual(ga.userData, gb.userData, `chunk ${c} ${name} near and far`);
   }
   assert.equal(a.tufts?.count, b.tufts?.count);
   if (a.tufts) assert.deepEqual(a.tufts.instanceMatrix.array, b.tufts.instanceMatrix.array);

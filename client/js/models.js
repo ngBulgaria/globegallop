@@ -106,14 +106,19 @@ const PERSON_BONES = [
 
 // ---- Geometry ----------------------------------------------------------------
 
-/// Horses and riders come in three levels of detail: on a ball, and around
-/// a cylinder at most, so many faces. A whole horse has 7200 triangles up
-/// close; from `from` metres off the camera the next level looks the same.
-/// `fine`: small things only seen up close (eyes, nostrils, straps, knees).
+const ball = (around, down) => new THREE.SphereGeometry(1, around, down);
+
+/// Horses and riders come in three levels of detail: from `from` metres off
+/// the camera the next one looks the same. `balls`: the ball for round parts
+/// up to so big (their longest radius, m): the smaller the part, the fewer
+/// faces it takes to look as round (M39 B; an eye had as many as the
+/// belly). `around`: faces around a cylinder at most. `fine`: small things
+/// only seen up close (eyes, nostrils, straps, knees).
 const DETAIL = [
-  { from: 0, ball: new THREE.SphereGeometry(1, 14, 10), around: 16, fine: true },
-  { from: 22, ball: new THREE.SphereGeometry(1, 8, 6), around: 7, fine: false },
-  { from: 55, ball: new THREE.SphereGeometry(1, 6, 4), around: 5, fine: false },
+  { from: 0, balls: [[0.05, ball(6, 4)], [0.1, ball(8, 6)], [0.16, ball(10, 8)], [Infinity, ball(14, 10)]],
+    around: 16, fine: true },
+  { from: 22, balls: [[0.1, ball(6, 4)], [Infinity, ball(8, 6)]], around: 7, fine: false },
+  { from: 55, balls: [[Infinity, ball(6, 4)]], around: 5, fine: false },
 ];
 const DETAIL_KEEP = 2; // m nearer before the finer one comes back, so it doesn't flicker
 
@@ -162,7 +167,8 @@ export class Parts {
       new THREE.Quaternion().setFromEuler(new THREE.Euler(...rot)),
       new THREE.Vector3(...radii),
     );
-    this.add(this.detail.ball, m, bone, color, top);
+    const size = Math.max(...radii);
+    this.add(this.detail.balls.find(([most]) => size <= most)[1], m, bone, color, top);
   }
 
   /// A tapered cylinder from point a (radius ra) to point b (radius rb).
@@ -539,6 +545,18 @@ material.onBeforeCompile = (shader) => {
 float rimFacing = 1.0 - saturate( dot( normal, normalize( vViewPosition ) ) );
 outgoingLight += rimColor * rimFacing * rimFacing * rimFacing;`);
 };
+
+// Every point here follows one bone, wholly. three.js moves each by four,
+// weighted, and reads all four matrices from a texture (16 reads a point);
+// these read the one (M39 B). For every skinned material compiled from now
+// on, the one that draws the sun's shadows too.
+THREE.ShaderChunk.skinbase_vertex = "#ifdef USE_SKINNING\n\tmat4 boneMatX = getBoneMatrix( skinIndex.x );\n#endif";
+THREE.ShaderChunk.skinnormal_vertex = `#ifdef USE_SKINNING
+	objectNormal = ( bindMatrixInverse * ( boneMatX * ( bindMatrix * vec4( objectNormal, 0.0 ) ) ) ).xyz;
+#endif`;
+THREE.ShaderChunk.skinning_vertex = `#ifdef USE_SKINNING
+	transformed = ( bindMatrixInverse * ( boneMatX * ( bindMatrix * vec4( transformed, 1.0 ) ) ) ).xyz;
+#endif`;
 
 function skinned(model, look, key, defs) {
   const bones = defs.map(() => new THREE.Bone());

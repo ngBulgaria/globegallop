@@ -70,6 +70,19 @@ export function looksToReady(look, steps) {
   return ready.slice(1);
 }
 
+// Scenery is drawn in its simpler shapes (M39 B) from where a metre is
+// SIMPLER_PX pixels tall, as they are true to about a third of a metre:
+// 300 m off on a screen 1080 pixels high, nearer on a phone.
+const SIMPLER_PX = 3.7;
+const SIMPLER_NEAREST = 150; // m, at least and at most
+const SIMPLER_FARTHEST = 450;
+
+/// How far off (m) scenery turns simpler in a picture `height` pixels tall
+/// with `tanHalf` the tangent of half its angle of view (upright).
+export function simplerFrom(height, tanHalf) {
+  return Math.min(SIMPLER_FARTHEST, Math.max(SIMPLER_NEAREST, height / (2 * tanHalf * SIMPLER_PX)));
+}
+
 /// The level a setting starts at (`touch`: a touch screen).
 export function startLevel(setting, touch) {
   if (setting === "high") return HIGH;

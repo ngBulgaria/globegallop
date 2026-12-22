@@ -23,7 +23,9 @@ import {
   material as bodies,
 } from "./models.js";
 import { AutoQuality, ratiosFor } from "./quality.js";
-import { LOOKS, SHADOWS_ALL, SHADOWS_RIDERS, ladder, looksToReady, snapToTexels, startLevel } from "./graphics.js";
+import {
+  LOOKS, SHADOWS_ALL, SHADOWS_RIDERS, ladder, looksToReady, simplerFrom, snapToTexels, startLevel,
+} from "./graphics.js";
 import {
   Director, LEAN_RATE, SETTLE_RATE, SIDE_RATE, SPEED_FOV, SPEED_FOV_RATE, bendLean, ease, speedWiden,
 } from "./camera.js";
@@ -509,6 +511,9 @@ export class Renderer {
     // few frames, not all in one.
     if (!this.covered && this.chunks.missing(camU)) this.cover(true);
     const behind = view.broadcast ? DRAW_BEHIND_BROADCAST : DRAW_BEHIND;
+    // By the view without what speed widens it, or chunks would change shape and back.
+    const angle = view.broadcast ? this.broadcastFov : this.baseFov;
+    this.chunks.simplerFrom = simplerFrom(this.h * this.ratio, Math.tan((angle * Math.PI) / 360));
     const built = this.chunks.update(camU, behind, this.look.drawAhead, origin, this.covered);
     this.uncover(built, view.playing);
     this.sky.update(0, this.camY, 0, 0, track.lowest, track.paletteAt(meU), this.scene.fog, track.treesAt(meU));

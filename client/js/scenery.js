@@ -19,8 +19,9 @@ function cone(seg) {
   return { tris: out, y0: 0, y1: 1 };
 }
 
-/// Cylinder: radius 1 at y = 0, `top` at y = 1, with a top cap.
-function cylinder(seg, top = 1) {
+/// Cylinder: radius 1 at y = 0, `top` at y = 1, with a top cap unless
+/// something stands on it (`cap`).
+function cylinder(seg, top = 1, cap = true) {
   const out = [];
   for (let j = 0; j < seg; j++) {
     const a0 = (j / seg) * Math.PI * 2;
@@ -31,7 +32,7 @@ function cylinder(seg, top = 1) {
     const s1 = Math.sin(a1);
     out.push(c0, 0, s0, c0 * top, 1, s0 * top, c1, 0, s1);
     out.push(c1, 0, s1, c0 * top, 1, s0 * top, c1 * top, 1, s1 * top);
-    out.push(0, 1, 0, c1 * top, 1, s1 * top, c0 * top, 1, s0 * top);
+    if (cap) out.push(0, 1, 0, c1 * top, 1, s1 * top, c0 * top, 1, s0 * top);
   }
   return { tris: out, y0: 0, y1: 1 };
 }
@@ -57,17 +58,30 @@ function ico(jitter = 0, salt = 0) {
   return { tris: out, y0: -1, y1: 1 };
 }
 
-/// Box centred on the origin, 1 m each way.
-function box() {
+/// Octahedron of radius 1 around the origin.
+function octa() {
+  const out = [];
+  const ring = [[1, 0, 0], [0, 0, 1], [-1, 0, 0], [0, 0, -1]];
+  ring.forEach((a, i) => {
+    const b = ring[(i + 1) % 4];
+    out.push(...a, 0, 1, 0, ...b, ...b, 0, -1, 0, ...a);
+  });
+  return { tris: out, y0: -1, y1: 1 };
+}
+
+/// Box centred on the origin, 1 m each way, with only the `faces` that can
+/// be seen (M39 B): "x" its side at x = -0.5, "X" the one at +0.5, "y" its
+/// bottom, "Y" its top, "z" and "Z" its ends (riders coming see "Z").
+function box(faces) {
   const out = [];
   const q = (a, b, c, d) => out.push(...a, ...b, ...c, ...a, ...c, ...d);
   const p = (x, y, z) => [x - 0.5, y - 0.5, z - 0.5];
-  q(p(0, 0, 1), p(1, 0, 1), p(1, 1, 1), p(0, 1, 1));
-  q(p(1, 0, 0), p(0, 0, 0), p(0, 1, 0), p(1, 1, 0));
-  q(p(0, 0, 0), p(0, 0, 1), p(0, 1, 1), p(0, 1, 0));
-  q(p(1, 0, 1), p(1, 0, 0), p(1, 1, 0), p(1, 1, 1));
-  q(p(0, 1, 1), p(1, 1, 1), p(1, 1, 0), p(0, 1, 0));
-  q(p(0, 0, 0), p(1, 0, 0), p(1, 0, 1), p(0, 0, 1));
+  if (faces.includes("Z")) q(p(0, 0, 1), p(1, 0, 1), p(1, 1, 1), p(0, 1, 1));
+  if (faces.includes("z")) q(p(1, 0, 0), p(0, 0, 0), p(0, 1, 0), p(1, 1, 0));
+  if (faces.includes("x")) q(p(0, 0, 0), p(0, 0, 1), p(0, 1, 1), p(0, 1, 0));
+  if (faces.includes("X")) q(p(1, 0, 1), p(1, 0, 0), p(1, 1, 0), p(1, 1, 1));
+  if (faces.includes("Y")) q(p(0, 1, 1), p(1, 1, 1), p(1, 1, 0), p(0, 1, 0));
+  if (faces.includes("y")) q(p(0, 0, 0), p(1, 0, 0), p(1, 0, 1), p(0, 0, 1));
   return { tris: out, y0: -0.5, y1: 0.5 };
 }
 
@@ -106,16 +120,34 @@ function blade() {
 }
 
 const CONE4 = cone(4);
+const CONE5 = cone(5);
 const CONE7 = cone(7);
 const CONE10 = cone(10);
 const CYL4 = cylinder(4);
 const CYL6 = cylinder(6);
 const CYL8 = cylinder(8);
 const CYL10 = cylinder(10);
-const SPIRE = cylinder(7, 0.6);
+// Without a top: something stands on it, or it is too thin or high to see.
+const STEM3 = cylinder(3, 1, false);
+const STEM4 = cylinder(4, 1, false);
+const STEM5 = cylinder(5, 1, false);
+const STEM6 = cylinder(6, 1, false);
+const STEM7 = cylinder(7, 1, false);
+const STEM8 = cylinder(8, 1, false);
+const STEM10 = cylinder(10, 1, false);
+const SPIRE = cylinder(7, 0.6, false);
 const ICO = ico();
+const OCTA = octa();
 const ROCKS = [ico(0.45, 1), ico(0.45, 2), ico(0.45, 3), ico(0.45, 4)];
-export const BOX = box();
+export const BOX = box("xXyYzZ");
+const STANDING = box("xXYzZ"); // on the ground, or on something
+const WALLS = box("xXzZ"); // under a roof
+const BAND = box("xXyzZ"); // round a building, above eye level
+const PANE = box("xXZ"); // through a building, poking out at its sides
+const SIDES = box("xX");
+const RAIL = box("xXyY"); // its ends in posts
+const SLAT = box("X"); // one face, seen from both sides
+const FRONT = box("Z");
 const BLADE = blade();
 const WEDGE = wedge();
 const PRISM = prism();
@@ -130,8 +162,19 @@ export const FLEX = {
   deadbush: [0.05, 0.7],
 };
 
+// Which of an object's two shapes triangles belong to (MeshBuilder.runs).
+const NEAR = 0;
+const BOTH = 1;
+const FAR = 2;
+
 /// Collects transformed, coloured triangles into one BufferGeometry, with
 /// how far each vertex sways in the wind (nature.js `swaying`).
+///
+/// Things can have two shapes (M39 B): the one seen close up and a simpler
+/// one drawn far off (chunks.js picks). Both lie in the same buffers, with
+/// what they share stored once: first what only the near shape has, then what
+/// both have, then what only the far one has, so each is one stretch of it
+/// (`near` and `far`: geodata.js).
 export class MeshBuilder {
   constructor() {
     this.size = 0; // numbers in each of pos, nor, col (sway has one a vertex)
@@ -139,7 +182,19 @@ export class MeshBuilder {
     this.nor = new Float32Array(4096);
     this.col = new Float32Array(4096);
     this.sway = new Float32Array(Math.ceil(4096 / 3));
+    this.runs = [{ of: BOTH, from: 0 }]; // which shape it is for, from which number on
     this.bend(0);
+  }
+
+  /// Adds something in two shapes: `make(false)` the one seen close up,
+  /// `make(true)` the simpler one drawn far off (it may add nothing). What is
+  /// added outside of this belongs to both.
+  twoShapes(make) {
+    this.runs.push({ of: NEAR, from: this.size });
+    make(false);
+    this.runs.push({ of: FAR, from: this.size });
+    make(true);
+    this.runs.push({ of: BOTH, from: this.size });
   }
 
   /// What is added from now on sways `amount` m at height `top` above `base`
@@ -240,13 +295,29 @@ export class MeshBuilder {
     return this.size === 0;
   }
 
-  /// What was built, as plain arrays (geodata.js).
+  /// What was built, as plain arrays (geodata.js), the near shapes' own
+  /// first and the far ones' last.
   arrays() {
     const n = this.size;
-    return geoData({
-      position: [this.pos.slice(0, n), 3], normal: [this.nor.slice(0, n), 3], color: [this.col.slice(0, n), 3],
-      sway: [this.sway.slice(0, n / 3), 1],
+    const ends = this.runs.map((_, i) => this.runs[i + 1]?.from ?? n);
+    const count = [0, 0, 0]; // numbers of NEAR, BOTH and FAR
+    this.runs.forEach(({ of, from }, i) => (count[of] += ends[i] - from));
+    const sorted = (source, each) => {
+      const out = new Float32Array(n / each);
+      const at = [0, count[NEAR] / each, (count[NEAR] + count[BOTH]) / each];
+      this.runs.forEach(({ of, from }, i) => {
+        out.set(source.subarray(from / each, ends[i] / each), at[of]);
+        at[of] += (ends[i] - from) / each;
+      });
+      return out;
+    };
+    const data = geoData({
+      position: [sorted(this.pos, 1), 3], normal: [sorted(this.nor, 1), 3], color: [sorted(this.col, 1), 3],
+      sway: [sorted(this.sway, 3), 1],
     });
+    data.near = [0, (count[NEAR] + count[BOTH]) / 3];
+    data.far = [count[NEAR] / 3, (count[BOTH] + count[FAR]) / 3];
+    return data;
   }
 
   geometry() {
@@ -315,69 +386,103 @@ function bits(h, shift, n = 1000) {
 /// How far buildings reach below the ground, so slopes never show a gap.
 const SINK = 2;
 
-/// A flat-roofed block w × d, `top` m tall, from `color` at the foot to
-/// `topColor`.
-function block(b, x, y, z, w, d, top, yaw, color, topColor = color) {
-  b.add(BOX, { x, y: y + (top - SINK) / 2, z, sx: w, sy: top + SINK, sz: d, yaw }, color, topColor);
+/// A block w × d, `top` m tall, from `color` at the foot to `topColor`,
+/// flat-roofed (else `shape` WALLS, for a roof to stand on).
+function block(b, x, y, z, w, d, top, yaw, color, topColor = color, shape = STANDING) {
+  b.add(shape, { x, y: y + (top - SINK) / 2, z, sx: w, sy: top + SINK, sz: d, yaw }, color, topColor);
 }
 
-/// A row of windows round a block (a dark band through it, poking out of
-/// every face), `n` panes along each long side, at height `at`.
-function windows(b, x, y, z, w, d, at, n, yaw, color, pane = 1.2) {
-  for (let k = 0; k < n; k++) {
-    const oz = ((k + 0.5) / n - 0.5) * d;
-    const [px, pz] = turned(x, z, yaw, 0, oz);
-    b.add(BOX, { x: px, y: y + at, z: pz, sx: w + 0.12, sy: pane, sz: Math.min(1, d / n * 0.5), yaw }, color);
-  }
+/// A row of windows in a block's long sides, `n` panes each, at height `at`.
+/// Far off they run together into one band, as dark as panes and `wall` are
+/// together.
+function windows(b, x, y, z, w, d, at, n, yaw, color, wall, pane = 1.2) {
+  const wide = Math.min(1, d / n * 0.5);
+  b.twoShapes((far) => {
+    if (far) {
+      const share = (wide * n) / d;
+      b.add(SIDES, { x, y: y + at, z, sx: w + 0.12, sy: pane, sz: d, yaw },
+        color.map((c, i) => c * share + wall[i] * (1 - share)));
+      return;
+    }
+    for (let k = 0; k < n; k++) {
+      const [px, pz] = turned(x, z, yaw, 0, ((k + 0.5) / n - 0.5) * d);
+      b.add(PANE, { x: px, y: y + at, z: pz, sx: w + 0.12, sy: pane, sz: wide, yaw }, color);
+    }
+  });
 }
+
+// The simpler shapes for far off have fewer corners, so they are made this
+// much wider to cover as much of the picture as the full ones.
+const OCTA_WIDER = 1.16; // than an ICO
+const CONE5_WIDER = 1.04; // than a CONE7
+const STEM5_WIDER = 1.1; // than a STEM8
+
+/// A pine's three tiers: where each starts, its radius and its height
+/// (shares of the tree's).
+const PINE_TIERS = [[0.16, 0.34, 0.46], [0.38, 0.27, 0.4], [0.58, 0.19, 0.42]];
 
 /// Each object: (builder, x, y, z on the ground, size m, yaw, palette
 /// (linear colours), h (a hash for variation), far (m from the road)).
-/// Returns the radius of its shadow (0 for none).
+/// Returns the radius of its shadow (0 for none). What has a simpler shape
+/// for far off (MeshBuilder.twoShapes) keeps its outline and colours there:
+/// where they take over a metre is a few pixels (graphics.js simplerFrom).
 export const OBJECTS = {
   pine(b, x, y, z, s, yaw, c) {
-    b.add(CYL6, { x, y, z, sx: 0.05 * s, sy: 0.3 * s, sz: 0.05 * s, yaw }, shade(c.trunk, 0.8), c.trunk);
-    for (const [y0, r, h] of [[0.16, 0.34, 0.46], [0.38, 0.27, 0.4], [0.58, 0.19, 0.42]]) {
-      b.add(CONE7, { x, y: y + y0 * s, z, sx: r * s, sy: h * s, sz: r * s, yaw: yaw + y0 * 5 },
-        shade(c.pine, 0.6), shade(c.pine, 1.15));
-    }
+    b.twoShapes((far) => {
+      b.add(far ? STEM3 : STEM6, { x, y, z, sx: 0.05 * s, sy: 0.3 * s, sz: 0.05 * s, yaw }, shade(c.trunk, 0.8), c.trunk);
+      for (const [y0, r, h] of PINE_TIERS) {
+        const wide = r * s * (far ? CONE5_WIDER : 1);
+        b.add(far ? CONE5 : CONE7, { x, y: y + y0 * s, z, sx: wide, sy: h * s, sz: wide, yaw: yaw + y0 * 5 },
+          shade(c.pine, 0.6), shade(c.pine, 1.15));
+      }
+    });
     return 0.32 * s;
   },
   snowpine(b, x, y, z, s, yaw, c) {
-    b.add(CYL6, { x, y, z, sx: 0.05 * s, sy: 0.3 * s, sz: 0.05 * s, yaw }, shade(c.trunk, 0.8), c.trunk);
-    for (const [y0, r, h] of [[0.16, 0.34, 0.46], [0.38, 0.27, 0.4], [0.58, 0.19, 0.42]]) {
-      b.add(CONE7, { x, y: y + y0 * s, z, sx: r * s, sy: h * s, sz: r * s, yaw: yaw + y0 * 5 },
-        shade(c.pine, 0.6), c.pine);
-      // Snow lying on the upper half of each tier.
-      b.add(CONE7, { x, y: y + (y0 + h * 0.48) * s, z, sx: r * 0.54 * s, sy: h * 0.54 * s, sz: r * 0.54 * s,
-        yaw: yaw + y0 * 5 }, c.snowShade, c.snow);
-    }
+    b.twoShapes((far) => {
+      const tier = far ? CONE5 : CONE7;
+      b.add(far ? STEM3 : STEM6, { x, y, z, sx: 0.05 * s, sy: 0.3 * s, sz: 0.05 * s, yaw }, shade(c.trunk, 0.8), c.trunk);
+      for (const [y0, r, h] of PINE_TIERS) {
+        const wide = r * s * (far ? CONE5_WIDER : 1);
+        b.add(tier, { x, y: y + y0 * s, z, sx: wide, sy: h * s, sz: wide, yaw: yaw + y0 * 5 },
+          shade(c.pine, 0.6), c.pine);
+        // Snow lying on the upper half of each tier.
+        b.add(tier, { x, y: y + (y0 + h * 0.48) * s, z, sx: wide * 0.54, sy: h * 0.54 * s, sz: wide * 0.54,
+          yaw: yaw + y0 * 5 }, c.snowShade, c.snow);
+      }
+    });
     return 0.32 * s;
   },
-  tree(b, x, y, z, s, yaw, c, h, far) {
-    b.add(CYL6, { x, y, z, sx: 0.06 * s, sy: 0.55 * s, sz: 0.06 * s, yaw }, shade(c.trunk, 0.7), c.trunk);
+  tree(b, x, y, z, s, yaw, c, h, out) {
     const tint = 0.9 + (h % 20) / 100;
     const low = shade(c.leaf, 0.62 * tint);
     const high = shade(c.leaf, 1.15 * tint);
-    if (far > 40) {
-      b.add(ICO, { x, y: y + 0.66 * s, z, sx: 0.33 * s, sy: 0.3 * s, sz: 0.33 * s, yaw }, low, high);
-      return 0.34 * s;
-    }
     const cy = Math.cos(yaw);
     const sy = Math.sin(yaw);
-    for (const [ox, oy, oz, r] of [[0, 0.7, 0, 0.29], [0.18, 0.56, 0.06, 0.21], [-0.16, 0.58, -0.07, 0.22]]) {
-      b.add(ICO, { x: x + (ox * cy + oz * sy) * s, y: y + oy * s, z: z + (-ox * sy + oz * cy) * s,
-        sx: r * s, sy: r * 0.9 * s, sz: r * s, yaw: yaw + ox * 9 }, low, high);
-    }
+    b.twoShapes((far) => {
+      b.add(far ? STEM3 : STEM6, { x, y, z, sx: 0.06 * s, sy: 0.55 * s, sz: 0.06 * s, yaw }, shade(c.trunk, 0.7), c.trunk);
+      if (out > 40) return; // one crown, below
+      for (const [ox, oy, oz, r] of [[0, 0.7, 0, 0.29], [0.18, 0.56, 0.06, 0.21], [-0.16, 0.58, -0.07, 0.22]]) {
+        const simple = far && ox !== 0; // the top one stays round: its outline shows most
+        const wider = simple ? OCTA_WIDER : 1;
+        b.add(simple ? OCTA : ICO, { x: x + (ox * cy + oz * sy) * s, y: y + oy * s, z: z + (-ox * sy + oz * cy) * s,
+          sx: r * wider * s, sy: r * wider * 0.9 * s, sz: r * wider * s, yaw: yaw + ox * 9 }, low, high);
+      }
+    });
+    if (out > 40) b.add(ICO, { x, y: y + 0.66 * s, z, sx: 0.33 * s, sy: 0.3 * s, sz: 0.33 * s, yaw }, low, high);
     return 0.34 * s;
   },
   bush(b, x, y, z, s, yaw, c) {
     const cy = Math.cos(yaw);
     const sy = Math.sin(yaw);
-    for (const [ox, oz, r] of [[-0.18, 0, 0.3], [0.2, 0.05, 0.33], [0, -0.15, 0.26]]) {
-      b.add(ICO, { x: x + (ox * cy + oz * sy) * s, y: y + r * 0.6 * s, z: z + (-ox * sy + oz * cy) * s,
-        sx: r * s, sy: r * 0.8 * s, sz: r * s, yaw: yaw + ox * 7 }, shade(c.bush, 0.65), shade(c.bush, 1.1));
-    }
+    b.twoShapes((far) => {
+      const wider = far ? OCTA_WIDER : 1;
+      for (const [ox, oz, r] of [[-0.18, 0, 0.3], [0.2, 0.05, 0.33], [0, -0.15, 0.26]]) {
+        b.add(far ? OCTA : ICO, { x: x + (ox * cy + oz * sy) * s, y: y + r * 0.6 * s, z: z + (-ox * sy + oz * cy) * s,
+          sx: r * wider * s, sy: r * wider * 0.8 * s, sz: r * wider * s, yaw: yaw + ox * 7 },
+        shade(c.bush, 0.65), shade(c.bush, 1.1));
+      }
+    });
     return 0.4 * s;
   },
   rock(b, x, y, z, s, yaw, c, h) {
@@ -386,46 +491,58 @@ export const OBJECTS = {
     return 0.5 * s;
   },
   post(b, x, y, z, s, yaw, c) {
-    b.add(BOX, { x, y: y + 0.5 * s, z, sx: 0.12, sy: s, sz: 0.12, yaw }, shade(c.post, 0.85), c.post);
-    b.add(BOX, { x, y: y + 0.9 * s, z, sx: 0.13, sy: 0.18, sz: 0.13, yaw }, c.postTop);
+    b.twoShapes((far) => {
+      b.add(far ? FRONT : STANDING, { x, y: y + 0.5 * s, z, sx: 0.12, sy: s, sz: 0.12, yaw }, shade(c.post, 0.85), c.post);
+      b.add(far ? FRONT : WALLS, { x, y: y + 0.9 * s, z, sx: 0.13, sy: 0.18, sz: 0.13, yaw }, c.postTop);
+    });
     return 0;
   },
   tuft(b, x, y, z, s, yaw, c, h) {
-    for (let k = 0; k < 5; k++) {
-      const hk = hash(h + k * 31);
-      b.add(BLADE, { x: x + ((hk % 100) / 100 - 0.5) * 0.4 * s, y, z: z + (((hk >>> 8) % 100) / 100 - 0.5) * 0.4 * s,
-        sx: 0.14 * s, sy: (0.55 + ((hk >>> 16) % 50) / 100) * s, sz: 1, yaw: yaw + k * 1.3 },
-      shade(c.tuft, 0.6), shade(c.tuft, 1.1));
-    }
+    // Far off two wide blades stand for the five.
+    b.twoShapes((far) => {
+      for (let k = 0; k < (far ? 2 : 5); k++) {
+        const hk = hash(h + k * 31);
+        b.add(BLADE, { x: x + ((hk % 100) / 100 - 0.5) * 0.4 * s, y, z: z + (((hk >>> 8) % 100) / 100 - 0.5) * 0.4 * s,
+          sx: (far ? 0.32 : 0.14) * s, sy: (0.55 + ((hk >>> 16) % 50) / 100) * s, sz: 1, yaw: yaw + k * 1.3 },
+        shade(c.tuft, 0.6), shade(c.tuft, 1.1));
+      }
+    });
     return 0;
   },
   tent(b, x, y, z, s, yaw, c) {
-    b.add(CYL10, { x, y, z, sx: 0.5 * s, sy: 0.42 * s, sz: 0.5 * s, yaw }, shade(c.tent, 0.8), c.tent);
-    b.add(CONE10, { x, y: y + 0.4 * s, z, sx: 0.56 * s, sy: 0.42 * s, sz: 0.56 * s, yaw }, c.tent, shade(c.tent, 1.08));
-    b.add(CYL10, { x, y: y + 0.36 * s, z, sx: 0.505 * s, sy: 0.06 * s, sz: 0.505 * s, yaw }, c.tentTrim);
-    b.add(CYL6, { x, y: y + 0.8 * s, z, sx: 0.05 * s, sy: 0.08 * s, sz: 0.05 * s, yaw }, c.tentTrim);
+    b.twoShapes((far) => {
+      const [side, roof] = far ? [STEM7, CONE7] : [STEM10, CONE10];
+      b.add(side, { x, y, z, sx: 0.5 * s, sy: 0.42 * s, sz: 0.5 * s, yaw }, shade(c.tent, 0.8), c.tent);
+      b.add(roof, { x, y: y + 0.4 * s, z, sx: 0.56 * s, sy: 0.42 * s, sz: 0.56 * s, yaw }, c.tent, shade(c.tent, 1.08));
+      b.add(side, { x, y: y + 0.36 * s, z, sx: 0.505 * s, sy: 0.06 * s, sz: 0.505 * s, yaw }, c.tentTrim);
+      if (!far) b.add(CYL6, { x, y: y + 0.8 * s, z, sx: 0.05 * s, sy: 0.08 * s, sz: 0.05 * s, yaw }, c.tentTrim);
+    });
     // Door.
     const cy = Math.cos(yaw);
     const sy = Math.sin(yaw);
-    b.add(BOX, { x: x + 0.5 * s * sy, y: y + 0.16 * s, z: z + 0.5 * s * cy, sx: 0.2 * s, sy: 0.32 * s, sz: 0.04 * s, yaw },
+    b.add(STANDING, { x: x + 0.5 * s * sy, y: y + 0.16 * s, z: z + 0.5 * s * cy, sx: 0.2 * s, sy: 0.32 * s, sz: 0.04 * s, yaw },
       shade(c.tentTrim, 0.8));
     return 0.6 * s;
   },
   cactus(b, x, y, z, s, yaw, c) {
     const lo = shade(c.cactus, 0.7);
     const hi = shade(c.cactus, 1.1);
-    b.add(CYL8, { x, y, z, sx: 0.09 * s, sy: s, sz: 0.09 * s, yaw }, lo, hi);
-    b.add(ICO, { x, y: y + s, z, sx: 0.09 * s, sy: 0.06 * s, sz: 0.09 * s }, hi);
     const cy = Math.cos(yaw);
     const sy = Math.sin(yaw);
-    for (const [side, at, top] of [[-1, 0.36, 0.72], [1, 0.5, 0.84]]) {
-      const len = 0.24 * s;
-      b.add(CYL6, { x, y: y + at * s, z, sx: 0.065 * s, sy: len, sz: 0.065 * s, yaw, roll: -side * Math.PI / 2 }, lo, hi);
-      const ax = x + side * len * cy;
-      const az = z - side * len * sy;
-      b.add(CYL6, { x: ax, y: y + at * s, z: az, sx: 0.065 * s, sy: (top - at) * s, sz: 0.065 * s, yaw }, lo, hi);
-      b.add(ICO, { x: ax, y: y + top * s, z: az, sx: 0.065 * s, sy: 0.04 * s, sz: 0.065 * s }, hi);
-    }
+    // Round tips close up; far off everything ends as high without them.
+    b.twoShapes((far) => {
+      const [stem, arm, tip] = far ? [STEM5, STEM3, 0.05] : [CYL8, CYL6, 0];
+      b.add(stem, { x, y, z, sx: 0.09 * s, sy: (1 + tip) * s, sz: 0.09 * s, yaw }, lo, hi);
+      if (!far) b.add(ICO, { x, y: y + s, z, sx: 0.09 * s, sy: 0.06 * s, sz: 0.09 * s }, hi);
+      for (const [side, at, top] of [[-1, 0.36, 0.72], [1, 0.5, 0.84]]) {
+        const len = 0.24 * s;
+        b.add(arm, { x, y: y + at * s, z, sx: 0.065 * s, sy: len, sz: 0.065 * s, yaw, roll: -side * Math.PI / 2 }, lo, hi);
+        const ax = x + side * len * cy;
+        const az = z - side * len * sy;
+        b.add(arm, { x: ax, y: y + at * s, z: az, sx: 0.065 * s, sy: (top - at + tip / 2) * s, sz: 0.065 * s, yaw }, lo, hi);
+        if (!far) b.add(ICO, { x: ax, y: y + top * s, z: az, sx: 0.065 * s, sy: 0.04 * s, sz: 0.065 * s }, hi);
+      }
+    });
     return 0.25 * s;
   },
   spire(b, x, y, z, s, yaw, c) {
@@ -436,10 +553,15 @@ export const OBJECTS = {
     return 0.36 * s;
   },
   deadbush(b, x, y, z, s, yaw, c) {
-    for (let k = 0; k < 6; k++) {
-      b.add(CYL4, { x, y, z, sx: 0.025 * s, sy: (0.55 + (k % 3) * 0.12) * s, sz: 0.025 * s,
-        pitch: 0.45 + (k % 2) * 0.35, yaw: yaw + k * 1.05 }, shade(c.trunk, 0.8), c.trunk);
-    }
+    // Twigs; far off thinner than a pixel, so three wide blades for all of
+    // them, where the ones leaning out most are.
+    b.twoShapes((far) => {
+      for (let k = far ? 1 : 0; k < 6; k += far ? 2 : 1) {
+        const twig = { x, y, z, sx: 0.025 * s, sy: (0.55 + (k % 3) * 0.12) * s, sz: 0.025 * s,
+          pitch: 0.45 + (k % 2) * 0.35, yaw: yaw + k * 1.05 };
+        b.add(far ? BLADE : CYL4, far ? { ...twig, sx: 0.32 * s, sz: 1 } : twig, shade(c.trunk, 0.8), c.trunk);
+      }
+    });
     return 0.25 * s;
   },
   snowbank(b, x, y, z, s, yaw, c, h) {
@@ -452,10 +574,14 @@ export const OBJECTS = {
     const sy = Math.sin(yaw);
     const half = 0.48 * s;
     // A cylinder lying along the local x axis.
-    b.add(CYL8, { x: x - half * cy, y: y + r, z: z + half * sy, sx: r, sy: 2 * half, sz: r, yaw, roll: -Math.PI / 2 },
-      shade(c.log, 0.75), c.log);
-    b.add(CYL8, { x: x + half * cy, y: y + r, z: z - half * sy, sx: r * 0.98, sy: 0.02, sz: r * 0.98, yaw, roll: -Math.PI / 2 },
-      c.logEnd);
+    b.twoShapes((far) => {
+      const thick = far ? r * STEM5_WIDER : r;
+      b.add(far ? STEM5 : STEM8, { x: x - half * cy, y: y + r, z: z + half * sy, sx: thick, sy: 2 * half, sz: thick,
+        yaw, roll: -Math.PI / 2 }, shade(c.log, 0.75), c.log);
+      if (far) return;
+      b.add(CYL8, { x: x + half * cy, y: y + r, z: z - half * sy, sx: r * 0.98, sy: 0.02, sz: r * 0.98, yaw,
+        roll: -Math.PI / 2 }, c.logEnd);
+    });
     return 0.5 * s;
   },
   // ---- Towns (Dec 2026). Buildings are turned square to the road (their
@@ -468,12 +594,14 @@ export const OBJECTS = {
     const w = 8 + bits(h, 3) * 6;
     const d = 8 + bits(h, 7) * 6;
     block(b, x, y, z, w, d, s, yaw, shade(c.glass, 0.75), c.glassTop);
-    for (let at = 4; at < s - 1; at += 4) {
-      b.add(BOX, { x, y: y + at, z, sx: w + 0.12, sy: 0.3, sz: d + 0.12, yaw }, c.steel);
-    }
+    b.twoShapes((far) => {
+      for (let at = 4; at < s - 1; at += 4) {
+        b.add(far ? WALLS : BAND, { x, y: y + at, z, sx: w + 0.12, sy: 0.3, sz: d + 0.12, yaw }, c.steel);
+      }
+    });
     block(b, x, y + s, z, w * 0.6, d * 0.6, 3, yaw, c.concrete);
     if (h % 3 === 0) {
-      b.add(CYL4, { x, y: y + s + 3, z, sx: 0.15, sy: 7, sz: 0.15, yaw }, c.steel);
+      b.add(STEM4, { x, y: y + s + 3, z, sx: 0.15, sy: 7, sz: 0.15, yaw }, c.steel);
       b.add(BOX, { x, y: y + s + 10, z, sx: 0.5, sy: 0.5, sz: 0.5, yaw }, c.neon2);
     }
     if (h % 2 === 0) {
@@ -487,28 +615,32 @@ export const OBJECTS = {
     const w = 12 + bits(h, 3) * 6;
     const d = 14 + bits(h, 9) * 8;
     block(b, x, y, z, w, d, s, yaw, shade(c.concrete, 0.8), c.concrete);
-    for (let at = 2.2; at < s - 1; at += 3.5) {
-      b.add(BOX, { x, y: y + at, z, sx: w + 0.12, sy: 1.5, sz: d + 0.12, yaw }, shade(c.glass, 0.9));
-    }
+    b.twoShapes((far) => {
+      for (let at = 2.2; at < s - 1; at += 3.5) {
+        b.add(far ? WALLS : BAND, { x, y: y + at, z, sx: w + 0.12, sy: 1.5, sz: d + 0.12, yaw }, shade(c.glass, 0.9));
+      }
+    });
     for (const [ox, oz] of [[-2, -3], [2.5, 2]]) {
       const [px, pz] = turned(x, z, yaw, ox, oz);
-      b.add(BOX, { x: px, y: y + s + 0.7, z: pz, sx: 2.4, sy: 1.4, sz: 2, yaw }, c.steel);
+      b.add(STANDING, { x: px, y: y + s + 0.7, z: pz, sx: 2.4, sy: 1.4, sz: 2, yaw }, c.steel);
     }
     return 0;
   },
   /// Tech city: a double street lamp (an arm each way along the kerb).
   lamp(b, x, y, z, s, yaw, c) {
-    b.add(CYL6, { x, y, z, sx: 0.1, sy: 6, sz: 0.1, yaw }, shade(c.steel, 0.8), c.steel);
-    b.add(BOX, { x, y: y + 6, z, sx: 0.12, sy: 0.12, sz: 2.6, yaw }, c.steel);
-    for (const oz of [-1.3, 1.3]) {
-      const [px, pz] = turned(x, z, yaw, 0, oz);
-      b.add(BOX, { x: px, y: y + 5.85, z: pz, sx: 0.4, sy: 0.18, sz: 0.7, yaw }, c.lamp);
-    }
+    b.twoShapes((far) => {
+      b.add(far ? STEM3 : STEM6, { x, y, z, sx: 0.1, sy: 6, sz: 0.1, yaw }, shade(c.steel, 0.8), c.steel);
+      if (!far) b.add(BOX, { x, y: y + 6, z, sx: 0.12, sy: 0.12, sz: 2.6, yaw }, c.steel);
+      for (const oz of [-1.3, 1.3]) {
+        const [px, pz] = turned(x, z, yaw, 0, oz);
+        b.add(far ? WALLS : BOX, { x: px, y: y + 5.85, z: pz, sx: 0.4, sy: 0.18, sz: 0.7, yaw }, c.lamp);
+      }
+    });
     return 0;
   },
   /// Tech city: a slim pylon with glowing panels.
   pylon(b, x, y, z, s, yaw, c, h) {
-    b.add(BOX, { x, y: y + 2, z, sx: 0.4, sy: 4, sz: 0.4, yaw }, c.steel);
+    b.add(STANDING, { x, y: y + 2, z, sx: 0.4, sy: 4, sz: 0.4, yaw }, c.steel);
     b.add(BOX, { x, y: y + 3.6, z, sx: 0.25, sy: 1.8, sz: 0.9, yaw }, h % 2 ? c.neon1 : c.neon2);
     b.add(BOX, { x, y: y + 2.2, z, sx: 0.22, sy: 0.6, sz: 0.7, yaw }, h % 2 ? c.neon2 : c.neon1);
     return 0;
@@ -519,12 +651,12 @@ export const OBJECTS = {
     const w = 7 + bits(h, 3) * 3; // across the road
     const d = 6 + bits(h, 7) * 2.5; // along it (lots are 9-10 m)
     const wall = [c.plaster, c.plaster2, c.plaster3][h % 3];
-    block(b, x, y, z, w, d, s, yaw, shade(wall, 0.85), wall);
+    block(b, x, y, z, w, d, s, yaw, shade(wall, 0.85), wall, WALLS);
     const panes = d > 7.5 ? 3 : 2;
-    for (let at = 1.6; at < s - 1.5; at += 3) windows(b, x, y, z, w, d, at, panes, yaw, [0.05, 0.05, 0.07], 1.3);
+    for (let at = 1.6; at < s - 1.5; at += 3) windows(b, x, y, z, w, d, at, panes, yaw, [0.05, 0.05, 0.07], wall, 1.3);
     b.add(PRISM, { x, y: y + s, z, sx: w + 0.5, sy: w * 0.42, sz: d + 0.3, yaw }, shade(c.roofTile, 0.8), c.roofTile);
     const [px, pz] = turned(x, z, yaw, w * 0.2, d * 0.3);
-    b.add(BOX, { x: px, y: y + s + w * 0.35, z: pz, sx: 0.6, sy: 1.6, sz: 0.6, yaw }, c.stone);
+    b.add(STANDING, { x: px, y: y + s + w * 0.35, z: pz, sx: 0.6, sy: 1.6, sz: 0.6, yaw }, c.stone);
     return 0;
   },
   /// Old city: a stone bell tower with open arches and a pyramid roof
@@ -544,20 +676,26 @@ export const OBJECTS = {
   wall(b, x, y, z, s, yaw, c, h) {
     const len = 14.2;
     block(b, x, y, z, 2, len, 6, yaw, shade(c.stone, 0.7), c.stone);
-    for (let k = 0; k < 7; k++) {
-      const [px, pz] = turned(x, z, yaw, 0, (k + 0.5) / 7 * len - len / 2);
-      b.add(BOX, { x: px, y: y + 6.5, z: pz, sx: 2, sy: 1, sz: 1, yaw }, c.stone);
-    }
-    if (h % 4 === 0) {
-      b.add(CYL10, { x, y: y - SINK, z, sx: 3, sy: 11 + SINK, sz: 3, yaw }, shade(c.stone, 0.7), c.stone);
-      b.add(CONE10, { x, y: y + 11, z, sx: 3.4, sy: 4.5, sz: 3.4, yaw }, shade(c.roofTile, 0.8), c.roofTile);
-    }
+    b.twoShapes((far) => {
+      // Far down the road the battlements stand behind one another: one strip.
+      const [n, wide] = far ? [1, len] : [7, 1];
+      for (let k = 0; k < n; k++) {
+        const [px, pz] = turned(x, z, yaw, 0, (k + 0.5) / n * len - len / 2);
+        b.add(STANDING, { x: px, y: y + 6.5, z: pz, sx: 2, sy: 1, sz: wide, yaw }, c.stone);
+      }
+      if (h % 4 === 0) {
+        b.add(far ? STEM7 : STEM10, { x, y: y - SINK, z, sx: 3, sy: 11 + SINK, sz: 3, yaw }, shade(c.stone, 0.7), c.stone);
+        b.add(far ? CONE7 : CONE10, { x, y: y + 11, z, sx: 3.4, sy: 4.5, sz: 3.4, yaw }, shade(c.roofTile, 0.8), c.roofTile);
+      }
+    });
     return 0;
   },
   /// Old city: an iron lantern post.
   lantern(b, x, y, z, s, yaw, c) {
-    b.add(CYL6, { x, y, z, sx: 0.08, sy: 3.2, sz: 0.08, yaw }, [0.05, 0.05, 0.05]);
-    b.add(BOX, { x, y: y + 3.4, z, sx: 0.4, sy: 0.5, sz: 0.4, yaw }, c.lamp);
+    b.twoShapes((far) => {
+      b.add(far ? STEM3 : STEM6, { x, y, z, sx: 0.08, sy: 3.2, sz: 0.08, yaw }, [0.05, 0.05, 0.05]);
+      b.add(far ? WALLS : BOX, { x, y: y + 3.4, z, sx: 0.4, sy: 0.5, sz: 0.4, yaw }, c.lamp);
+    });
     b.add(CONE4, { x, y: y + 3.65, z, sx: 0.35, sy: 0.3, sz: 0.35, yaw: yaw + Math.PI / 4 }, [0.05, 0.05, 0.05]);
     return 0;
   },
@@ -567,47 +705,52 @@ export const OBJECTS = {
     const w = s;
     const d = s * 1.3;
     const wall = h % 3 ? c.plaster : shade(c.timber, 1.4);
-    block(b, x, y, z, w, d, s * 0.5, yaw, shade(wall, 0.85), wall);
-    windows(b, x, y, z, w, d, s * 0.28, 2, yaw, [0.06, 0.05, 0.05], 0.8);
-    b.add(BOX, { x, y: y + 0.9, z, sx: w + 0.1, sy: 1.8, sz: 0.9, yaw }, c.timber);
+    block(b, x, y, z, w, d, s * 0.5, yaw, shade(wall, 0.85), wall, WALLS);
+    windows(b, x, y, z, w, d, s * 0.28, 2, yaw, [0.06, 0.05, 0.05], wall, 0.8);
+    b.add(STANDING, { x, y: y + 0.9, z, sx: w + 0.1, sy: 1.8, sz: 0.9, yaw }, c.timber);
     b.add(PRISM, { x, y: y + s * 0.5, z, sx: w + 0.8, sy: s * 0.55, sz: d + 0.6, yaw }, shade(c.thatch, 0.75), c.thatch);
     const [px, pz] = turned(x, z, yaw, w * 0.18, -d * 0.32);
-    b.add(BOX, { x: px, y: y + s * 0.85, z: pz, sx: 0.6, sy: 1.6, sz: 0.6, yaw }, c.stone);
+    b.add(STANDING, { x: px, y: y + s * 0.85, z: pz, sx: 0.6, sy: 1.6, sz: 0.6, yaw }, c.stone);
     return 0;
   },
   /// Village: a red barn `s` m wide with a dark roof and big doors.
   barn(b, x, y, z, s, yaw, c) {
     const d = s * 1.6;
-    block(b, x, y, z, s, d, s * 0.55, yaw, shade(c.barnRed, 0.8), c.barnRed);
+    block(b, x, y, z, s, d, s * 0.55, yaw, shade(c.barnRed, 0.8), c.barnRed, WALLS);
     b.add(PRISM, { x, y: y + s * 0.55, z, sx: s + 0.6, sy: s * 0.45, sz: d + 0.4, yaw }, shade(c.timber, 0.8), c.timber);
-    b.add(BOX, { x, y: y + s * 0.2, z, sx: s + 0.1, sy: s * 0.4, sz: s * 0.4, yaw }, shade(c.timber, 0.7));
+    b.add(STANDING, { x, y: y + s * 0.2, z, sx: s + 0.1, sy: s * 0.4, sz: s * 0.4, yaw }, shade(c.timber, 0.7));
     return 0;
   },
   /// Village: a haystack.
   haystack(b, x, y, z, s, yaw, c) {
-    b.add(CYL8, { x, y, z, sx: 0.5 * s, sy: 0.45 * s, sz: 0.5 * s, yaw }, shade(c.hay, 0.75), c.hay);
+    b.add(STEM8, { x, y, z, sx: 0.5 * s, sy: 0.45 * s, sz: 0.5 * s, yaw }, shade(c.hay, 0.75), c.hay);
     b.add(CONE7, { x, y: y + 0.45 * s, z, sx: 0.52 * s, sy: 0.4 * s, sz: 0.52 * s, yaw }, c.hay, shade(c.hay, 1.1));
     return 0.55 * s;
   },
   /// Village: a stone well with a little roof.
   well(b, x, y, z, s, yaw, c) {
-    b.add(CYL10, { x, y, z, sx: 0.8, sy: 0.8, sz: 0.8, yaw }, shade(c.stone, 0.8), c.stone);
-    for (const ox of [-0.7, 0.7]) {
-      const [px, pz] = turned(x, z, yaw, ox, 0);
-      b.add(BOX, { x: px, y: y + 1.1, z: pz, sx: 0.12, sy: 2.2, sz: 0.12, yaw }, c.timber);
-    }
+    b.twoShapes((far) => {
+      b.add(far ? STEM5 : CYL10, { x, y, z, sx: 0.8, sy: 0.8, sz: 0.8, yaw }, shade(c.stone, 0.8), c.stone);
+      for (const ox of far ? [] : [-0.7, 0.7]) {
+        const [px, pz] = turned(x, z, yaw, ox, 0);
+        b.add(WALLS, { x: px, y: y + 1.1, z: pz, sx: 0.12, sy: 2.2, sz: 0.12, yaw }, c.timber);
+      }
+    });
     b.add(PRISM, { x, y: y + 2.1, z, sx: 1.9, sy: 0.7, sz: 1.4, yaw: yaw + Math.PI / 2 }, shade(c.thatch, 0.8), c.thatch);
     return 0.9;
   },
   /// Village: 6 m of wooden fence along the road.
   fence(b, x, y, z, s, yaw, c) {
-    for (const oz of [-3, 0, 3]) {
-      const [px, pz] = turned(x, z, yaw, 0, oz);
-      b.add(BOX, { x: px, y: y + 0.55, z: pz, sx: 0.12, sy: 1.1, sz: 0.12, yaw }, shade(c.fence, 0.8), c.fence);
-    }
-    for (const at of [0.45, 0.9]) {
-      b.add(BOX, { x, y: y + at, z, sx: 0.06, sy: 0.1, sz: 6, yaw }, c.fence);
-    }
+    b.twoShapes((far) => {
+      for (const oz of [-3, 0, 3]) {
+        const [px, pz] = turned(x, z, yaw, 0, oz);
+        b.add(far ? FRONT : STANDING, { x: px, y: y + 0.55, z: pz, sx: 0.12, sy: 1.1, sz: 0.12, yaw },
+          shade(c.fence, 0.8), c.fence);
+      }
+      for (const at of [0.45, 0.9]) {
+        b.add(far ? SLAT : RAIL, { x, y: y + at, z, sx: 0.06, sy: 0.1, sz: 6, yaw }, c.fence);
+      }
+    });
     return 0;
   },
   /// Village: a windmill `s` m tall with four sails.

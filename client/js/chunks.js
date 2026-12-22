@@ -35,6 +35,7 @@ const BUILD_MS = 3; // time a frame for building far chunks, ms...
 const BUILD_SOON_MS = 10; // ...for closer ones, and until the first view is complete...
 const BUILD_COVERED_MS = 30; // ...and while nobody sees the picture yet
 const MAX_ASKED = 2; // chunks the chunk worker is asked for at a time
+const SIMPLER_KEEP = 20; // m farther before a chunk's scenery turns simpler again, so it doesn't flicker
 const LANE_HALF = 0.12; // m, half a lane dash's width
 const DECAL_LIFT = 0.03; // m above the road
 const TEX_PERIOD = 600; // m: texture coordinates repeat exactly every 600 m
@@ -800,6 +801,7 @@ export class Chunks {
     this.filled = false; // everything in view was built once
     this.tuftShape = tuftGeometry();
     this.showTufts = true; // the graphics level draws them (graphics.js)
+    this.simplerFrom = 300; // m: scenery in chunks farther off is drawn in its simpler shapes (graphics.js)
     this.castShadows = false; // scenery and boards cast real sun shadows (High)
     this.worker = worker && !worker.broken ? worker : null;
     this.asked = new Set(); // chunks the worker is building for us
@@ -854,6 +856,7 @@ export class Chunks {
       this.show(chunk, origin);
       // Tufts only near the camera (they grow in before TUFT_GONE m).
       if (chunk.tufts) chunk.tufts.visible = this.showTufts && c * span < camU + TUFT_GONE;
+      this.pickShapes(chunk, dist);
       for (const mesh of chunk.casters ?? []) mesh.castShadow = this.castShadows;
     }
     pending.sort((a, b) => a.rank - b.rank);
@@ -863,6 +866,16 @@ export class Chunks {
     this.evict();
     this.builder.forget(track.road.indexOf(camU));
     return built;
+  }
+
+  /// The scenery of a chunk starting `dist` m ahead: as it looks close up, or
+  /// the simpler shapes for far off (scenery.js MeshBuilder; M39 B).
+  pickShapes(chunk, dist) {
+    const simpler = dist > this.simplerFrom + (chunk.simpler ? 0 : SIMPLER_KEEP);
+    if (simpler === (chunk.simpler ?? false)) return;
+    chunk.simpler = simpler;
+    const geo = chunk.geos.scenery;
+    if (geo) geo.setDrawRange(...(simpler ? geo.userData.far : geo.userData.near));
   }
 
   /// Asks the worker for the nearest missing chunks (`pending`, nearest
