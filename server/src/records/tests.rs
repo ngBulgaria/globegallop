@@ -74,18 +74,7 @@ async fn bet(f: &Featured, account: i64, race: i64, kind: Kind, picks: &[&str], 
     coef
 }
 
-/// The names on a leaderboard, in order.
-fn names(board: &Value) -> Vec<String> {
-    (board["rows"].as_array().unwrap().iter())
-        .map(|r| r["name"].as_str().unwrap().to_string())
-        .collect()
-}
-
-/// The boards are looked at then: the week and the month of the races.
-const LOOKED: i64 = START2 + 3600;
-
-/// Moves `race` 40 days back, and the bets settled with it to then: before
-/// the week and the month of [`LOOKED`].
+/// Moves `race` 40 days back, and the bets settled with it to then.
 async fn long_ago(f: &Featured, race: i64) {
     sqlx::query(
         "UPDATE featured_races SET starts_at = starts_at - interval '40 days' WHERE id = $1",
@@ -119,41 +108,8 @@ async fn two_races(f: &Featured, first: i64, second: i64) {
 }
 
 #[tokio::test]
-async fn horses_and_riders_by_wins_this_week_and_all_time() {
+async fn an_open_bet_counts_for_nothing_and_only_who_agreed_is_shown() {
     let (f, first, second) = schedule().await;
-    two_races(&f, first, second).await;
-    let at = LOOKED;
-    let all = f.board(Board::Horses, Period::All, at).await.unwrap();
-    let rows = all["rows"].as_array().unwrap();
-    assert_eq!(rows[0]["number"], 7, "the only horse that won");
-    assert_eq!(rows[0]["wins"], 1);
-    assert_eq!(rows[0]["rank"], 1);
-    // Horse 1: 2nd, then 2nd: two top 3 in two races.
-    let one = rows.iter().find(|r| r["number"] == 1).unwrap();
-    assert_eq!(
-        (
-            one["races"].clone(),
-            one["top3"].clone(),
-            one["average"].clone()
-        ),
-        (json!(2), json!(2), json!(2.0))
-    );
-    let week = f.board(Board::Horses, Period::Week, at).await.unwrap();
-    let rows = week["rows"].as_array().unwrap();
-    let one = rows.iter().find(|r| r["number"] == 1).unwrap();
-    assert_eq!(one["races"], 1, "the first race was long ago");
-
-    let riders = f.board(Board::Riders, Period::All, at).await.unwrap();
-    assert_eq!(names(&riders), ["R1", "R2"], "a win before a third");
-    assert_eq!(riders["rows"][1]["top3"], 1);
-    let riders = f.board(Board::Riders, Period::Month, at).await.unwrap();
-    assert_eq!(names(&riders), ["R2"]);
-}
-
-#[tokio::test]
-async fn a_winning_bettor_leads_and_a_refund_counts_for_nothing() {
-    let (f, first, second) = schedule().await;
-    let coef = bet(&f, 1, first, Kind::Win, &["h3"], 100).await;
     bet(&f, 2, first, Kind::Win, &["h4"], 100).await;
     bet(&f, 4, first, Kind::Win, &["h3"], 500).await; // not shown
     bet(&f, 2, second, Kind::Win, &["h5"], 50).await; // still open
@@ -161,22 +117,16 @@ async fn a_winning_bettor_leads_and_a_refund_counts_for_nothing() {
     order.extend((1..=12).filter(|n| ![3, 4].contains(n)));
     let results: Vec<ResultLine> = order.iter().map(|&n| horse(n)).collect();
     run(&f, first, START - 600, &results).await;
-    let board = f.board(Board::Bettors, Period::All, LOOKED).await.unwrap();
-    assert_eq!(names(&board), ["R1", "R2"], "R4 isn't shown");
-    let won = 100 * coef as i64 / 100 - 100;
-    assert_eq!(board["rows"][0]["profit"], won);
-    assert_eq!(board["rows"][0]["won"], 1);
+    let r2 = f.person_page("R2").await.unwrap().unwrap();
     assert_eq!(
         (
-            board["rows"][1]["profit"].clone(),
-            board["rows"][1]["bets"].clone()
+            r2["betting"]["profit"].clone(),
+            r2["betting"]["bets"].clone()
         ),
         (json!(-100), json!(1)),
         "the open bet doesn't count"
     );
-    long_ago(&f, first).await;
-    let week = f.board(Board::Bettors, Period::Week, LOOKED).await.unwrap();
-    assert!(names(&week).is_empty(), "settled before the week");
+    assert!(f.person_page("R4").await.unwrap().is_none(), "not shown");
 }
 
 #[tokio::test]

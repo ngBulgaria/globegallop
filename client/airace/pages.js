@@ -12,11 +12,10 @@ export const PAGES = {
   past: "Past races",
   mybets: "My bets",
   horses: "Horses",
-  boards: "Leaderboards",
   account: "Your account",
 };
 /// The menu button a record page belongs under.
-const RECORD_UNDER = { horse: "horses", person: "boards" };
+const RECORD_UNDER = { horse: "horses", person: "horses" };
 
 /// What an address asks for: { page, menu (the button lit), kind and value
 /// of a record page }. Anything unknown is the front page.

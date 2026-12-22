@@ -11,12 +11,12 @@ test("every page has its address; anything else is the front page", () => {
   for (const page of Object.keys(PAGES)) assert.equal(pageOf(`#${page}`).page, page);
   assert.deepEqual(pageOf("#bet"), { page: "bet", menu: "bet" });
   assert.deepEqual(pageOf("#watch"), { page: "watch", menu: "next" });
-  for (const hash of ["", "#", "#nothing", "#toString", "#horse", "#horse="]) assert.equal(pageOf(hash).page, "next", hash);
+  for (const hash of ["", "#", "#boards", "#nothing", "#toString", "#horse", "#horse="]) assert.equal(pageOf(hash).page, "next", hash);
 });
 
 test("a horse's and a person's page, under the button they belong to", () => {
   assert.deepEqual(pageOf("#horse=3"), { page: "record", menu: "horses", kind: "horse", value: "3" });
-  assert.deepEqual(pageOf("#person=A%20%3D%20b"), { page: "record", menu: "boards", kind: "person", value: "A = b" });
+  assert.deepEqual(pageOf("#person=A%20%3D%20b"), { page: "record", menu: "horses", kind: "person", value: "A = b" });
   assert.equal(pageOf("#person=100%").value, "100%"); // a broken link doesn't throw
 });
 

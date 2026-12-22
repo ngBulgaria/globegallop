@@ -138,7 +138,6 @@ pub fn app(game: GameHandle, auth: Arc<Auth>, config: &Config) -> Router {
         .route("/bets", get(bets::mine).post(bets::place))
         .route("/bets/odds", get(bets::race_odds))
         .route("/bets/quote", post(bets::quote))
-        .route("/records/board", get(records::board))
         .route("/records/horse", get(records::horse))
         .route("/records/person", get(records::person))
         // Sign-in requests are tiny.

@@ -394,7 +394,7 @@ button.ride:disabled { opacity: 0.5; cursor: default; }
 .tv-box:fullscreen { width: 100%; left: 0; transform: none; margin: 0; border: 0; border-radius: 0; }
 .tv-box iframe { position: absolute; inset: 0; width: 100%; height: 100%; border: 0; }
 
-/* Records and leaderboards (M30 E2). */
+/* Records (M30 E2). */
 .record { text-align: left; }
 .record h2 { margin: 6px 0 0; font-size: 30px; }
 .back { color: var(--accent); text-decoration: none; font-weight: 700; }
@@ -415,9 +415,4 @@ button.ride:disabled { opacity: 0.5; cursor: default; }
 .chart .mark:hover circle:last-child { r: 6; }
 .stable a { color: var(--ink); text-decoration: underline; text-decoration-color: rgba(242, 165, 65, 0.6); text-underline-offset: 3px; }
 .stable td.meaning { white-space: normal; font-weight: 400; font-size: 13px; opacity: 0.7; }
-.boards { text-align: left; }
-.kinds.small button { min-height: 34px; padding: 4px 10px; font-size: 13px; }
-.board td:first-child { opacity: 0.6; font-weight: 400; width: 2em; }
-.board td.up { color: #9fd8a0; }
-.board td.down { color: #e8a08f; }
-@media (max-width: 420px) { .board th:nth-child(2), .board td:nth-child(2), .lineup th:nth-child(2), .lineup td:nth-child(2) { display: table-cell; } }
+@media (max-width: 420px) { .lineup th:nth-child(2), .lineup td:nth-child(2) { display: table-cell; } }

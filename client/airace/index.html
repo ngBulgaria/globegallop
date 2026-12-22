@@ -26,7 +26,6 @@
       <a href="#past" data-menu="past" aria-label="Past races"><span class="icon" aria-hidden="true">📜</span><span class="long">Past races</span><span class="short">Past</span></a>
       <a href="#mybets" data-menu="mybets"><span class="icon" aria-hidden="true">🎟</span>My bets</a>
       <a href="#horses" data-menu="horses"><span class="icon" aria-hidden="true">🐎</span>Horses</a>
-      <a href="#boards" data-menu="boards" aria-label="Leaderboards"><span class="icon" aria-hidden="true">🏆</span><span class="long">Leaderboards</span><span class="short">Leaders</span></a>
     </nav>
     <a class="sign" href="#account" data-menu="account"><span class="icon" aria-hidden="true">👤</span><span id="menu-account">Sign in</span></a>
     <a data-race-yourself class="ride" href="https://globegallop.fun/#featured">🏇 Race yourself</a>
@@ -195,19 +194,6 @@
       </section>
     </div>
 
-    <div data-page="boards" hidden>
-      <h2>Leaderboards</h2>
-      <section id="boards" class="later boards">
-        <div id="board-of" class="kinds" role="group" aria-label="Leaderboard"></div>
-        <div id="board-period" class="kinds small" role="group" aria-label="Period"></div>
-        <table class="stable board">
-          <thead><tr id="board-head"></tr></thead>
-          <tbody id="board-rows"></tbody>
-        </table>
-        <p id="board-note" class="note"></p>
-      </section>
-    </div>
-
     <div data-page="account" hidden>
       <h2>Your account</h2>
       <section id="account" class="later account" hidden>
@@ -231,7 +217,7 @@
           <p id="acct-who"></p>
           <p><a id="acct-page" class="link" hidden>Your page: your record and your bets</a></p>
           <label><input id="acct-airace" type="checkbox"> Show my name, featured-race record and betting record on
-            airace.fun (on the leaderboards; needed for a seat in the featured race)</label>
+            airace.fun (on your own page there and in the races you ride; needed for a seat in the featured race)</label>
           <p class="note"><button id="acct-airace-delete" class="link" type="button">Delete my airace.fun records</button> ·
             <button id="acct-logout" class="link" type="button">Sign out</button></p>
         </div>

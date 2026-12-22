@@ -63,9 +63,9 @@ const EVERY: Duration = Duration::from_secs(5);
 /// The schedule is worked out again at most this often (seconds), unless
 /// something changed.
 const CACHE_S: i64 = 5;
-/// The past races ([`History`]) and the leaderboards are read again at most this
-/// often (seconds), unless something changed.
-pub(crate) const RECORDS_S: i64 = 60;
+/// The past races ([`History`]) are read again at most this often (seconds),
+/// unless something changed.
+const RECORDS_S: i64 = 60;
 /// Races on one page of the past ones (airace.fun, M32 C).
 const PAST_PAGE: i64 = 20;
 /// A horse's record covers this many races (about ten days), its form
@@ -305,8 +305,6 @@ pub struct Featured {
     cache: Fresh<Value>,
     /// The past races: they change only when one ends, or with a name or a consent.
     history: Fresh<History>,
-    /// The leaderboards ([`crate::records`]), by board and period.
-    pub(crate) boards: [Fresh<Value>; 9],
     /// The start slot (seconds) the schedule was last planned from.
     planned: AtomicI64,
 }
@@ -318,7 +316,6 @@ impl Featured {
             stable,
             cache: Fresh::default(),
             history: Fresh::default(),
-            boards: Default::default(),
             planned: AtomicI64::new(i64::MIN),
         }
     }
@@ -332,9 +329,6 @@ impl Featured {
     /// name was chosen, a consent given or taken back, an account deleted.
     pub(crate) fn forget_records(&self) {
         self.history.forget();
-        for board in &self.boards {
-            board.forget();
-        }
         self.forget();
     }
 
