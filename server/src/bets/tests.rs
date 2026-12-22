@@ -438,3 +438,35 @@ async fn the_odds_follow_the_records() {
         "{p} {middle:?}"
     );
 }
+
+#[tokio::test]
+async fn bets_at_the_same_moment_shorten_each_other_like_one_after_the_other() {
+    let (f, race) = schedule().await;
+    let one = || bet(&f, 1, race, Kind::Win, &["h3"], 200);
+    let (a, b, c, d) = tokio::join!(one(), one(), one(), one());
+    let mut together = [a, b, c, d];
+    together.sort_unstable_by(|a, b| b.cmp(a));
+    let mut apart = [0; 4];
+    for coef in &mut apart {
+        *coef = bet(&f, 2, race, Kind::Win, &["h4"], 200).await;
+    }
+    assert_eq!(together, apart);
+    assert!(apart.is_sorted_by(|a, b| a > b), "{apart:?}");
+    ledger_adds_up(&f).await;
+}
+
+#[tokio::test]
+async fn a_seat_and_a_bet_at_the_same_moment_dont_block_each_other() {
+    let (f, race) = schedule().await;
+    let own = keys(&["h3"]);
+    for _ in 0..10 {
+        let (seat, bet) = tokio::join!(
+            f.take_seat(1, race, NOON),
+            f.place_bet(1, race, Kind::Win, &own, 1, None, NOON)
+        );
+        assert!(seat.is_ok(), "{seat:?}");
+        assert!(matches!(bet, Ok(_) | Err(BetError::OwnOnly)), "{bet:?}");
+        f.give_up(1, race, NOON).await.unwrap();
+    }
+    ledger_adds_up(&f).await;
+}

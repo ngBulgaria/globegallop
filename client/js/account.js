@@ -67,6 +67,7 @@ export class Account {
     $("acct-verify").addEventListener("click", () => this.verify());
     $("acct-logout").addEventListener("click", () => this.logout());
     $("acct-logout-all").addEventListener("click", () => this.logoutEverywhere());
+    $("acct-airace-delete").addEventListener("click", () => this.deleteRecords());
     $("acct-delete").addEventListener("click", () => this.deleteAccount());
     $("acct-cancel").addEventListener("click", () => this.showForm(false));
     const onEnter = (el, fn) =>
@@ -106,6 +107,7 @@ export class Account {
     $("acct-handoff").hidden = signed_in || !this.otherSite;
     if (this.otherSite) $("acct-handoff").textContent = `Signed in on ${siteName(this.otherSite)}? Use that account`;
     $("acct-airace-row").hidden = !signed_in;
+    $("acct-airace-delete").hidden = !signed_in;
     $("acct-airace").checked = Boolean(this.state.shown_on_airace);
   }
 
@@ -137,6 +139,23 @@ export class Account {
     }
     this.state = { ...this.state, shown_on_airace: agree };
     this.message(agree ? "You're shown on airace.fun." : "You're no longer shown on airace.fun.", true);
+    this.render();
+    this.onChange(this.state);
+  }
+
+  /// Deletes the airace.fun records for good (the switch only hides them).
+  async deleteRecords() {
+    if (
+      !confirm(
+        "Delete your airace.fun records for good? Your featured-race record and your finished bets are deleted and can't be brought back, your name leaves airace.fun, and a seat you hold in a featured race whose seats are still open is given up. Your account, coins and open bets stay.",
+      )
+    ) {
+      return;
+    }
+    const r = await api("DELETE", "/featured/records");
+    if (!r.ok) return this.message(errorText(r));
+    this.state = { ...this.state, shown_on_airace: false };
+    this.message("Your airace.fun records are deleted.", true);
     this.render();
     this.onChange(this.state);
   }

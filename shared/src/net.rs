@@ -52,8 +52,32 @@ const MAX_LEAD_S: f64 = 0.5;
 /// Moves bigger than this between two states are teleports (respawns): not blended.
 const TELEPORT_DISTANCE: f32 = 30.0;
 /// When the server corrects where our rider is (an input came late or not
-/// at all), the picture follows within this time (ms) instead of jumping.
+/// at all), the picture follows within this time (ms) instead of jumping…
 const EASE_MS: f64 = 200.0;
+/// …or longer when the correction puts us further back: the picture is
+/// pulled back at most this share of our speed, so it slows down rather
+/// than going backwards (2026-12-21: a big correction drew a frame or two
+/// back)…
+const EASE_PULL: f64 = 0.5;
+/// …but within this time (ms) whatever the speed (standing still, say).
+const EASE_MAX_MS: f64 = 1000.0;
+/// A correction smaller than this (m) is no new one: what is being eased goes
+/// on, it doesn't start over (every snapshot brings one, mostly 0)…
+const EASE_NEW_M: f64 = 0.01;
+/// …over at least this long (ms).
+const EASE_MIN_MS: f64 = 50.0;
+/// A snapshot arriving this much later (ms) than the clock expects is a
+/// hitch on the way or in this page (building the world, a phone's garbage
+/// collection), not a new clock: it makes others drawn further back (more
+/// jitter), it doesn't move the clock…
+const CLOCK_LATE_MS: f64 = 250.0;
+/// …unless they keep coming that late for this long (ms): the line got
+/// slower. (Those held up by one hitch all arrive together.)…
+const CLOCK_LATE_FOR_MS: f64 = 500.0;
+/// …or one is this far off either way (a hidden tab, another server): then
+/// the clock starts over. (Was: any snapshot 250 ms off reset the clock at
+/// once, and the riders drawn jumped back, then on, 2026-12-21.)
+const CLOCK_JUMP_MS: f64 = 2000.0;
 
 pub struct NetClient {
     pub world: World,
@@ -63,9 +87,13 @@ pub struct NetClient {
     me: Rider,
     prev_me: Rider,
     /// How far from where our rider is we still drew them at `eased_at`
-    /// (client time, ms), along the road and sideways; gone after `EASE_MS`.
+    /// (client time, ms), along the road and sideways; gone after `ease_ms`.
     ease: (f64, f32),
     eased_at: f64,
+    /// How long (ms) what is left at `eased_at` takes to go.
+    ease_ms: f64,
+    /// When (client time, ms) it must be gone.
+    ease_until: f64,
     /// The last correction eased away: how far the server moved our rider
     /// along the road from where we had predicted (m; negative: back), and
     /// when (client time, ms). For `?debug`: a big one pulls the picture back.
@@ -81,6 +109,9 @@ pub struct NetClient {
     clock_offset_ms: Option<f64>,
     /// How far (ms) snapshots arrive from when expected, on average.
     jitter_ms: f64,
+    /// Since when (client time, ms) every snapshot has come [`CLOCK_LATE_MS`]
+    /// late or more.
+    late_since: Option<f64>,
     /// Client time minus the server time others are drawn at (ms): `lag_from`
     /// at client time `lag_at`, on its way to `lag_to` (see [`LAG_RATE`]).
     lag_from: f64,
@@ -118,6 +149,8 @@ impl NetClient {
             me,
             ease: (0.0, 0.0),
             eased_at: 0.0,
+            ease_ms: EASE_MS,
+            ease_until: 0.0,
             last_correction: (0.0, 0.0),
             has_state: false,
             around: Surroundings::default(),
@@ -127,6 +160,7 @@ impl NetClient {
             snapshots: VecDeque::new(),
             clock_offset_ms: None,
             jitter_ms: 0.0,
+            late_since: None,
             lag_from: 0.0,
             lag_to: 0.0,
             lag_at: 0.0,
@@ -351,12 +385,30 @@ impl NetClient {
         // jitter is: others are drawn further back the bigger it is.
         let sample = now_ms - snap.tick as f64 * self.tick_ms();
         let (offset, smooth) = match self.clock_offset_ms {
-            Some(offset) if (sample - offset).abs() < 250.0 => {
-                let off = (sample - offset).abs();
-                self.jitter_ms += (off - self.jitter_ms) * JITTER_RATE;
-                (offset + (sample - offset) * 0.05, true)
+            // The first, or the clock jumped: start over.
+            None => (sample, false),
+            Some(offset) if (sample - offset).abs() >= CLOCK_JUMP_MS => {
+                self.late_since = None;
+                (sample, false)
             }
-            _ => (sample, false), // the first, or the clock jumped: start over
+            Some(offset) => {
+                let off = sample - offset;
+                self.jitter_ms += (off.abs().min(CLOCK_LATE_MS) - self.jitter_ms) * JITTER_RATE;
+                if off < CLOCK_LATE_MS {
+                    self.late_since = None;
+                    (offset + off * 0.05, true)
+                } else {
+                    // Late: a hitch, unless it keeps happening. Either way
+                    // the drawn time moves only gently (`LAG_RATE`).
+                    let since = *self.late_since.get_or_insert(now_ms);
+                    if now_ms - since >= CLOCK_LATE_FOR_MS {
+                        self.late_since = None;
+                        (sample, true)
+                    } else {
+                        (offset, true)
+                    }
+                }
+            }
         };
         self.clock_offset_ms = Some(offset);
         let lag = offset + delay_for(self.jitter_ms, self.tick_ms()) * self.tick_ms();
@@ -391,8 +443,21 @@ impl NetClient {
             // is as far behind it as it was before.
             let (ds, dx) = (me.s - self.me.s, me.x - self.me.x);
             let (s, x) = self.eased(now_ms);
+            let left = self.eased_at + self.ease_ms - now_ms;
             self.ease = (s - ds, x - dx);
             self.eased_at = now_ms;
+            // Drawn ahead of where we are: take it back slower than we ride.
+            let back = self.ease.0.max(0.0);
+            let pull = EASE_PULL * me.speed.max(0.0) as f64 / 1000.0; // m per ms
+            let slowly = back / pull.max(1e-6);
+            let new = ds.abs().max(dx.abs() as f64) >= EASE_NEW_M;
+            if new {
+                self.ease_until = now_ms + EASE_MAX_MS;
+            }
+            self.ease_ms = (if new { EASE_MS } else { left })
+                .max(slowly)
+                .min(self.ease_until - now_ms)
+                .max(EASE_MIN_MS);
             self.last_correction = (ds, now_ms);
             self.prev_me.s += ds;
             self.prev_me.x += dx;
@@ -448,7 +513,7 @@ impl NetClient {
 
     /// What is left at `now_ms` of `ease`.
     fn eased(&self, now_ms: f64) -> (f64, f32) {
-        let left = (1.0 - (now_ms - self.eased_at) / EASE_MS).clamp(0.0, 1.0);
+        let left = (1.0 - (now_ms - self.eased_at) / self.ease_ms).clamp(0.0, 1.0);
         (self.ease.0 * left, self.ease.1 * left as f32)
     }
 
@@ -1206,6 +1271,147 @@ mod tests {
     /// Lateness on a shaky line: 0-`most` ms, the same every run.
     fn shaky(most: f32) -> impl Fn(u32) -> f64 {
         move |k| crate::rng::Rng::new(k as u64 * 7 + 1).range(0.0, most) as f64
+    }
+
+    /// The most (m) a drawn position went back from one frame to the next.
+    fn worst_step_back(positions: &[f64]) -> f64 {
+        (positions.windows(2))
+            .map(|w| w[0] - w[1])
+            .fold(0.0, f64::max)
+    }
+
+    #[test]
+    fn a_hitch_doesnt_draw_others_backwards() {
+        // One snapshot comes 400 ms late (a hitch on the way, or in the
+        // page); the ones behind it arrive with it.
+        let (mut sim, me, mut client, mut clock) = line_rider();
+        let hitch = |k: u32| if k == 60 { 400.0 } else { 0.0 };
+        let mut drawn = Vec::new();
+        ride_line(
+            &mut client,
+            &mut sim,
+            &mut clock,
+            me,
+            200,
+            hitch,
+            |c, now| {
+                if let Some(b) = c.others_at(now).first() {
+                    drawn.push(b.s);
+                }
+            },
+        );
+        let back = worst_step_back(&drawn);
+        assert!(back < 1e-9, "drawn {back} m back");
+        assert!(drawn.last().unwrap() - drawn[0] > 100.0, "and on it rides");
+    }
+
+    #[test]
+    fn a_big_correction_slows_our_rider_never_draws_them_backwards() {
+        for pulled_back in [1.0, 3.0, 6.0, 9.0] {
+            let mut sim = Sim::new(world(), 1, 20);
+            let id = sim.add_rider_at(100.0, 0.0);
+            let mut client = NetClient::new(&welcome(id));
+            client.on_snapshot(snapshot_of(&sim, id, 0), 0.0);
+            let mut tick_at = 0.0;
+            for seq in 1..=60 {
+                tick_at += 50.0;
+                client.step(Input::default(), tick_at);
+                sim.step(&[Input::default()]);
+                client.on_snapshot(snapshot_of(&sim, id, seq), tick_at);
+            }
+            // The server has us further back than we predicted.
+            tick_at += 50.0;
+            client.step(Input::default(), tick_at);
+            sim.step(&[Input::default()]);
+            let mut snap = snapshot_of(&sim, id, 61);
+            snap.you.s -= pulled_back;
+            client.on_snapshot(snap, tick_at);
+            // Frames at 60 Hz for a second and a half, a tick every 50 ms.
+            let mut drawn = vec![client.view(tick_at, 0.0)[0].s];
+            let mut now = tick_at;
+            let end = tick_at + 1500.0;
+            while now < end {
+                now += 1000.0 / 60.0;
+                while now - tick_at >= 50.0 {
+                    tick_at += 50.0;
+                    client.step(Input::default(), tick_at);
+                }
+                let alpha = ((now - tick_at) / 50.0) as f32;
+                drawn.push(client.view(now, alpha)[0].s);
+            }
+            let back = worst_step_back(&drawn);
+            assert!(back < 1e-6, "{pulled_back} m: drawn {back} m back");
+            let caught_up = client.view(now, 1.0)[0].s - client.me().s;
+            assert!(
+                caught_up.abs() < 1e-6,
+                "{pulled_back} m: {caught_up} m off after the fade"
+            );
+        }
+    }
+
+    /// A client with one snapshot of a rider alone on the road, and the
+    /// snapshot to send on: the server stands still, only its ticks go on.
+    fn steady() -> (NetClient, Snapshot) {
+        let mut sim = Sim::new(world(), 1, 20);
+        let id = sim.add_rider_at(100.0, 0.0);
+        let mut client = NetClient::new(&welcome(id));
+        let snap = snapshot_of(&sim, id, 0);
+        client.on_snapshot(snap.clone(), 0.0);
+        (client, snap)
+    }
+
+    #[test]
+    fn a_correction_is_gone_in_time_while_snapshots_keep_coming() {
+        for (speed, back, within) in [
+            (0.0, 3.0, EASE_MAX_MS),
+            (0.0, 9.0, EASE_MAX_MS),
+            (15.0, 9.0, EASE_MAX_MS),
+            (15.0, 3.0, 450.0),
+            (15.0, -3.0, EASE_MS),
+        ] {
+            let (mut client, mut snap) = steady();
+            snap.you.s -= back;
+            snap.you.speed = speed;
+            let mut now = 0.0;
+            let mut before = f64::MAX;
+            while now <= 50.0 + within {
+                snap.tick += 1;
+                now += 50.0;
+                client.on_snapshot(snap.clone(), now);
+                let left = client.eased(now).0.abs();
+                assert!(left <= before, "{speed} m/s, {back} m: grew");
+                before = left;
+            }
+            assert!(before < 1e-6, "{speed} m/s, {back} m: {before} m left");
+        }
+    }
+
+    #[test]
+    fn a_freeze_leaves_the_clock_but_a_slower_line_moves_it() {
+        for freeze in [400.0, 1000.0, 1500.0] {
+            let (mut client, mut snap) = steady();
+            let first = snap.tick;
+            let sent = |s: &Snapshot| (s.tick - first) as f64 * 50.0;
+            let before = client.clock_offset_ms.unwrap();
+            // Everything sent during the freeze is handled at its end.
+            for _ in 0..(freeze / 50.0) as u32 {
+                snap.tick += 1;
+                client.on_snapshot(snap.clone(), 50.0 + freeze);
+            }
+            for _ in 0..20 {
+                snap.tick += 1;
+                client.on_snapshot(snap.clone(), sent(&snap));
+            }
+            let moved = client.clock_offset_ms.unwrap() - before;
+            assert!(moved.abs() < 60.0, "{freeze} ms: moved {moved} ms");
+            // From now on all come 400 ms later.
+            for _ in 0..12 {
+                snap.tick += 1;
+                client.on_snapshot(snap.clone(), sent(&snap) + 400.0);
+            }
+            let moved = client.clock_offset_ms.unwrap() - before;
+            assert!((moved - 400.0).abs() < 1.0, "moved {moved} ms");
+        }
     }
 
     #[test]

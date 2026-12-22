@@ -1988,3 +1988,19 @@ async fn serving_ends_on_shutdown_and_leaves_game_connections_open() {
     // The rider still gets snapshots: the game says when it hands over.
     next_snapshot(&mut ws).await;
 }
+
+/// The broadcast on airace.fun's front page (`/ws?tv`) is a guest whoever is
+/// signed in there, so it never takes a seat in the race.
+#[tokio::test]
+async fn the_broadcast_is_a_guest_even_signed_in() {
+    let server = start(config(0)).await;
+    let ada = sign_in(&server, "ada@example.com").await;
+    let cookie = Some(ada.as_str());
+    let name = Some(r#"{"name":"Ada"}"#);
+    let (status, _, body) = http(server.addr, "POST", "/account/name", name, cookie).await;
+    assert_eq!(status, 200, "{body}");
+    let name = hello_name(&server.url, cookie, "Zed").await;
+    assert_eq!(name.as_deref(), Some("Ada"));
+    let name = hello_name(&format!("{}?tv", server.url), cookie, "Zed").await;
+    assert_eq!(name.as_deref(), Some("Zed"));
+}

@@ -19,7 +19,9 @@
 //! when the room opens. The address (checked against the account's hash) is
 //! kept only until then, in `seat_reminders`, and never logged.
 
-use std::sync::{Arc, Mutex};
+use std::collections::BTreeMap;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicI64, Ordering};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use axum::Json;
@@ -41,8 +43,8 @@ use crate::AppState;
 use crate::accounts::normalize_email;
 use crate::api_error::{ApiError, reply};
 use crate::bets::{self, Refund};
+use crate::fresh::Fresh;
 use crate::game_task::{Command, GameHandle};
-use crate::locks::lock;
 use crate::mail::Mailer;
 use crate::race_run::ResultLine;
 use crate::request::{Client, SignedIn};
@@ -60,6 +62,9 @@ const EVERY: Duration = Duration::from_secs(5);
 /// The schedule is worked out again at most this often (seconds), unless
 /// something changed.
 const CACHE_S: i64 = 5;
+/// The past races ([`History`]) and the leaderboards are read again at most this
+/// often (seconds), unless something changed.
+pub(crate) const RECORDS_S: i64 = 60;
 /// Results shown on the schedule (airace.fun lists the last 24, M30 E).
 const RESULTS_SHOWN: i64 = 24;
 /// A horse's record covers this many races (about ten days), its form
@@ -67,13 +72,32 @@ const RESULTS_SHOWN: i64 = 24;
 const RECORD_RACES: i64 = 500;
 const FORM_RACES: usize = 5;
 
-/// Each horse's record from races' results (latest first; each in place
+/// Who came in at a place: a horse (its number) or a person (their account;
+/// neither: the account is gone).
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub(crate) struct Finisher {
+    pub horse: Option<u32>,
+    pub account: Option<i64>,
+}
+
+/// The past races, as the pages and the odds need them.
+pub(crate) struct History {
+    /// The last [`RECORD_RACES`] races, latest first, each in place order.
+    pub races: Vec<Vec<Finisher>>,
+    /// The last [`RESULTS_SHOWN`] for the pages (with the lines' account,
+    /// which [`Featured::schedule`] takes out).
+    results: Vec<Value>,
+    /// The horses' and the people's records.
+    stable: Vec<Value>,
+    riders: Vec<Value>,
+}
+
+/// Each horse's record from past races (latest first; each in place
 /// order, horses by number).
-fn records(stable: &Stable, results: &[Value]) -> Vec<Value> {
+fn records(stable: &Stable, races: &[Vec<Finisher>]) -> Vec<Value> {
     (stable.iter())
         .map(|h| {
-            let horse = |l: &Value| l["horse"].as_u64() == Some(h.number as u64);
-            let mut record = record(&places(results, horse));
+            let mut record = record(&places(races, |l| l.horse == Some(h.number)));
             record["number"] = h.number.into();
             record["name"] = h.name.clone().into();
             record["strategy"] = h.strategy.name().into();
@@ -85,9 +109,9 @@ fn records(stable: &Stable, results: &[Value]) -> Vec<Value> {
 
 /// Where the rider that `this` picks out came in each race it rode (latest
 /// first).
-pub(crate) fn places(results: &[Value], this: impl Fn(&Value) -> bool) -> Vec<usize> {
-    let place = |lines: &Value| Some(lines.as_array()?.iter().position(&this)? + 1);
-    results.iter().filter_map(place).collect()
+pub(crate) fn places(races: &[Vec<Finisher>], this: impl Fn(&Finisher) -> bool) -> Vec<usize> {
+    let place = |race: &Vec<Finisher>| Some(race.iter().position(&this)? + 1);
+    races.iter().filter_map(place).collect()
 }
 
 /// A record from places, latest first: races, wins, top 3, the average
@@ -106,18 +130,13 @@ pub(crate) fn record(places: &[usize]) -> Value {
     })
 }
 
-/// The accounts that rode in these results, each once, latest first.
-fn riders_in(results: &[Value]) -> Vec<i64> {
-    let mut accounts: Vec<i64> = Vec::new();
-    let lines = results
-        .iter()
-        .flat_map(|r| r.as_array().into_iter().flatten());
-    for account in lines.filter_map(|l| l["account"].as_i64()) {
-        if !accounts.contains(&account) {
-            accounts.push(account);
-        }
+/// The name shown for a line of the results or a seat of a fixed field: a
+/// horse's as it was, a person's now, while they agree to be shown (`names`).
+fn name_in(line: &Value, names: &BTreeMap<i64, String>) -> Value {
+    match line["account"].as_i64() {
+        Some(account) => names.get(&account).cloned().into(),
+        None => line["name"].clone(),
     }
-    accounts
 }
 
 /// Every length a featured race can have: (laps, lap km), laps of whole road
@@ -276,9 +295,14 @@ impl From<SeatError> for ApiError {
 pub struct Featured {
     pub(crate) db: PgPool,
     pub(crate) stable: Stable,
-    /// The schedule as everybody sees it and when it was worked out
-    /// (seconds): every page asks for it often.
-    cache: Mutex<Option<(i64, Arc<Value>)>>,
+    /// The schedule as everybody sees it: every page asks for it often.
+    cache: Fresh<Value>,
+    /// The past races: they change only when one ends, or with a name or a consent.
+    history: Fresh<History>,
+    /// The leaderboards ([`crate::records`]), by board and period.
+    pub(crate) boards: [Fresh<Value>; 9],
+    /// The start slot (seconds) the schedule was last planned from.
+    planned: AtomicI64,
 }
 
 impl Featured {
@@ -286,13 +310,47 @@ impl Featured {
         Self {
             db,
             stable,
-            cache: Mutex::new(None),
+            cache: Fresh::default(),
+            history: Fresh::default(),
+            boards: Default::default(),
+            planned: AtomicI64::new(i64::MIN),
         }
     }
 
     /// Something changed: the next page gets a new schedule.
     pub(crate) fn forget(&self) {
-        *lock(&self.cache) = None;
+        self.cache.forget();
+    }
+
+    /// The past races or whom the pages may name changed: a race ended, a
+    /// name was chosen, a consent given or taken back, an account deleted.
+    pub(crate) fn forget_records(&self) {
+        self.history.forget();
+        for board in &self.boards {
+            board.forget();
+        }
+        self.forget();
+    }
+
+    /// The results of races that have no rows in `featured_results` yet:
+    /// those from before the table, or run by an older server after a
+    /// rollback.
+    pub async fn keep_results(&self) -> Result<()> {
+        sqlx::query(
+            "WITH missing AS MATERIALIZED (
+                 SELECT id, results FROM featured_races r WHERE state = 'over' AND results IS NOT NULL
+                 AND NOT EXISTS (SELECT 1 FROM featured_results f WHERE f.race_id = r.id)
+             )
+             INSERT INTO featured_results (race_id, place, horse, account_id)
+             SELECT r.id, l.n, (l.line->>'horse')::int, a.id
+             FROM missing r
+             CROSS JOIN LATERAL json_array_elements(r.results) WITH ORDINALITY AS l(line, n)
+             LEFT JOIN accounts a ON a.id = (l.line->>'account')::bigint",
+        )
+        .execute(&self.db)
+        .await?;
+        self.forget_records();
+        Ok(())
     }
 
     /// The stable as the files have it goes into the database (M30 B): a
@@ -320,45 +378,49 @@ impl Featured {
     /// length and a track of its own.
     pub async fn plan(&self, now: i64) -> Result<()> {
         let slot = now - now.rem_euclid(FEATURED_EVERY_S);
-        let lengths = lengths();
-        let mut new = 0;
-        for k in 1..=FEATURED_AHEAD as i64 {
-            let (laps, lap_km) = lengths[random() as usize % lengths.len()];
-            let added = sqlx::query(
-                "INSERT INTO featured_races (starts_at, laps, lap_km, seed)
-                 VALUES (to_timestamp($1), $2, $3, $4) ON CONFLICT (starts_at) DO NOTHING",
-            )
-            .bind(slot + k * FEATURED_EVERY_S)
-            .bind(laps as i32)
-            .bind(lap_km as i32)
-            .bind(random() as i64)
-            .execute(&self.db)
-            .await?;
-            new += added.rows_affected();
+        if self.planned.load(Ordering::Relaxed) == slot {
+            return Ok(());
         }
-        if new > 0 {
+        let lengths = lengths();
+        let (mut starts, mut laps, mut lap_km, mut seeds) = (vec![], vec![], vec![], vec![]);
+        for k in 1..=FEATURED_AHEAD as i64 {
+            let (n, km) = lengths[random() as usize % lengths.len()];
+            starts.push(slot + k * FEATURED_EVERY_S);
+            laps.push(n as i32);
+            lap_km.push(km as i32);
+            seeds.push(random() as i64);
+        }
+        let added = sqlx::query(
+            "INSERT INTO featured_races (starts_at, laps, lap_km, seed)
+             SELECT to_timestamp(s), n, km, seed
+             FROM unnest($1::bigint[], $2::int[], $3::int[], $4::bigint[]) AS new(s, n, km, seed)
+             ORDER BY s ON CONFLICT (starts_at) DO NOTHING",
+        )
+        .bind(starts)
+        .bind(laps)
+        .bind(lap_km)
+        .bind(seeds)
+        .execute(&self.db)
+        .await?;
+        self.planned.store(slot, Ordering::Relaxed);
+        if added.rows_affected() > 0 {
             self.forget();
         }
         Ok(())
     }
 
-    /// Races that should have started before `before` but didn't run (those
-    /// `running` too, with `running`: the server that ran them is gone) are
-    /// void.
+    /// Races that should have started before `before` but didn't run are
+    /// void; with `running` (as the server starts) every race still running
+    /// too, however lately it began: the server that ran it is gone.
     pub async fn void_missed(&self, before: i64, running: bool) -> Result<u64> {
-        let states: &[&str] = if running {
-            &["planned", "fixed", "running"]
-        } else {
-            &["planned", "fixed"]
-        };
-        let states: Vec<String> = states.iter().map(|s| s.to_string()).collect();
         let mut tx = self.db.begin().await?;
         let void: Vec<(i64,)> = sqlx::query_as(
             "UPDATE featured_races SET state = 'void'
-             WHERE state = ANY($2) AND starts_at < to_timestamp($1) RETURNING id",
+             WHERE (state IN ('planned', 'fixed') AND starts_at < to_timestamp($1))
+             OR (state = 'running' AND $2) RETURNING id",
         )
         .bind(before)
-        .bind(&states)
+        .bind(running)
         .fetch_all(&mut *tx)
         .await?;
         // Every bet on them comes back.
@@ -415,10 +477,9 @@ impl Featured {
         let Some((starts_at,)) = race else {
             return Ok(());
         };
-        let seated: Vec<(i64, i64, Option<String>)> = sqlx::query_as(
-            "SELECT s.id, s.account_id, a.display_name FROM featured_seats s
-             JOIN accounts a ON a.id = s.account_id
-             WHERE s.race_id = $1 ORDER BY s.taken_at, s.account_id LIMIT $2",
+        let seated: Vec<(i64, i64)> = sqlx::query_as(
+            "SELECT id, account_id FROM featured_seats
+             WHERE race_id = $1 ORDER BY taken_at, account_id LIMIT $2",
         )
         .bind(id)
         .bind(FEATURED_SEATS as i64)
@@ -429,9 +490,7 @@ impl Featured {
         let out = make_way(seated.len(), &backed, &last_out, turn(starts_at));
         let horses: Vec<usize> = (0..FEATURED_HORSES).filter(|h| !out.contains(h)).collect();
         let seats: Vec<Value> = (seated.iter().zip(&out))
-            .map(|((seat, account, name), horse)| {
-                json!({ "seat": seat, "account": account, "name": name, "horse": horse })
-            })
+            .map(|((seat, account), horse)| json!({ "seat": seat, "account": account, "horse": horse }))
             .collect();
         let field = json!({ "horses": horses, "seats": seats, "out": out });
         sqlx::query("UPDATE featured_races SET state = 'fixed', field = $2::json WHERE id = $1")
@@ -467,12 +526,14 @@ impl Featured {
 
     /// The race is over: its results, in race order. The game ran it, so they
     /// count even if it was taken for void meanwhile (see [`Self::running`]).
+    /// People are written down by account, not by name.
     pub(crate) async fn finish(&self, id: i64, results: &[ResultLine]) -> Result<()> {
         let lines: Vec<Value> = results
             .iter()
             .map(|l| {
+                let name = l.name.as_ref().filter(|_| l.account.is_none());
                 json!({
-                    "name": l.name, "bot": l.bot, "horse": l.horse, "account": l.account,
+                    "name": name, "bot": l.bot, "horse": l.horse, "account": l.account,
                     "finish": l.finish, "out": l.out,
                 })
             })
@@ -489,12 +550,29 @@ impl Featured {
         // The bets still open are paid out (those of a race taken for void
         // meanwhile came back then).
         if let Some((field,)) = over {
+            // An account deleted while it rode is left out.
+            sqlx::query(
+                "INSERT INTO featured_results (race_id, place, horse, account_id)
+                 SELECT $1, l.n, l.horse, a.id
+                 FROM unnest($2::int[], $3::bigint[]) WITH ORDINALITY AS l(horse, account, n)
+                 LEFT JOIN accounts a ON a.id = l.account",
+            )
+            .bind(id)
+            .bind(
+                results
+                    .iter()
+                    .map(|l| l.horse.map(|h| h as i32))
+                    .collect::<Vec<_>>(),
+            )
+            .bind(results.iter().map(|l| l.account).collect::<Vec<_>>())
+            .execute(&mut *tx)
+            .await?;
             let field = field.and_then(|f| serde_json::from_str(&f).ok());
             let field = field.unwrap_or_default();
             bets::settle(&mut tx, id, &field, results, now()).await?;
         }
         tx.commit().await?;
-        self.forget();
+        self.forget_records();
         info!(race = id, "featured race over");
         Ok(())
     }
@@ -504,8 +582,9 @@ impl Featured {
     pub async fn take_seat(&self, account: i64, race: i64, now: i64) -> Result<(), SeatError> {
         let mut tx = self.db.begin().await?;
         // One at a time per account, so two taps on two races can't both get
-        // a seat.
-        sqlx::query("SELECT id FROM accounts WHERE id = $1 FOR UPDATE")
+        // a seat. (NO KEY: a bet of theirs being placed holds the race and
+        // needs to see that the account is there.)
+        sqlx::query("SELECT id FROM accounts WHERE id = $1 FOR NO KEY UPDATE")
             .bind(account)
             .execute(&mut *tx)
             .await?;
@@ -621,15 +700,7 @@ impl Featured {
     /// who rides; the last results; the horses' records; the seat `account`
     /// has. Nothing secret: no seeds, no account ids.
     pub async fn schedule(&self, now: i64, account: Option<i64>) -> Result<Value> {
-        let cached = lock(&self.cache).clone();
-        let public = match cached {
-            Some((at, public)) if (at..at + CACHE_S).contains(&now) => public,
-            _ => {
-                let public = Arc::new(self.everybodys(now).await?);
-                *lock(&self.cache) = Some((now, public.clone()));
-                public
-            }
-        };
+        let public = self.cache.get(now, CACHE_S, self.everybodys(now)).await?;
         let (seat, agreed) = match account {
             Some(account) => (
                 self.seat_of(account, now).await?,
@@ -675,6 +746,7 @@ impl Featured {
         .bind(now)
         .execute(&self.db)
         .await?;
+        self.forget_records();
         Ok(())
     }
 
@@ -701,7 +773,52 @@ impl Featured {
             bets::refund(&mut tx, race, Refund::Naming(&key), now).await?;
         }
         tx.commit().await?;
-        self.forget();
+        self.forget_records();
+        Ok(())
+    }
+
+    /// Deletes `account`'s airace.fun records for good, after taking its
+    /// consent back ([`Self::withdraw`]): in past races its places become
+    /// nobody's (the others keep theirs), its settled bets go. Its coins, its
+    /// open bets and a race it is in the fixed field of stay.
+    pub async fn delete_records(&self, account: i64, now: i64) -> Result<()> {
+        self.withdraw(account, now).await?;
+        let mut tx = self.db.begin().await?;
+        // The races first, then the wallet: the order settlements take them in.
+        sqlx::query(
+            "UPDATE featured_races SET
+                 results = CASE WHEN json_typeof(results) = 'array' THEN (
+                     SELECT coalesce(json_agg(CASE WHEN (l.line->>'account')::bigint = $1
+                         THEN jsonb_set(l.line::jsonb, '{account}', 'null')::json ELSE l.line END ORDER BY l.n), '[]')
+                     FROM json_array_elements(results) WITH ORDINALITY AS l(line, n)
+                 ) ELSE results END,
+                 field = CASE WHEN json_typeof(field->'seats') = 'array' THEN jsonb_set(field::jsonb, '{seats}', (
+                     SELECT coalesce(jsonb_agg(CASE WHEN (s.seat->>'account')::bigint = $1
+                         THEN jsonb_set(s.seat::jsonb, '{account}', 'null') ELSE s.seat::jsonb END ORDER BY s.n), '[]')
+                     FROM json_array_elements(field->'seats') WITH ORDINALITY AS s(seat, n)
+                 ))::json ELSE field END
+             WHERE state IN ('over', 'void') AND id IN (
+                 SELECT race_id FROM featured_results WHERE account_id = $1
+                 UNION SELECT race_id FROM featured_seats WHERE account_id = $1
+             )",
+        )
+        .bind(account)
+        .execute(&mut *tx)
+        .await?;
+        sqlx::query("UPDATE featured_results SET account_id = NULL WHERE account_id = $1")
+            .bind(account)
+            .execute(&mut *tx)
+            .await?;
+        sqlx::query(
+            "DELETE FROM featured_seats s USING featured_races r
+             WHERE s.race_id = r.id AND s.account_id = $1 AND r.state IN ('over', 'void')",
+        )
+        .bind(account)
+        .execute(&mut *tx)
+        .await?;
+        bets::delete_settled(&mut tx, account).await?;
+        tx.commit().await?;
+        self.forget_records();
         Ok(())
     }
 
@@ -745,39 +862,16 @@ impl Featured {
         .await?;
         let last = last_out(&self.db).await?;
         let backed = bets::backed_all(&self.db, &ids, &self.stable).await?;
-        let done: Vec<(i64, i64, i32, i32, String)> = sqlx::query_as(
-            "SELECT id, extract(epoch FROM starts_at)::bigint, laps, lap_km, results::text
-             FROM featured_races WHERE state = 'over' AND results IS NOT NULL
-             ORDER BY starts_at DESC LIMIT $1",
-        )
-        .bind(RESULTS_SHOWN)
-        .fetch_all(&self.db)
-        .await?;
         let fields: Vec<Value> = (rows.iter())
             .map(|r| {
                 (r.5.as_deref().and_then(|f| serde_json::from_str(f).ok())).unwrap_or_default()
             })
             .collect();
-        let lines: Vec<Value> = (done.iter())
-            .map(|r| serde_json::from_str(&r.4).unwrap_or_default())
-            .collect();
-        // People in fixed fields and results, shown by name only while they agree.
-        let mut people: Vec<i64> = riders_in(&lines);
-        people.extend(
-            (fields.iter())
-                .flat_map(|f| f["seats"].as_array().into_iter().flatten())
-                .filter_map(|s| s["account"].as_i64()),
-        );
-        let shown: Vec<(i64,)> = sqlx::query_as(
-            "SELECT id FROM accounts WHERE id = ANY($1) AND shown_on_airace_at IS NOT NULL",
-        )
-        .bind(&people)
-        .fetch_all(&self.db)
-        .await?;
-        let name_of = |line: &Value| match line["account"].as_i64() {
-            Some(id) if !shown.iter().any(|&(s,)| s == id) => Value::Null,
-            _ => line["name"].clone(),
-        };
+        // People in fixed fields, shown by name only while they agree.
+        let seated = (fields.iter())
+            .flat_map(|f| f["seats"].as_array().into_iter().flatten())
+            .filter_map(|s| s["account"].as_i64());
+        let names = self.names(seated.collect()).await?;
         let races: Vec<Value> = rows
             .into_iter()
             .zip(&fields)
@@ -795,7 +889,7 @@ impl Featured {
                         .filter(|&h| h < FEATURED_HORSES)
                         .collect();
                     let people = (field["seats"].as_array().into_iter().flatten())
-                        .map(name_of)
+                        .map(|s| name_in(s, &names))
                         .collect();
                     (horses, people)
                 };
@@ -812,55 +906,71 @@ impl Featured {
                 })
             })
             .collect();
-        let results: Vec<Value> = (done.into_iter().zip(&lines))
-            .map(|((id, at, laps, lap_km, _), lines)| {
+        let history = self.history(now).await?;
+        Ok(json!({
+            "now_ms": now * 1000, "races": races, "results": history.results,
+            "stable": history.stable, "riders": history.riders,
+        }))
+    }
+
+    /// The past races, as last read.
+    pub(crate) async fn history(&self, now: i64) -> Result<Arc<History>> {
+        self.history.get(now, RECORDS_S, self.read_history()).await
+    }
+
+    /// The last results, and the horses' and the people's records from the
+    /// last [`RECORD_RACES`] races: races, wins, top 3, and the last
+    /// [`FORM_RACES`] places, latest first. People by their display name now
+    /// (taking a seat means being shown), only the featured races (nothing of
+    /// the game's own stats), best first; no account ids.
+    async fn read_history(&self) -> Result<History> {
+        let rows: Vec<(i64, Option<i32>, Option<i64>)> = sqlx::query_as(
+            "SELECT l.race_id, l.horse, l.account_id FROM featured_results l
+             JOIN (SELECT id, starts_at FROM featured_races WHERE state = 'over' AND results IS NOT NULL
+                   ORDER BY starts_at DESC LIMIT $1) r ON r.id = l.race_id
+             ORDER BY r.starts_at DESC, l.place",
+        )
+        .bind(RECORD_RACES)
+        .fetch_all(&self.db)
+        .await?;
+        let races: Vec<Vec<Finisher>> = (rows.chunk_by(|a, b| a.0 == b.0))
+            .map(|race| {
+                let line = |&(_, horse, account): &(i64, Option<i32>, Option<i64>)| Finisher {
+                    horse: horse.map(|h| h as u32),
+                    account,
+                };
+                race.iter().map(line).collect()
+            })
+            .collect();
+        let done: Vec<(i64, i64, i32, i32, String)> = sqlx::query_as(
+            "SELECT id, extract(epoch FROM starts_at)::bigint, laps, lap_km, results::text
+             FROM featured_races WHERE state = 'over' AND results IS NOT NULL
+             ORDER BY starts_at DESC LIMIT $1",
+        )
+        .bind(RESULTS_SHOWN)
+        .fetch_all(&self.db)
+        .await?;
+        let names = self
+            .names(rows.iter().filter_map(|r| r.2).collect())
+            .await?;
+        let results = (done.into_iter())
+            .map(|(id, at, laps, lap_km, lines)| {
+                let lines: Value = serde_json::from_str(&lines).unwrap_or_default();
                 let lines: Vec<Value> = (lines.as_array().into_iter().flatten())
                     .map(|l| {
                         json!({
-                            "name": name_of(l), "bot": l["bot"], "horse": l["horse"], "finish": l["finish"],
-                            "out": l["out"], "account": l["account"],
+                            "name": name_in(l, &names), "bot": l["bot"], "horse": l["horse"],
+                            "finish": l["finish"], "out": l["out"], "account": l["account"],
                         })
                     })
                     .collect();
                 json!({ "id": id, "starts_at_ms": at * 1000, "laps": laps, "lap_km": lap_km, "lines": lines })
             })
             .collect();
-        let (stable, riders) = self.records().await?;
-        Ok(json!({
-            "now_ms": now * 1000, "races": races, "results": results, "stable": stable, "riders": riders,
-        }))
-    }
-
-    /// The horses' and the people's records from the last [`RECORD_RACES`]
-    /// races: races, wins, top 3, and the last [`FORM_RACES`] places, latest
-    /// first. People by their display name now (taking a seat means being
-    /// shown), only the featured races (nothing of the game's own stats), best
-    /// first; no account ids.
-    pub async fn records(&self) -> Result<(Vec<Value>, Vec<Value>)> {
-        let rows: Vec<(String,)> = sqlx::query_as(
-            "SELECT results::text FROM featured_races WHERE state = 'over' AND results IS NOT NULL
-             ORDER BY starts_at DESC LIMIT $1",
-        )
-        .bind(RECORD_RACES)
-        .fetch_all(&self.db)
-        .await?;
-        let results: Vec<Value> = rows
-            .iter()
-            .filter_map(|(r,)| serde_json::from_str(r).ok())
-            .collect();
-        let accounts = riders_in(&results);
-        let names: Vec<(i64, String)> = sqlx::query_as(
-            "SELECT id, display_name FROM accounts
-             WHERE id = ANY($1) AND display_name IS NOT NULL AND shown_on_airace_at IS NOT NULL",
-        )
-        .bind(&accounts)
-        .fetch_all(&self.db)
-        .await?;
-        let mut people: Vec<Value> = (names.into_iter())
-            .map(|(account, name)| {
-                let theirs = |l: &Value| l["account"].as_i64() == Some(account);
-                let mut record = record(&places(&results, theirs));
-                record["name"] = name.into();
+        let mut riders: Vec<Value> = (names.iter())
+            .map(|(&account, name)| {
+                let mut record = record(&places(&races, |l| l.account == Some(account)));
+                record["name"] = name.clone().into();
                 record
             })
             .collect();
@@ -870,8 +980,25 @@ impl Featured {
             let average = (r["average"].as_f64().unwrap_or(99.0) * 10.0) as u64;
             (std::cmp::Reverse((n("wins"), n("top3"))), average)
         };
-        people.sort_by_key(key);
-        Ok((records(&self.stable, &results), people))
+        riders.sort_by_key(key);
+        Ok(History {
+            stable: records(&self.stable, &races),
+            races,
+            results,
+            riders,
+        })
+    }
+
+    /// The display names of those of these accounts who agree to be shown.
+    async fn names(&self, accounts: Vec<i64>) -> Result<BTreeMap<i64, String>> {
+        let names: Vec<(i64, String)> = sqlx::query_as(
+            "SELECT id, display_name FROM accounts
+             WHERE id = ANY($1) AND display_name IS NOT NULL AND shown_on_airace_at IS NOT NULL",
+        )
+        .bind(&accounts)
+        .fetch_all(&self.db)
+        .await?;
+        Ok(names.into_iter().collect())
     }
 }
 
@@ -949,6 +1076,10 @@ pub fn spawn(featured: Arc<Featured>, mailer: Mailer, sites: Sites, game: GameHa
             if !cleaned {
                 if let Err(e) = featured.keep_stable().await {
                     warn!("the stable not written down: {e}");
+                    continue;
+                }
+                if let Err(e) = featured.keep_results().await {
+                    warn!("past results not written down: {e}");
                     continue;
                 }
                 match featured.void_missed(now - START_GRACE_S, true).await {
@@ -1114,6 +1245,26 @@ pub async fn consent(
     Ok(reply(
         StatusCode::OK,
         json!({ "agreed": body.agree, "seat": seat }),
+    ))
+}
+
+/// `DELETE /featured/records`: your records on airace.fun, deleted for good;
+/// your consent is taken back with them. Answers like [`consent`].
+pub async fn delete_records(
+    State(app): State<AppState>,
+    SignedIn(account): SignedIn,
+) -> Result<Response, ApiError> {
+    let featured = &app.auth.featured;
+    let server = |e: sqlx::Error| {
+        warn!("deleting featured race records: {e}");
+        ApiError::Server
+    };
+    let now = now();
+    (featured.delete_records(account.id, now).await).map_err(server)?;
+    let seat = featured.seat_of(account.id, now).await.map_err(server)?;
+    Ok(reply(
+        StatusCode::OK,
+        json!({ "agreed": false, "seat": seat }),
     ))
 }
 
@@ -1351,7 +1502,7 @@ mod tests {
             .execute(&f.db)
             .await
             .unwrap();
-        f.forget();
+        f.forget_records();
         let s = f.schedule(NOON + EVERY + 900, Some(4)).await.unwrap();
         assert_eq!(s["riders"].as_array().unwrap().len(), 1);
         let lines = &s["results"][0]["lines"];
@@ -1513,18 +1664,94 @@ mod tests {
         assert_eq!(due.len(), 1);
         assert_eq!(due[0].starts_at_ms, (NOON + 2 * EVERY) * 1000);
         f.running(due[0].id).await.unwrap();
-        // A restart while it runs: it is void too.
+        // A restart while it runs: it is void too, seconds after its start.
         assert_eq!(
             f.void_missed(later + 600 - START_GRACE_S, false)
                 .await
                 .unwrap(),
             0
         );
-        assert_eq!(
-            f.void_missed(later + 600 - START_GRACE_S, true)
+        assert_eq!(f.void_missed(later - START_GRACE_S, true).await.unwrap(), 1);
+    }
+
+    #[tokio::test]
+    async fn a_deleted_account_leaves_no_name_behind() {
+        let f = schedule().await;
+        f.plan(NOON).await.unwrap();
+        let s = f.schedule(NOON, None).await.unwrap();
+        let first = s["races"][0]["id"].as_i64().unwrap();
+        for account in [1, 2] {
+            f.agree(account, NOON).await.unwrap();
+            f.take_seat(account, first, NOON).await.unwrap();
+        }
+        f.due(NOON + EVERY - 600).await.unwrap();
+        f.running(first).await.unwrap();
+        let delete = async |account: i64| {
+            sqlx::query("DELETE FROM accounts WHERE id = $1")
+                .bind(account)
+                .execute(&f.db)
                 .await
-                .unwrap(),
-            1
+                .unwrap();
+        };
+        delete(2).await; // while they ride
+        let line = |name: &str, horse, account: Option<i64>| ResultLine {
+            name: Some(name.into()),
+            bot: account.is_none(),
+            horse,
+            account,
+            finish: Some(400.0),
+            out: false,
+        };
+        let results = [
+            line("R1", None, Some(1)),
+            line("R2", None, Some(2)),
+            line("Ironhoof", Some(3), None),
+        ];
+        f.finish(first, &results).await.unwrap();
+        let s = f.schedule(NOON + EVERY + 900, None).await.unwrap();
+        let names = |s: &Value| -> Vec<Value> {
+            let lines = s["results"][0]["lines"].as_array().unwrap();
+            lines.iter().map(|l| l["name"].clone()).collect()
+        };
+        assert_eq!(names(&s), [json!("R1"), Value::Null, json!("Ironhoof")]);
+        delete(1).await;
+        f.forget_records();
+        let s = f.schedule(NOON + EVERY + 900, None).await.unwrap();
+        assert_eq!(names(&s), [Value::Null, Value::Null, json!("Ironhoof")]);
+        assert_eq!(s["riders"], json!([]));
+        assert_eq!(s["stable"][2]["form"], json!([3]), "places stay");
+        let (kept,): (String,) =
+            sqlx::query_as("SELECT field::text || results::text FROM featured_races WHERE id = $1")
+                .bind(first)
+                .fetch_one(&f.db)
+                .await
+                .unwrap();
+        assert!(
+            !kept.contains("\"R1\"") && !kept.contains("\"R2\""),
+            "{kept}"
+        );
+    }
+
+    #[tokio::test]
+    async fn results_without_rows_get_them_when_the_server_starts() {
+        let f = schedule().await;
+        sqlx::query(
+            r#"INSERT INTO featured_races (starts_at, laps, lap_km, seed, state, results) VALUES
+               (to_timestamp($1), 1, 3, 1, 'over',
+                '[{"horse": 3, "account": null}, {"horse": null, "account": 1}, {"horse": null, "account": 99}]')"#,
+        )
+        .bind(NOON)
+        .execute(&f.db)
+        .await
+        .unwrap();
+        for _ in 0..2 {
+            f.keep_results().await.unwrap();
+        }
+        let line = |horse, account| Finisher { horse, account };
+        let history = f.history(NOON).await.unwrap();
+        assert_eq!(
+            history.races,
+            [[line(Some(3), None), line(None, Some(1)), line(None, None)]]
         );
     }
 

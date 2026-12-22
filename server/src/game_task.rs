@@ -23,6 +23,7 @@ use gallop_shared::protocol::{
 use gallop_shared::rider::Input;
 use metrics::counter;
 use tokio::sync::{mpsc, oneshot};
+use tokio::task::JoinSet;
 use tokio::time::MissedTickBehavior;
 use tracing::{info, warn};
 
@@ -233,6 +234,7 @@ pub fn spawn_game(mut game: GameServer, config: &Config, saver: Option<Arc<Auth>
         outboxes: HashMap::new(),
         spectators: HashMap::new(),
         in_rooms: HashMap::new(),
+        news: JoinSet::new(),
         window: TickWindow::default(),
         prev_totals: stats.totals(),
         window_start: Instant::now(),
@@ -287,6 +289,8 @@ struct GameTask {
     spectators: HashMap<u64, mpsc::Sender<ServerMsg>>,
     /// Connections in race rooms by connection id.
     in_rooms: HashMap<u64, mpsc::Sender<ServerMsg>>,
+    /// Featured races' starts and results on their way to the database.
+    news: JoinSet<()>,
     window: TickWindow,
     prev_totals: Totals,
     window_start: Instant,
@@ -341,6 +345,7 @@ impl GameTask {
             {
                 let (_, _, done) = self.stopping.take().expect("stopping");
                 self.hand_over().await;
+                written(&mut self.news, NEWS_WAIT).await;
                 let _ = done.send(());
                 break;
             }
@@ -584,8 +589,9 @@ impl GameTask {
             return;
         }
         let featured = auth.featured.clone();
+        while self.news.try_join_next().is_some() {} // those done
         // Tried again for a few minutes, should the database be away.
-        tokio::spawn(async move {
+        self.news.spawn(async move {
             for id in started {
                 for tried in 1..=TRIES {
                     match featured.running(id).await {
@@ -772,6 +778,18 @@ impl GameTask {
 /// this far apart.
 const TRIES: u32 = 12;
 const TRY_AGAIN: Duration = Duration::from_secs(15);
+/// A stopping server waits this long for them (docker-compose.yml's
+/// `stop_grace_period` leaves a minute after the races on). Without its
+/// results a race would be void: its bets given back, not paid.
+const NEWS_WAIT: Duration = Duration::from_secs(20);
+
+/// Waits until everything in `news` is written down, `limit` at most.
+async fn written(news: &mut JoinSet<()>, limit: Duration) {
+    let all = async { while news.join_next().await.is_some() {} };
+    if tokio::time::timeout(limit, all).await.is_err() {
+        warn!("stopping without a featured race's results: the database is away");
+    }
+}
 
 /// Now, ms since 1970.
 fn now_ms() -> i64 {
@@ -784,4 +802,26 @@ fn new_token() -> SessionToken {
     let mut token = [0; 16];
     getrandom::fill(&mut token).expect("no OS randomness");
     token
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[tokio::test(start_paused = true)]
+    async fn a_stopping_server_waits_for_results_but_not_for_ever() {
+        let (tx, rx) = oneshot::channel();
+        let mut news = JoinSet::new();
+        news.spawn(async move {
+            tokio::time::sleep(Duration::from_secs(3)).await;
+            let _ = tx.send(());
+        });
+        written(&mut news, NEWS_WAIT).await;
+        assert!(rx.await.is_ok(), "written down before it returned");
+
+        news.spawn(std::future::pending());
+        let since = tokio::time::Instant::now();
+        written(&mut news, NEWS_WAIT).await;
+        assert_eq!(since.elapsed(), NEWS_WAIT);
+    }
 }

@@ -29,3 +29,5 @@ tower-service = "0.3"
 [dev-dependencies]
 futures-util = { version = "0.3", default-features = false, features = ["sink"] }
 tokio-tungstenite = "0.30"
+# Paused time in tests.
+tokio = { version = "1", features = ["test-util"] }

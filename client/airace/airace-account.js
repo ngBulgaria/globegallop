@@ -7,7 +7,7 @@
 
 import { api } from "/js/account.js";
 import { askOtherSite, siteName } from "/js/handoff.js";
-import { betsAccount } from "/airace/bets.js";
+import { betsAccount, betsDeleted } from "/airace/bets.js";
 import { personLink } from "/airace/records.js";
 
 const $ = (id) => document.getElementById(id);
@@ -124,6 +124,23 @@ async function setShown(agree) {
   render();
 }
 
+/// Deletes the records for good (the switch only hides them).
+async function deleteRecords() {
+  if (
+    !confirm(
+      "Delete your airace.fun records for good? Your featured-race record and your finished bets are deleted and can't be brought back, your name leaves airace.fun, and a seat you hold in a featured race whose seats are still open is given up. Your account, coins and open bets stay.",
+    )
+  ) {
+    return;
+  }
+  const r = await api("DELETE", "/featured/records");
+  if (!r.ok) return message(errorText(r));
+  state = { ...state, shown_on_airace: false };
+  message("Your airace.fun records are deleted.", true);
+  render();
+  betsDeleted();
+}
+
 const onEnter = (el, fn) =>
   el.addEventListener("keydown", (e) => {
     if (e.key === "Enter") {
@@ -137,6 +154,7 @@ $("acct-send").addEventListener("click", sendCode);
 $("acct-verify").addEventListener("click", verify);
 $("acct-logout").addEventListener("click", logout);
 $("acct-airace").addEventListener("change", () => setShown($("acct-airace").checked));
+$("acct-airace-delete").addEventListener("click", deleteRecords);
 onEnter($("acct-email"), sendCode);
 onEnter($("acct-code"), verify);
 load();

@@ -86,6 +86,8 @@ export const app = {
 
   /// Watching others ("Spectate") rather than riding (watch.js).
   watchMode: false,
+  /// The broadcast's frame is scrolled out of sight (tv.js).
+  unseen: false,
   /// Following the leader automatically (else a rider picked with ◀ ▶).
   watchAuto: true,
   /// The rider picked by name: { id, name, until (ms), seen }. Kept until

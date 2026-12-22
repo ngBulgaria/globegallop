@@ -9,10 +9,12 @@
 import { app, $, options } from "./app.js";
 import { typing } from "./input.js";
 
-/// Tells the page around us (airace.fun's, the same site) that the race is over.
-function over() {
+/// Out of the room (room.js): tells the page around us (airace.fun's, the same
+/// site) that the race is over, or that we lost it (`again`: worth another try).
+export function tvEnded(again) {
+  if (!options.tv) return;
   $("tv-over").hidden = false;
-  if (window.parent !== window) window.parent.postMessage({ type: "tv-over" }, location.origin);
+  if (window.parent !== window) window.parent.postMessage({ type: "tv-over", again }, location.origin);
 }
 
 function renderCams() {
@@ -40,10 +42,13 @@ export function setupTv() {
     else if (["1", "2", "3"].includes(e.key)) pick(String(Number(e.key) - 1));
   });
   renderCams();
-  // Out of the room (the race is over and its room closed): the menu has
-  // moved to another page.
+  // Scrolled out of sight on the page around us: nothing is drawn.
+  new IntersectionObserver((seen) => {
+    app.unseen = !seen.at(-1).isIntersecting;
+  }).observe(document.documentElement);
+  // Opened without a race, or moved to another page.
   const check = () => {
-    if (!location.hash.startsWith("#race=")) over();
+    if (!location.hash.startsWith("#race=")) tvEnded(false);
   };
   addEventListener("hashchange", check);
   addEventListener("popstate", check);

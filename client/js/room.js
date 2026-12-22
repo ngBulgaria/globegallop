@@ -22,6 +22,7 @@ import { resetClock } from "./loop.js";
 import { closePage, openPage, pageOpen } from "./menu.js";
 import { nameFor } from "./names.js";
 import { endGame } from "./quit.js";
+import { tvEnded } from "./tv.js";
 import { updateRequired } from "./updates.js";
 import { useGame } from "./world.js";
 
@@ -245,6 +246,7 @@ function endRoom(why) {
   else message = text;
   if (pageOpen("room")) closePage(featuredRoom ? "featured" : "race");
   else render();
+  tvEnded(why === "lost" || why === "unreachable");
 }
 
 /// The room page opens, from a link, the list or a reload (or we made the

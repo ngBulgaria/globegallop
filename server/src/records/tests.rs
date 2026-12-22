@@ -244,3 +244,65 @@ async fn a_horse_page_has_its_settings_and_places_race_by_race() {
     );
     assert!(f.horse_page(99).await.unwrap().is_none());
 }
+
+#[tokio::test]
+async fn deleted_records_are_gone_for_good_and_the_coins_stay() {
+    let (f, first, second) = schedule().await;
+    for account in [1, 2] {
+        f.take_seat(account, first, NOON).await.unwrap();
+    }
+    bet(&f, 3, first, Kind::Win, &["h5"], 100).await;
+    bet(&f, 2, second, Kind::Win, &["h5"], 50).await; // still open below
+    let own = f.odds(first, Some(1), NOON).await.unwrap().unwrap()["own"].clone();
+    bet(&f, 1, first, Kind::Win, &[own.as_str().unwrap()], 100).await;
+    run(&f, first, START - 600, &[person(1), person(2), horse(5)]).await;
+    f.take_seat(1, second, START).await.unwrap();
+    bet(&f, 3, second, Kind::Win, &["h5"], 30).await;
+    let coins = async |account: i64| -> (i64, i64) {
+        sqlx::query_as(
+            "SELECT coins, (SELECT sum(amount) FROM ledger WHERE account_id = $1)::bigint
+             FROM wallets WHERE account_id = $1",
+        )
+        .bind(account)
+        .fetch_one(&f.db)
+        .await
+        .unwrap()
+    };
+    let (won, lost) = (coins(1).await, coins(3).await);
+    assert!(won.0 > 1000, "{won:?}");
+
+    let later = START + 60;
+    f.delete_records(1, later).await.unwrap();
+    f.delete_records(3, later).await.unwrap();
+    assert_eq!((coins(1).await, coins(3).await), (won, lost));
+    assert_eq!(f.seat_of(1, later).await.unwrap(), None, "seat given up");
+    let left: Vec<(i64, String)> =
+        sqlx::query_as("SELECT account_id, state FROM bets ORDER BY account_id")
+            .fetch_all(&f.db)
+            .await
+            .unwrap();
+    assert_eq!(left, [(2, "open".into()), (3, "open".into())]);
+
+    // Agreeing again brings nothing back; the others' places are as before.
+    f.agree(1, later).await.unwrap();
+    let s = f.schedule(later, None).await.unwrap();
+    let riders = s["riders"].as_array().unwrap();
+    assert_eq!(riders.len(), 1);
+    assert_eq!(
+        (&riders[0]["name"], &riders[0]["form"]),
+        (&json!("R2"), &json!([2]))
+    );
+    let lines = s["results"][0]["lines"].as_array().unwrap();
+    let names: Vec<&Value> = lines.iter().map(|l| &l["name"]).collect();
+    assert_eq!(names[..2], [&Value::Null, &json!("R2")]);
+    let (kept,): (i64,) = sqlx::query_as(
+        "SELECT (SELECT count(*) FROM featured_races r, json_array_elements(r.results) l WHERE l->>'account' = '1')
+              + (SELECT count(*) FROM featured_races r, json_array_elements(r.field->'seats') s WHERE s->>'account' = '1')
+              + (SELECT count(*) FROM featured_seats WHERE account_id = 1)
+              + (SELECT count(*) FROM featured_results WHERE account_id = 1)",
+    )
+    .fetch_one(&f.db)
+    .await
+    .unwrap();
+    assert_eq!(kept, 0);
+}

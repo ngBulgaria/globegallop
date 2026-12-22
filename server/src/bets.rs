@@ -23,7 +23,7 @@ use axum::extract::{Query, State};
 use axum::http::StatusCode;
 use axum::response::Response;
 use gallop_shared::tuning::{
-    BET_MARGIN, BET_START_COINS, BET_TOPUP_COINS, FEATURED_HORSES, FEATURED_SEATS,
+    BET_FORM_RACES, BET_MARGIN, BET_START_COINS, BET_TOPUP_COINS, FEATURED_HORSES, FEATURED_SEATS,
 };
 use serde::Deserialize;
 use serde_json::{Value, json};
@@ -32,7 +32,7 @@ use tracing::warn;
 
 use crate::AppState;
 use crate::api_error::{ApiError, reply};
-use crate::featured::{Featured, last_out, make_way, now, places, turn};
+use crate::featured::{Featured, History, last_out, make_way, now, places, turn};
 use crate::odds::{self, Kind, Outcome};
 use crate::race_run::ResultLine;
 use crate::request::SignedIn;
@@ -211,6 +211,31 @@ async fn pay(conn: &mut PgConnection, paid: &[Paid], now: i64) -> Result<()> {
     Ok(())
 }
 
+/// Deletes `account`'s settled bets, their ledger rows with them. The coins
+/// stay: what those bets won or lost goes into the ledger's first row, so it
+/// still adds up to the wallet.
+pub(crate) async fn delete_settled(conn: &mut PgConnection, account: i64) -> Result<()> {
+    // Locked: no bet is placed or settled meanwhile.
+    sqlx::query("SELECT coins FROM wallets WHERE account_id = $1 FOR UPDATE")
+        .bind(account)
+        .execute(&mut *conn)
+        .await?;
+    sqlx::query("DELETE FROM bets WHERE account_id = $1 AND state <> 'open'")
+        .bind(account)
+        .execute(&mut *conn)
+        .await?;
+    sqlx::query(
+        "UPDATE ledger SET amount = amount
+             + (SELECT coins FROM wallets WHERE account_id = $1)
+             - (SELECT sum(amount) FROM ledger WHERE account_id = $1)
+         WHERE account_id = $1 AND reason = 'start'",
+    )
+    .bind(account)
+    .execute(&mut *conn)
+    .await?;
+    Ok(())
+}
+
 /// Coins into (or, negative, out of) a wallet, and the ledger's row.
 async fn add_coins(
     conn: &mut PgConnection,
@@ -374,9 +399,24 @@ async fn wallet(conn: &mut PgConnection, account: i64, now: i64) -> Result<i64> 
     Ok(BET_TOPUP_COINS)
 }
 
+/// Each runner's strength from its places in the last featured races.
+fn strengths(history: &History, runners: &[Runner]) -> Vec<f64> {
+    let races = &history.races[..history.races.len().min(BET_FORM_RACES)];
+    let strength = |r: &Runner| {
+        odds::strength(&places(races, |l| match (r.horse, r.account) {
+            (Some(n), _) => l.horse == Some(n),
+            (None, Some(a)) => l.account == Some(a),
+            _ => false,
+        }))
+    };
+    runners.iter().map(strength).collect()
+}
+
 impl Featured {
-    /// `race` as bets see it (its row shared-locked with `lock`, so the field
-    /// isn't fixed and the race doesn't start meanwhile); `None`: no such race.
+    /// `race` as bets see it (its row locked with `lock`, so the field isn't
+    /// fixed and the race doesn't start meanwhile, and bets on it are taken
+    /// one after the other: each sees what the one before did to the
+    /// coefficients); `None`: no such race.
     async fn bet_field(
         &self,
         conn: &mut PgConnection,
@@ -386,7 +426,7 @@ impl Featured {
     ) -> Result<Option<BetField>> {
         let row: Option<(i64, String, Option<String>)> = sqlx::query_as(if lock {
             "SELECT extract(epoch FROM starts_at)::bigint, state, field::text
-             FROM featured_races WHERE id = $1 FOR SHARE"
+             FROM featured_races WHERE id = $1 FOR NO KEY UPDATE"
         } else {
             "SELECT extract(epoch FROM starts_at)::bigint, state, field::text
              FROM featured_races WHERE id = $1"
@@ -456,34 +496,11 @@ impl Featured {
         }))
     }
 
-    /// Each runner's strength from its places in the last featured races.
-    async fn strengths(&self, conn: &mut PgConnection, runners: &[Runner]) -> Result<Vec<f64>> {
-        let rows: Vec<(String,)> = sqlx::query_as(
-            "SELECT results::text FROM featured_races WHERE state = 'over' AND results IS NOT NULL
-             ORDER BY starts_at DESC LIMIT $1",
-        )
-        .bind(gallop_shared::tuning::BET_FORM_RACES as i64)
-        .fetch_all(&mut *conn)
-        .await?;
-        let results: Vec<Value> = (rows.iter())
-            .filter_map(|(r,)| serde_json::from_str(r).ok())
-            .collect();
-        let strength = |r: &Runner| {
-            let theirs = |l: &Value| match (r.horse, r.account) {
-                (Some(n), _) => l["horse"].as_u64() == Some(n as u64),
-                (None, Some(a)) => l["account"].as_i64() == Some(a),
-                _ => false,
-            };
-            odds::strength(&places(&results, theirs))
-        };
-        Ok(runners.iter().map(strength).collect())
-    }
-
     /// The coefficient (hundredths) for a bet of `kind` on `picks` in this
     /// field, by `seat` (the bettor's seat in the race, if they ride in it).
     async fn quote(
-        &self,
         conn: &mut PgConnection,
+        history: &History,
         race: i64,
         field: &BetField,
         kind: Kind,
@@ -505,7 +522,7 @@ impl Featured {
                 return Err(BetError::OwnOnly);
             }
         }
-        let strengths = self.strengths(conn, &field.runners).await?;
+        let strengths = strengths(history, &field.runners);
         let chance = odds::chance(kind, &strengths, &index);
         let (owed,): (i64,) = sqlx::query_as(
             "SELECT coalesce(sum(stake * coef_x100 / 100), 0)::bigint FROM bets
@@ -539,6 +556,8 @@ impl Featured {
         picks: &[String],
         now: i64,
     ) -> Result<u32, BetError> {
+        // Before a connection is taken: it may need one itself.
+        let history = self.history(now).await?;
         let mut conn = self.db.acquire().await?;
         let field = self.bet_field(&mut conn, race, now, false).await?;
         let field = field.filter(|f| f.open).ok_or(BetError::Closed)?;
@@ -546,7 +565,7 @@ impl Featured {
             Some(account) => Self::seat_in(&mut conn, race, account).await?,
             None => None,
         };
-        self.quote(&mut conn, race, &field, kind, picks, seat).await
+        Self::quote(&mut conn, &history, race, &field, kind, picks, seat).await
     }
 
     /// Takes a bet of `stake` coins at the coefficient of now, unless that is
@@ -563,12 +582,14 @@ impl Featured {
         seen: Option<u32>,
         now: i64,
     ) -> Result<(i64, u32, i64), BetError> {
+        // Before a connection is taken: it may need one itself.
+        let history = self.history(now).await?;
         let mut tx = self.db.begin().await?;
         // The race first, then the wallet: the order settlements take them in.
         let field = self.bet_field(&mut tx, race, now, true).await?;
         let field = field.filter(|f| f.open).ok_or(BetError::Closed)?;
         let seat = Self::seat_in(&mut tx, race, account).await?;
-        let coef = self.quote(&mut tx, race, &field, kind, picks, seat).await?;
+        let coef = Self::quote(&mut tx, &history, race, &field, kind, picks, seat).await?;
         if seen.is_some_and(|seen| seen > coef) {
             return Err(BetError::OddsChanged(coef));
         }
@@ -602,11 +623,13 @@ impl Featured {
     /// The odds of a race: who rides, each one's Win and Top 3 coefficients,
     /// whether bets are taken, and the bettor's own runner if they ride in it.
     pub async fn odds(&self, race: i64, account: Option<i64>, now: i64) -> Result<Option<Value>> {
+        // Before a connection is taken: it may need one itself.
+        let history = self.history(now).await?;
         let mut conn = self.db.acquire().await?;
         let Some(field) = self.bet_field(&mut conn, race, now, false).await? else {
             return Ok(None);
         };
-        let strengths = self.strengths(&mut conn, &field.runners).await?;
+        let strengths = strengths(&history, &field.runners);
         let owed: Vec<(String, String, i64)> = sqlx::query_as(
             "SELECT kind, picks[1], sum(stake * coef_x100 / 100)::bigint FROM bets
              WHERE race_id = $1 AND state = 'open' AND kind IN ('win', 'top3') GROUP BY kind, picks[1]",
