@@ -168,6 +168,7 @@ async fn handshake(
         RiderAccount {
             name: None,
             account: None,
+            shown: false,
         }
     } else {
         match app.auth.rider(account_token, name).await {
@@ -287,6 +288,7 @@ async fn enter_room(
         token: request.token,
         name: request.rider.name,
         account: request.rider.account,
+        shown: request.rider.shown,
         address,
         conn,
         outbox: tx,

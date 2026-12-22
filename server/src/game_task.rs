@@ -61,6 +61,8 @@ pub(crate) enum Command {
         /// Display name, already checked.
         name: Option<String>,
         account: Option<SavedAccount>,
+        /// They agreed to be shown on airace.fun.
+        shown: bool,
         address: IpAddr,
         conn: u64,
         outbox: mpsc::Sender<ServerMsg>,
@@ -102,6 +104,12 @@ pub(crate) enum Command {
     },
     /// The featured race whose field is fixed: its room opens (once).
     Featured(FeaturedRace),
+    /// The name an account goes by in the featured race's room and race from
+    /// now on; none: they no longer agree to be shown.
+    ShowInFeatured {
+        account: i64,
+        name: Option<String>,
+    },
     /// Saves every signed-in player's progress now and answers when the
     /// writes are done.
     SaveProgress(oneshot::Sender<()>),
@@ -147,6 +155,12 @@ impl Listing {
 }
 
 impl GameHandle {
+    /// See [`Command::ShowInFeatured`].
+    pub(crate) async fn show_in_featured(&self, account: i64, name: Option<String>) {
+        let show = Command::ShowInFeatured { account, name };
+        let _ = self.commands.send(show).await;
+    }
+
     /// Saves every signed-in player's progress (connected or within the
     /// reconnect grace) and waits for the writes. Call on shutdown, so a
     /// deploy doesn't lose what was ridden since the last periodic save.
@@ -445,6 +459,7 @@ impl GameTask {
                 token,
                 name,
                 account,
+                shown,
                 address,
                 conn,
                 outbox,
@@ -457,6 +472,7 @@ impl GameTask {
                     new_token: new_token(),
                     name,
                     account,
+                    shown,
                     address: Some(address),
                     conn,
                 };
@@ -513,6 +529,7 @@ impl GameTask {
                 self.stopping = Some((Instant::now(), wait, done));
             }
             Command::Featured(race) => self.rooms.feature(race),
+            Command::ShowInFeatured { account, name } => self.rooms.show(account, name),
             Command::SaveProgress(done) => {
                 let mut progress = self.game.progress_to_save();
                 progress.extend(self.rooms.progress_to_save(true));

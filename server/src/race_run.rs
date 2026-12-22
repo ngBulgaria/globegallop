@@ -189,6 +189,24 @@ impl RaceRun {
         }
     }
 
+    /// The player with this account goes by `name` from now on; everyone is
+    /// told again.
+    pub(crate) fn rename(&mut self, account: i64, name: Option<String>) {
+        let theirs = self.accounts.iter().find(|&(_, &a)| a == account);
+        let Some((&id, _)) = theirs else { return };
+        match name {
+            Some(n) => self.names.insert(id, n),
+            None => self.names.remove(&id),
+        };
+        for p in self
+            .players
+            .values_mut()
+            .chain(self.spectators.values_mut())
+        {
+            p.told.remove(&id);
+        }
+    }
+
     /// This member spectates the race.
     pub(crate) fn spectate(&mut self, id: u32) {
         self.spectators.insert(id, Player::default());

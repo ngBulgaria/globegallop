@@ -4,6 +4,10 @@
 //! the game. It sets the sender of the emails a request causes, and where an
 //! account is handed over to ([`crate::auth`]'s hand-off). Links are built from
 //! the configured host names, never from what a request claims.
+//!
+//! The second site is optional: with a real `DOMAIN` and no `AIRACE_DOMAIN` (or
+//! still the `airace.localhost` of development) there is only the game, and
+//! nothing links to another site.
 
 use axum::http::{HeaderMap, header};
 
@@ -13,41 +17,45 @@ pub enum Site {
     Airace,
 }
 
-impl Site {
-    pub fn other(self) -> Site {
-        match self {
-            Site::Game => Site::Airace,
-            Site::Airace => Site::Game,
-        }
-    }
-}
-
 #[derive(Debug, Clone)]
 pub struct Sites {
     game: String,
-    airace: String,
+    airace: Option<String>,
 }
 
 impl Sites {
     /// From the two host names (lowercase, no port).
     pub fn new(game: &str, airace: &str) -> Self {
+        let (game, airace) = (game.to_ascii_lowercase(), airace.to_ascii_lowercase());
+        let local = |host: &str| host == "localhost" || host.ends_with(".localhost");
+        let set = !airace.is_empty() && airace != game && (local(&game) || !local(&airace));
         Self {
-            game: game.to_ascii_lowercase(),
-            airace: airace.to_ascii_lowercase(),
+            game,
+            airace: set.then_some(airace),
         }
     }
 
     pub fn host(&self, site: Site) -> &str {
-        match site {
-            Site::Game => &self.game,
-            Site::Airace => &self.airace,
+        match (site, &self.airace) {
+            (Site::Airace, Some(airace)) => airace,
+            _ => &self.game,
         }
+    }
+
+    /// The other site than the one a request came to, if there are two.
+    pub fn other(&self, headers: &HeaderMap) -> Option<Site> {
+        self.airace.as_ref()?;
+        Some(match self.of(headers) {
+            Site::Game => Site::Airace,
+            Site::Airace => Site::Game,
+        })
     }
 
     /// The site a host name (a port after it is fine) belongs to.
     pub fn of_host(&self, host: &str) -> Site {
         let name = host.rsplit_once(':').map_or(host, |(name, _)| name);
-        if name.eq_ignore_ascii_case(&self.airace) {
+        let airace = self.airace.as_deref();
+        if airace.is_some_and(|a| name.eq_ignore_ascii_case(a)) {
             Site::Airace
         } else {
             Site::Game
@@ -120,6 +128,9 @@ mod tests {
         );
         assert_eq!(sites.of_origin("https://globegallop.fun"), Site::Game);
 
+        assert_eq!(sites.other(&headers), Some(Site::Game));
+        assert_eq!(sites.other(&asked("globegallop.fun")), Some(Site::Airace));
+
         // Development: both on the same port.
         let headers = asked("airace.localhost:8080");
         assert_eq!(dev.of(&headers), Site::Airace);
@@ -131,5 +142,16 @@ mod tests {
             dev.origin(Site::Airace, &asked("localhost:8080/x"), false),
             "http://airace.localhost"
         );
+    }
+
+    #[test]
+    fn the_second_site_is_optional() {
+        for airace in ["", "airace.localhost", "my.example"] {
+            let sites = Sites::new("my.example", airace);
+            assert_eq!(sites.other(&asked("my.example")), None, "{airace:?}");
+            assert_eq!(sites.of(&asked("airace.localhost")), Site::Game);
+        }
+        let dev = Sites::new("localhost", "airace.localhost");
+        assert_eq!(dev.other(&asked("localhost:8080")), Some(Site::Airace));
     }
 }

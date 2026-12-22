@@ -1288,6 +1288,8 @@ pub async fn consent(
     } else {
         featured.withdraw(account.id, now).await.map_err(server)?;
     }
+    let name = account.name.filter(|_| body.agree);
+    app.game.show_in_featured(account.id, name).await;
     let seat = featured.seat_of(account.id, now).await.map_err(server)?;
     Ok(reply(
         StatusCode::OK,
@@ -1308,6 +1310,7 @@ pub async fn delete_records(
     };
     let now = now();
     (featured.delete_records(account.id, now).await).map_err(server)?;
+    app.game.show_in_featured(account.id, None).await;
     let seat = featured.seat_of(account.id, now).await.map_err(server)?;
     Ok(reply(
         StatusCode::OK,
