@@ -229,6 +229,14 @@ impl Horse {
         SETTINGS.iter().filter(|s| s.strategy == self.strategy)
     }
 
+    /// Every setting of its strategy with its value, those the file leaves
+    /// out too.
+    pub fn settings_in_full(&self) -> BTreeMap<&'static str, f32> {
+        self.settings_known()
+            .map(|s| (s.key, self.get(s.key)))
+            .collect()
+    }
+
     fn setting(&self, key: &str) -> Option<&'static Setting> {
         self.settings_known().find(|s| s.key == key)
     }

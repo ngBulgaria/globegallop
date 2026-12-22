@@ -25,8 +25,10 @@ make() {
   local to="$dir/$1" keep_days="$2" name
   name="gallop-$(date -u +%F_%H%M%S).dump"
   mkdir -p "$to"
-  # Seat reminders hold email addresses for minutes, hand-offs sign-ins for a minute: never in a backup.
-  if ! pg_dump -Fc --exclude-table-data=seat_reminders --exclude-table-data=handoffs -f "$to/.part" || ! pg_restore --list "$to/.part" >/dev/null; then
+  # Seat reminders hold email addresses for minutes, hand-offs sign-ins for a minute, recordings how people rode for a
+  # day: never in a backup.
+  if ! pg_dump -Fc --exclude-table-data=seat_reminders --exclude-table-data=handoffs \
+    --exclude-table-data=featured_recordings -f "$to/.part" || ! pg_restore --list "$to/.part" >/dev/null; then
     rm -f "$to/.part"
     log "FAILED ($1)"
     return 1

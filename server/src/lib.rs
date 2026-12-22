@@ -26,6 +26,7 @@ pub mod serve;
 pub mod sites;
 pub mod stable;
 pub mod stats;
+mod summary;
 pub mod sw;
 #[doc(hidden)]
 pub mod test_db;

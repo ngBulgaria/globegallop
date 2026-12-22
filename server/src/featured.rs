@@ -28,6 +28,7 @@ use axum::Json;
 use axum::extract::{Query, State};
 use axum::http::{HeaderMap, StatusCode};
 use axum::response::Response;
+use gallop_shared::golden::RIDING;
 use gallop_shared::race::RaceRules;
 use gallop_shared::tuning::{
     FEATURED_AHEAD, FEATURED_EVERY_S, FEATURED_FIELD_FIXED_S, FEATURED_HORSES, FEATURED_KM_MAX,
@@ -48,7 +49,7 @@ use crate::fresh::Fresh;
 use crate::game_task::{Command, GameHandle};
 use crate::locks::lock;
 use crate::mail::Mailer;
-use crate::race_run::ResultLine;
+use crate::race_run::{RaceRecord, ResultLine};
 use crate::request::{Client, SignedIn};
 use crate::rooms::featured_code;
 use crate::sites::Sites;
@@ -76,6 +77,9 @@ const PAST_PAGE: i64 = 20;
 /// the last few it ran.
 const RECORD_RACES: i64 = 500;
 const FORM_RACES: usize = 5;
+
+/// Races whose recording is kept to be ridden again (M36): a full day of them.
+const RECORDINGS: i64 = (24 * 3600) / FEATURED_EVERY_S;
 
 /// Who came in at a place: a horse (its number) or a person (their account;
 /// neither: the account is gone).
@@ -584,6 +588,38 @@ impl Featured {
         self.forget_records();
         info!(race = id, "featured race over");
         Ok(())
+    }
+
+    /// What is kept of a race beside its results (M36): how it went, for good,
+    /// and the recording, while it is one of the last [`RECORDINGS`].
+    pub(crate) async fn keep_record(&self, id: i64, record: &RaceRecord) -> Result<()> {
+        let mut tx = self.db.begin().await?;
+        sqlx::query(
+            "INSERT INTO featured_summaries (race_id, summary) VALUES ($1, $2::json)
+             ON CONFLICT (race_id) DO NOTHING",
+        )
+        .bind(id)
+        .bind(&record.summary)
+        .execute(&mut *tx)
+        .await?;
+        sqlx::query(
+            "INSERT INTO featured_recordings (race_id, riding, data) VALUES ($1, $2, $3)
+             ON CONFLICT (race_id) DO NOTHING",
+        )
+        .bind(id)
+        .bind(RIDING as i64)
+        .bind(&record.recording)
+        .execute(&mut *tx)
+        .await?;
+        sqlx::query(
+            "DELETE FROM featured_recordings WHERE race_id NOT IN (
+                 SELECT c.race_id FROM featured_recordings c JOIN featured_races r ON r.id = c.race_id
+                 ORDER BY r.starts_at DESC LIMIT $1)",
+        )
+        .bind(RECORDINGS)
+        .execute(&mut *tx)
+        .await?;
+        tx.commit().await
     }
 
     /// Takes a seat in a race whose seats are open, for somebody without a
@@ -1481,6 +1517,43 @@ mod tests {
         // Agreeing again: a seat may be taken again.
         f.agree(2, later).await.unwrap();
         f.take_seat(2, second, later).await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn every_summary_is_kept_and_the_last_days_recordings() {
+        let f = schedule().await;
+        let mut races: Vec<i64> = Vec::new();
+        for day in 0..2 {
+            f.plan(NOON + day * 24 * 3600).await.unwrap();
+        }
+        let rows: Vec<(i64,)> = sqlx::query_as("SELECT id FROM featured_races ORDER BY starts_at")
+            .fetch_all(&f.db)
+            .await
+            .unwrap();
+        races.extend(rows.iter().map(|r| r.0).take(RECORDINGS as usize + 3));
+        assert_eq!(races.len(), 51, "a day of races is 48");
+        for &id in &races {
+            let record = RaceRecord {
+                summary: format!(r#"{{"race": {id}}}"#),
+                recording: vec![id as u8, 0, 255],
+            };
+            f.keep_record(id, &record).await.unwrap();
+            f.keep_record(id, &record).await.unwrap(); // tried again
+        }
+        let (summaries,): (i64,) = sqlx::query_as("SELECT count(*) FROM featured_summaries")
+            .fetch_one(&f.db)
+            .await
+            .unwrap();
+        assert_eq!(summaries, 51);
+        let kept: Vec<(i64, i64, Vec<u8>)> = sqlx::query_as(
+            "SELECT race_id, riding, data FROM featured_recordings ORDER BY race_id",
+        )
+        .fetch_all(&f.db)
+        .await
+        .unwrap();
+        assert_eq!(kept.iter().map(|k| k.0).collect::<Vec<_>>(), races[3..]);
+        assert_eq!(kept[0].1 as u64, RIDING);
+        assert_eq!(kept[0].2, [races[3] as u8, 0, 255]);
     }
 
     #[tokio::test]
