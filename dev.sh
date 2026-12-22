@@ -40,7 +40,7 @@ fi
 export HANDOVER_FILE="${HANDOVER_FILE:-target/handover.json}"
 
 if $release; then
-  wasm-pack build shared --release --target web --out-dir ../client/pkg --no-pack -- --features wasm
+  wasm-pack build shared --profile wasm --target web --out-dir ../client/pkg --no-pack -- --features wasm
   exec cargo run --release -p gallop-server
 else
   wasm-pack build shared --dev --target web --out-dir ../client/pkg --no-pack -- --features wasm

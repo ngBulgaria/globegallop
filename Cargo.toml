@@ -14,6 +14,10 @@ opt-level = 3
 [profile.release]
 lto = "thin"
 
-# Smaller WASM output for the client.
-[profile.release.package.gallop-shared]
+# The client's WASM (wasm-pack --profile wasm): smaller, for the download. The
+# server runs the same code built for speed.
+[profile.wasm]
+inherits = "release"
+
+[profile.wasm.package.gallop-shared]
 opt-level = "s"

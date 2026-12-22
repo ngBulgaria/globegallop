@@ -220,7 +220,9 @@ export class Sky {
       side: THREE.BackSide,
       depthWrite: false,
     }));
-    this.dome.renderOrder = -10;
+    // Drawn after everything solid, so its costly pixels are worked out only
+    // where nothing covers it (the clouds, see-through, come after it anyway).
+    this.dome.renderOrder = 10;
     this.dome.frustumCulled = false;
     this.group.add(this.dome);
 

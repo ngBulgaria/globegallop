@@ -10,7 +10,7 @@
 import {
   Game, clean_race_code, encode_hello, encode_room_leave, encode_room_quit_race,
   encode_room_ready, encode_room_remove, encode_room_settings, encode_room_sit_out,
-  encode_room_start, decode_server_msg,
+  encode_room_start, decode_server_msg, featured_horses,
 } from "../pkg/gallop_shared.js";
 import { app, $, options, KEYS, coarsePointer, UPDATING_MESSAGE } from "./app.js";
 import { CLOSE_REPLACED, openSocket } from "./connection.js";
@@ -373,7 +373,7 @@ function renderFeatured(view) {
   const watching = view.members.length - riders.length;
   $("room-settings").hidden = true;
   $("room-length").textContent = raceLength(view.laps, view.lap_km);
-  const horses = Math.max(0, 12 - riders.length);
+  const horses = Math.max(0, featured_horses() - riders.length);
   $("room-members").replaceChildren(
     ...riders.map((m) => memberRow(m, view, false)),
     ...(horses ? [botsRow(horses, "AI")] : []),

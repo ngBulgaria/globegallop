@@ -269,6 +269,9 @@ export class Renderer {
     this.boulders?.clear();
     for (const herd of this.herds?.values() ?? []) this.removeHerd(herd);
     this.herds?.clear();
+    // Rockets still flying just go: no explosion in the new world.
+    for (const { mesh } of this.rockets?.values() ?? []) this.scene.remove(mesh);
+    this.rockets?.clear();
     // Covered until it is built (see `uncover`), not popping up bit by bit.
     this.cover(false);
     this.world = world;

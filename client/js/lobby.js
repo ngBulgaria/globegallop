@@ -6,7 +6,7 @@
 import { clean_name } from "../pkg/gallop_shared.js";
 import { app, $, options, KEYS, coarsePointer, portraitPhone } from "./app.js";
 import { load, save, consent, setConsent } from "./storage.js";
-import { joinOrRideOffline } from "./connection.js";
+import { joinOrRideOffline, leaveOnline } from "./connection.js";
 import { formatKm } from "./format.js";
 import { refreshFeatured } from "./featured.js";
 import { resetRide, bests } from "./hud.js";
@@ -24,9 +24,24 @@ let nameProblem = ""; // why the typed name can't be used ("": it can)
 export async function start(watch = false, target = null) {
   if (app.started || app.starting) return;
   app.starting = true;
+  try {
+    await join(watch, target);
+  } catch (err) {
+    if (!app.started) {
+      app.watchMode = false;
+      leaveOnline();
+      showLobby(); // to try again
+    }
+    throw err; // shown (loop.js)
+  } finally {
+    app.starting = false;
+  }
+}
+
+/// What `start` does, up to the game on the screen.
+async function join(watch, target) {
   app.sound.unlock(); // inside the tap/key, as browsers require
   if (!watch && (await saveName())) {
-    app.starting = false;
     openPage("profile"); // where the problem is shown
     return;
   }
@@ -42,14 +57,12 @@ export async function start(watch = false, target = null) {
   $("ride").disabled = true;
   $("watch").disabled = true;
   if (!(await turnedSideways())) {
-    app.starting = false;
     app.watchMode = false;
     showLobby();
     return;
   }
   $("start-msg").textContent = "Connecting…";
   await joinOrRideOffline();
-  app.starting = false;
   showGame();
   if (!app.watchMode) app.tips.start(app.rideStartedAt);
   // Server ids mean nothing offline, so only online.
