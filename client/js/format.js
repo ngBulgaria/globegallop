@@ -20,6 +20,12 @@ export function timeAway(s) {
   return t < 60 ? `${t} s` : `${Math.floor(t / 60)}:${String(t % 60).padStart(2, "0")}`;
 }
 
+/// A time in a race as a clock shows it: "0:05", "7:05".
+export function clockTime(s) {
+  const t = Math.round(s);
+  return `${Math.floor(t / 60)}:${String(t % 60).padStart(2, "0")}`;
+}
+
 /// "1st", "2nd", "3rd", "4th", ... "11th".
 export function ordinal(n) {
   const teen = n % 100 >= 11 && n % 100 <= 13;

@@ -6,7 +6,8 @@
 // horses, nothing else (game.css hides the rest, `html.tv`): the cameras,
 // whom to follow and the list of riders are on the page around it
 // (client/airace/watch.js), which is told how the race stands and says what
-// was picked. When the room is gone it hears that too.
+// was picked. When the room is gone it hears that too. A past race is
+// watched the same way, with #replay=ID or #highlights=ID (replay.js).
 
 import { app, $, options } from "./app.js";
 import { lapText, raceGap, timeAway } from "./format.js";
@@ -14,6 +15,7 @@ import { typing } from "./input.js";
 import { lookFor } from "./models.js";
 import { nameFor } from "./names.js";
 import { parseRace } from "./parse.js";
+import { openReplay, playReplay, replayAsked, replayState, setReplaySpeed, showMoment } from "./replay.js";
 import { watchPick, watchRider } from "./watch.js";
 
 const TELL_MS = 250;
@@ -57,6 +59,7 @@ function tellRace() {
       gap: raceGap(l, race.lines[0]),
       riding: l.finish === null && !l.out,
     })),
+    replay: replayState(),
   });
 }
 
@@ -69,12 +72,14 @@ function pickCamera(camera) {
 /// What was picked on the page around us.
 function heard(e) {
   if (e.origin !== location.origin || e.source !== window.parent) return;
-  const { type, camera, id } = e.data ?? {};
+  const { type, camera, id, playing, speed, moment } = e.data ?? {};
   if (type === "tv-camera") pickCamera(camera);
   else if (type === "tv-follow" && id === null) watchPick(0); // the leader
   else if (type === "tv-follow") {
     watchRider({ id, name: nameOf(id), bot: app.game.rider_is_bot(id) });
-  }
+  } else if (type === "tv-play") playReplay(playing);
+  else if (type === "tv-speed") setReplaySpeed(speed);
+  else if (type === "tv-moment") showMoment(moment);
 }
 
 export function setupTv() {
@@ -92,6 +97,10 @@ export function setupTv() {
   new IntersectionObserver((seen) => {
     app.unseen = !seen.at(-1).isIntersecting;
   }).observe(document.documentElement);
+  if (replayAsked()) {
+    openReplay().then((shown) => shown || tell({ type: "tv-gone" }));
+    return;
+  }
   // Opened without a race, or moved to another page.
   const check = () => {
     if (!location.hash.startsWith("#race=")) tvEnded(false);

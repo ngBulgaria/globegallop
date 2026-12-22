@@ -6,11 +6,12 @@
 //! kept with the [`RIDING`](crate::golden::RIDING) it was made under.
 
 use std::collections::BTreeMap;
+use std::sync::Arc;
 
 use serde::{Deserialize, Serialize};
 
 use crate::horses::Horse;
-use crate::race::RaceRules;
+use crate::race::{RaceRules, RaceView, countdown_ticks};
 use crate::ride::{Bots, Pressed, Ride};
 use crate::rider::Input;
 use crate::sim::Event;
@@ -92,7 +93,7 @@ impl Recording {
             ride: Ride::new(self.rules, self.seed, self.tick_rate, &people, &bots),
             at: people.iter().map(|&id| (id, (0, 0))).collect(),
             left: 0,
-            recording: self,
+            recording: Arc::new(self),
         }
     }
 }
@@ -101,7 +102,7 @@ impl Recording {
 #[derive(Debug, Clone)]
 pub struct Replay {
     pub ride: Ride,
-    recording: Recording,
+    recording: Arc<Recording>,
     /// Where each person's presses are read: which [`Held`], and how many of
     /// its ticks are used.
     at: BTreeMap<u32, (usize, u32)>,
@@ -133,9 +134,142 @@ impl Replay {
     }
 }
 
+/// A saved state every so many ticks (10 s): a jump rides on from the last
+/// one before it.
+const SAVE_EVERY: u64 = 200;
+
+/// A recorded race to be watched. It is ridden to its end once before it is
+/// shown ([`Playback::ready`]), to see that it ends as the real one did
+/// ([`Playback::result`]) and to have states to jump from.
+pub struct Playback {
+    /// The race as it is watched.
+    pub now: Replay,
+    /// The first ride through, until it is over.
+    ahead: Replay,
+    saved: Vec<Replay>,
+}
+
+impl Playback {
+    pub fn new(recording: Recording) -> Self {
+        let now = recording.replay();
+        Self {
+            ahead: now.clone(),
+            saved: vec![now.clone()],
+            now,
+        }
+    }
+
+    /// Rides up to `ticks` further ahead; `true` once the race is over there.
+    pub fn ready(&mut self, ticks: u32) -> bool {
+        for _ in 0..ticks {
+            if self.ahead.ride.race.over() {
+                break;
+            }
+            self.ahead.step();
+            if self.ahead.ride.sim.tick.is_multiple_of(SAVE_EVERY) {
+                self.saved.push(self.ahead.clone());
+            }
+        }
+        self.ahead.ride.race.over()
+    }
+
+    /// How the race ended (once it is `ready`).
+    pub fn result(&self) -> RaceView {
+        self.ahead.ride.race.view()
+    }
+
+    /// The next tick; once the race is over it stands still.
+    pub fn step(&mut self) -> Vec<Event> {
+        if self.now.ride.race.over() {
+            return Vec::new();
+        }
+        self.now.step()
+    }
+
+    /// Seconds from GO to where it is, and to where it was over.
+    pub fn time(&self) -> f64 {
+        self.seconds(self.now.ride.sim.tick)
+    }
+
+    pub fn length(&self) -> f64 {
+        self.seconds(self.ahead.ride.sim.tick)
+    }
+
+    fn seconds(&self, tick: u64) -> f64 {
+        let rate = self.now.recording.tick_rate;
+        (tick as f64 - countdown_ticks(rate) as f64) / rate.max(1) as f64
+    }
+
+    /// Jumps to `seconds` after GO (before it: on the grid), as far as the
+    /// race is ridden through.
+    pub fn jump(&mut self, seconds: f64) {
+        let rate = self.now.recording.tick_rate;
+        let tick = (seconds * rate as f64).round() + countdown_ticks(rate) as f64;
+        let tick = (tick.max(0.0) as u64).min(self.ahead.ride.sim.tick);
+        let before = self.saved.iter().rfind(|r| r.ride.sim.tick <= tick);
+        self.now = before.unwrap_or(&self.saved[0]).clone();
+        while self.now.ride.sim.tick < tick {
+            self.now.step();
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::horses::Strategy;
+
+    #[test]
+    fn a_playback_knows_the_end_first_and_jumps_there_and_back() {
+        let horse = |k: usize| Horse {
+            number: k as u32 + 1,
+            name: format!("Horse {k}"),
+            strategy: Strategy::ALL[k],
+            settings: BTreeMap::new(),
+        };
+        let horses = (0..6).map(horse).collect();
+        let mut recording = Recording::new(RaceRules::new(1, 3), 5, 20, &[9], horses);
+        for tick in 0..900 {
+            let brake = if tick == 700 { Input::BRAKE } else { 0 };
+            recording.press(
+                9,
+                (
+                    Input {
+                        steer: 5,
+                        buttons: brake,
+                    },
+                    None,
+                ),
+            );
+        }
+        recording.leave(900, 9);
+        // Ridden from start to end, each tick's riders.
+        let mut straight = recording.clone().replay();
+        let mut went = vec![format!("{:?}", straight.ride.sim.riders)];
+        while !straight.ride.race.over() {
+            straight.step();
+            went.push(format!("{:?}", straight.ride.sim.riders));
+        }
+        let mut p = Playback::new(recording);
+        assert_eq!(p.time(), -5.0, "on the grid");
+        while !p.ready(150) {}
+        assert_eq!(p.result(), straight.ride.race.view());
+        assert!((p.length() - ((went.len() - 1) as f64 / 20.0 - 5.0)).abs() < 1e-9);
+        assert_eq!(p.now.ride.sim.tick, 0, "still to be watched");
+        // Forth, back, over the leaving, onto a saved state, past both ends.
+        for t in [60.0, 12.35, 39.9, 40.1, 5.0, -5.0, -99.0, 1e9] {
+            p.jump(t);
+            let tick = ((t * 20.0) as i64 + 100).clamp(0, went.len() as i64 - 1) as usize;
+            assert_eq!(p.now.ride.sim.tick, tick as u64, "{t}");
+            assert_eq!(format!("{:?}", p.now.ride.sim.riders), went[tick], "{t}");
+        }
+        // And it rides on from there as it went.
+        p.jump(50.0);
+        for state in &went[1101..1200] {
+            p.step();
+            assert_eq!(&format!("{:?}", p.now.ride.sim.riders), state);
+        }
+    }
 
     #[test]
     fn presses_are_kept_in_runs_and_read_back_tick_by_tick() {

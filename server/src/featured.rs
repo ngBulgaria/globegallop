@@ -26,8 +26,8 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use axum::Json;
 use axum::extract::{Query, State};
-use axum::http::{HeaderMap, StatusCode};
-use axum::response::Response;
+use axum::http::{HeaderMap, StatusCode, header};
+use axum::response::{IntoResponse, Response};
 use gallop_shared::golden::RIDING;
 use gallop_shared::race::RaceRules;
 use gallop_shared::tuning::{
@@ -954,8 +954,9 @@ impl Featured {
 
     /// Page `page` (from 1; past the end: the last one) of the races that are
     /// over, latest first: each with the coins bet on it, by how many, and the
-    /// whole order (`mine`: `account`'s line). No account ids; people by their
-    /// display name now, while they agree to be shown.
+    /// whole order (`mine`: `account`'s line), and whether it can be watched
+    /// again (`replay`). No account ids; people by their display name now,
+    /// while they agree to be shown.
     pub async fn past(&self, page: u32, account: Option<i64>) -> Result<Value> {
         let (races,): (i64,) = sqlx::query_as(
             "SELECT count(*) FROM featured_races WHERE state = 'over' AND results IS NOT NULL",
@@ -963,10 +964,59 @@ impl Featured {
         .fetch_one(&self.db)
         .await?;
         let (page, pages, skip) = page_of(page, races, PAST_PAGE);
-        let done: Vec<(i64, i64, i32, i32, String, i64, i64)> = sqlx::query_as(
+        let races = self.races_over(None, skip, account).await?;
+        Ok(json!({ "page": page, "pages": pages, "races": races }))
+    }
+
+    /// Race `id`, over, as in [`Self::past`], with what its replay needs
+    /// (M36 B): the riders' ids in the race in place order (`ids`) and its
+    /// `highlights`. `None`: no such race, or it isn't over.
+    pub async fn replay(&self, id: i64, account: Option<i64>) -> Result<Option<Value>> {
+        let Some(mut race) = self.races_over(Some(id), 0, account).await?.pop() else {
+            return Ok(None);
+        };
+        let summary: Option<(String,)> =
+            sqlx::query_as("SELECT summary::text FROM featured_summaries WHERE race_id = $1")
+                .bind(id)
+                .fetch_optional(&self.db)
+                .await?;
+        let summary: Value = summary
+            .and_then(|(json,)| serde_json::from_str(&json).ok())
+            .unwrap_or_default();
+        let runners = summary["runners"].as_array().into_iter().flatten();
+        race["ids"] = runners.map(|r| r["id"].clone()).collect();
+        race["highlights"] = summary["highlights"].clone();
+        Ok(Some(race))
+    }
+
+    /// The recording of race `id`, if it is kept and the game still rides
+    /// the way it did.
+    pub async fn recording(&self, id: i64) -> Result<Option<Vec<u8>>> {
+        let data: Option<(Vec<u8>,)> = sqlx::query_as(
+            "SELECT data FROM featured_recordings WHERE race_id = $1 AND riding = $2",
+        )
+        .bind(id)
+        .bind(RIDING as i64)
+        .fetch_optional(&self.db)
+        .await?;
+        Ok(data.map(|(d,)| d))
+    }
+
+    /// Races that are over, latest first: a page of them from the `skip`th
+    /// on, or only `one`.
+    async fn races_over(
+        &self,
+        one: Option<i64>,
+        skip: i64,
+        account: Option<i64>,
+    ) -> Result<Vec<Value>> {
+        type Row = (i64, i64, i32, i32, String, i64, i64, bool);
+        let done: Vec<Row> = sqlx::query_as(
             "SELECT r.id, extract(epoch FROM r.starts_at)::bigint, r.laps, r.lap_km, r.results::text,
-                    coalesce(b.total, 0)::bigint, coalesce(b.bettors, 0)
+                    coalesce(b.total, 0)::bigint, coalesce(b.bettors, 0),
+                    EXISTS (SELECT 1 FROM featured_recordings c WHERE c.race_id = r.id AND c.riding = $4)
              FROM (SELECT * FROM featured_races WHERE state = 'over' AND results IS NOT NULL
+                   AND ($3::bigint IS NULL OR id = $3)
                    ORDER BY starts_at DESC LIMIT $1 OFFSET $2) r
              LEFT JOIN LATERAL (SELECT sum(stake) AS total, count(DISTINCT account_id) AS bettors
                    FROM bets WHERE race_id = r.id AND state <> 'refunded') b ON true
@@ -974,6 +1024,8 @@ impl Featured {
         )
         .bind(PAST_PAGE)
         .bind(skip)
+        .bind(one)
+        .bind(RIDING as i64)
         .fetch_all(&self.db)
         .await?;
         let lines_of = |json: &str| -> Vec<Value> {
@@ -981,14 +1033,23 @@ impl Featured {
             lines.as_array().cloned().unwrap_or_default()
         };
         let done: Vec<_> = (done.into_iter())
-            .map(|(id, at, laps, lap_km, json, total, bettors)| {
-                (id, at, laps, lap_km, lines_of(&json), total, bettors)
+            .map(|(id, at, laps, lap_km, json, total, bettors, replay)| {
+                (
+                    id,
+                    at,
+                    laps,
+                    lap_km,
+                    lines_of(&json),
+                    total,
+                    bettors,
+                    replay,
+                )
             })
             .collect();
         let people = (done.iter().flat_map(|r| &r.4)).filter_map(|l| l["account"].as_i64());
         let names = self.names(people.collect()).await?;
-        let races: Vec<Value> = (done.into_iter())
-            .map(|(id, at, laps, lap_km, lines, total, bettors)| {
+        let races = (done.into_iter())
+            .map(|(id, at, laps, lap_km, lines, total, bettors, replay)| {
                 let lines: Vec<Value> = (lines.iter())
                     .map(|l| {
                         json!({
@@ -1000,11 +1061,11 @@ impl Featured {
                     .collect();
                 json!({
                     "id": id, "starts_at_ms": at * 1000, "laps": laps, "lap_km": lap_km,
-                    "total": total, "bettors": bettors, "lines": lines,
+                    "total": total, "bettors": bettors, "lines": lines, "replay": replay,
                 })
             })
             .collect();
-        Ok(json!({ "page": page, "pages": pages, "races": races }))
+        Ok(races)
     }
 
     /// The past races, as last read.
@@ -1240,6 +1301,47 @@ pub async fn past(
         ApiError::Server
     })?;
     Ok(reply(StatusCode::OK, body))
+}
+
+#[derive(Deserialize)]
+pub struct RaceQuery {
+    pub race: i64,
+}
+
+/// `GET /featured/replay?race=`: a race that is over, with its highlights
+/// ([`Featured::replay`]).
+pub async fn replay(
+    State(app): State<AppState>,
+    client: Client,
+    signed_in: Option<SignedIn>,
+    Query(q): Query<RaceQuery>,
+) -> Result<Response, ApiError> {
+    limit(&app.auth.boards_per_ip, client)?;
+    let account = signed_in.map(|SignedIn(a)| a.id);
+    let race = (app.auth.featured.replay(q.race, account).await).map_err(|e| {
+        warn!("a past featured race: {e}");
+        ApiError::Server
+    })?;
+    Ok(reply(StatusCode::OK, race.ok_or(ApiError::NotFound)?))
+}
+
+/// `GET /featured/recording?race=`: its recording, packed
+/// ([`Featured::recording`]), for the page to ride again.
+pub async fn recording(
+    State(app): State<AppState>,
+    client: Client,
+    Query(q): Query<RaceQuery>,
+) -> Result<Response, ApiError> {
+    limit(&app.auth.boards_per_ip, client)?;
+    let data = (app.auth.featured.recording(q.race).await).map_err(|e| {
+        warn!("a featured race's recording: {e}");
+        ApiError::Server
+    })?;
+    let headers = [
+        (header::CONTENT_TYPE, "application/octet-stream"),
+        (header::CACHE_CONTROL, "no-store"),
+    ];
+    Ok((headers, data.ok_or(ApiError::NotFound)?).into_response())
 }
 
 #[derive(Deserialize)]
@@ -1554,6 +1656,55 @@ mod tests {
         assert_eq!(kept.iter().map(|k| k.0).collect::<Vec<_>>(), races[3..]);
         assert_eq!(kept[0].1 as u64, RIDING);
         assert_eq!(kept[0].2, [races[3] as u8, 0, 255]);
+
+        // Watched again: only a race that is over, while its recording is
+        // there and the game rides as it did.
+        let last = races[50];
+        assert_eq!(f.replay(last, None).await.unwrap(), None, "not over");
+        let line = ResultLine {
+            name: Some("Ironhoof".into()),
+            bot: true,
+            horse: Some(3),
+            account: None,
+            finish: Some(99.5),
+            out: false,
+        };
+        for id in [races[0], last] {
+            f.finish(id, std::slice::from_ref(&line)).await.unwrap();
+        }
+        let old = f.replay(races[0], None).await.unwrap().unwrap();
+        assert_eq!(old["replay"], false);
+        assert_eq!(old["lines"][0]["name"], "Ironhoof", "its result stays");
+        assert_eq!(f.recording(races[0]).await.unwrap(), None);
+        sqlx::query("UPDATE featured_summaries SET summary = $2::json WHERE race_id = $1")
+            .bind(last)
+            .bind(r#"{"runners": [{"id": 14}], "highlights": [{"t": 0, "kind": "start", "riders": []}]}"#)
+            .execute(&f.db)
+            .await
+            .unwrap();
+        let race = f.replay(last, None).await.unwrap().unwrap();
+        assert_eq!(
+            (&race["replay"], &race["ids"]),
+            (&json!(true), &json!([14]))
+        );
+        assert_eq!(race["highlights"][0]["kind"], "start");
+        assert_eq!(race["id"], last);
+        assert!(f.recording(last).await.unwrap().is_some());
+        let past = f.past(1, None).await.unwrap();
+        let replays: Vec<&Value> = (past["races"].as_array().unwrap().iter())
+            .map(|r| &r["replay"])
+            .collect();
+        assert_eq!(replays, [true, false], "latest first");
+        sqlx::query("UPDATE featured_recordings SET riding = riding + 1")
+            .execute(&f.db)
+            .await
+            .unwrap();
+        assert_eq!(f.recording(last).await.unwrap(), None);
+        assert_eq!(
+            f.replay(last, None).await.unwrap().unwrap()["replay"],
+            false
+        );
+        assert_eq!(f.replay(last + 1000, None).await.unwrap(), None);
     }
 
     #[tokio::test]

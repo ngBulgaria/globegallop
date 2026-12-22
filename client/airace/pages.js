@@ -1,6 +1,7 @@
 // airace.fun's pages and menu (M32 A): one page at a time, each with its own
 // address (#bet), so links and the browser's back button work. A horse's and
 // a person's page (#horse=3, #person=Name) are filled in by records.js.
+// A past race (#replay=12, #highlights=12) is watched on the Watch page.
 // What a page shows comes from the other scripts, whichever page is open.
 
 /// The pages by address; the first is the front page. All have a menu button
@@ -16,9 +17,11 @@ export const PAGES = {
 };
 /// The menu button a record page belongs under.
 const RECORD_UNDER = { horse: "horses", person: "horses" };
+/// A past race by its number, on the Watch page.
+const REPLAYS = { replay: "Full race", highlights: "Highlights" };
 
 /// What an address asks for: { page, menu (the button lit), kind and value
-/// of a record page }. Anything unknown is the front page.
+/// of a record page or a past race }. Anything unknown is the front page.
 export function pageOf(hash) {
   const [kind, raw] = hash.replace(/^#/, "").split(/=(.*)/s);
   if (Object.hasOwn(RECORD_UNDER, kind) && raw) {
@@ -28,6 +31,7 @@ export function pageOf(hash) {
     } catch {} // a broken link: nobody by that name
     return { page: "record", menu: RECORD_UNDER[kind], kind, value };
   }
+  if (Object.hasOwn(REPLAYS, kind) && /^\d+$/.test(raw)) return { page: "watch", menu: "past", kind, value: raw };
   const page = Object.hasOwn(PAGES, kind) ? kind : "next";
   return { page, menu: page === "watch" ? "next" : page };
 }
@@ -44,13 +48,13 @@ export function setupPages() {
   const front = document.title;
   let moved = false; // did we get here from another page of ours?
   const show = () => {
-    const { page, menu, value } = pageOf(location.hash);
+    const { page, menu, kind, value } = pageOf(location.hash);
     for (const el of document.querySelectorAll("main > [data-page]")) el.hidden = el.dataset.page !== page;
     for (const a of document.querySelectorAll("[data-menu]")) {
       if (a.dataset.menu === menu) a.setAttribute("aria-current", "page");
       else a.removeAttribute("aria-current");
     }
-    document.title = page === "next" ? front : `${value ?? PAGES[page]} · airace.fun`;
+    document.title = page === "next" ? front : `${REPLAYS[kind] ?? value ?? PAGES[page]} · airace.fun`;
     scrollTo(0, 0);
   };
   addEventListener("hashchange", () => {

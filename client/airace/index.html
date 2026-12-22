@@ -99,12 +99,26 @@
     </div>
 
     <div data-page="watch" hidden>
-      <a class="back" href="#next">‹ Back</a>
+      <a id="watch-back" class="back" href="#next">‹ Back</a>
       <h2>Watch</h2>
       <p id="watch-now" class="when"></p>
-      <!-- The race on now (watch.js): the game's page with ?tv, loaded only while this page is open. -->
+      <p id="watch-past" class="when" hidden></p>
+      <!-- The race on now, or a past one again (watch.js): the game's page with ?tv, loaded only while this page is open. -->
       <div id="watch-live" class="watch-live" hidden>
-        <div class="tv-box"><iframe id="tv" title="The race on now" allow="fullscreen"></iframe></div>
+        <div class="tv-box"><iframe id="tv" title="The race" allow="fullscreen"></iframe></div>
+        <!-- Only for a past race (replay.js). -->
+        <div id="tv-replay" class="tv-replay" hidden>
+          <div class="tv-play">
+            <button id="tv-play" type="button"></button>
+            <span id="tv-time" class="tv-time"></span>
+            <div id="tv-speeds" class="tv-speeds" role="group" aria-label="Speed">
+              <button type="button" data-speed="1">1×</button>
+              <button type="button" data-speed="2">2×</button>
+              <button type="button" data-speed="4">4×</button>
+            </div>
+          </div>
+          <div id="tv-moments" class="tv-moments" role="group" aria-label="Jump to"></div>
+        </div>
         <!-- Beside the picture, not over it: the cameras, whom to follow, and everyone in race order (tap one to follow). -->
         <div id="tv-bar" class="tv-bar" hidden>
           <div id="tv-cameras" class="tv-cameras" role="group" aria-label="Camera">
@@ -125,8 +139,12 @@
       </div>
       <p id="watch-none" class="note">No race is open to watch right now: each opens 10 minutes before its start.
         Meanwhile, the <a href="#past">past races</a>.</p>
+      <p id="watch-gone" class="note" hidden></p>
+      <ol id="watch-result" class="results" hidden></ol>
       <div class="buttons">
         <button id="watch-full" class="ride" type="button" hidden>Full screen</button>
+        <a id="watch-other" class="ride secondary" href="#past" hidden></a>
+        <button id="watch-share" class="ride secondary" type="button" hidden>Share link</button>
         <a id="watch-game" class="ride secondary" href="https://globegallop.fun/" hidden>All the details in Globe Gallop</a>
       </div>
     </div>

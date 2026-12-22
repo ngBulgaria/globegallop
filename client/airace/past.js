@@ -1,9 +1,11 @@
 // The Past races page of airace.fun (M32 C): every featured race that is over,
 // a page at a time, latest first (GET /featured/past?page=): when, how long,
-// the coins bet, the first three; tapped, the whole order with times. Asked
-// for only while the page is open.
+// the coins bet, the first three, and Highlights and Full race while it can be
+// watched again (watch.js); tapped, the whole order with times. Asked for only
+// while the page is open.
 
 import { api } from "/js/account.js";
+import { clockTime } from "/js/format.js";
 import { pageOf, pager } from "/airace/pages.js";
 import { horseLink, link, personLink, when } from "/airace/records.js";
 
@@ -39,19 +41,16 @@ async function load() {
   });
 }
 
-/// A finish time in the race: 7:05.
-function time(s) {
-  const whole = Math.round(s);
-  return `${Math.floor(whole / 60)}:${String(whole % 60).padStart(2, "0")}`;
-}
+export const raceTitle = (race) => `${when(race.starts_at_ms)} · ${race.laps * race.lap_km} km`;
 
-function raceItem(race, open) {
+/// A past race in a list, `open` with its whole order.
+export function raceItem(race, open) {
   const details = document.createElement("details");
   details.dataset.race = race.id;
   details.open = open;
   const head = document.createElement("summary");
   const title = document.createElement("b");
-  title.textContent = `${when(race.starts_at_ms)} · ${race.laps * race.lap_km} km`;
+  title.textContent = raceTitle(race);
   const podium = document.createElement("span");
   podium.textContent = race.lines.length
     ? race.lines.slice(0, 3).map((l, k) => `${k + 1}. ${l.name ?? "A rider"}`).join("  ")
@@ -61,6 +60,12 @@ function raceItem(race, open) {
     ? `${race.total.toLocaleString()} 🪙 bet by ${race.bettors.toLocaleString()}`
     : "no bets";
   head.append(title, podium, bets);
+  if (race.replay) {
+    const again = document.createElement("span");
+    again.className = "again";
+    again.append(link("▶ Highlights", `#highlights=${race.id}`), link("▶ Full race", `#replay=${race.id}`));
+    head.append(again);
+  }
   const order = document.createElement("ol");
   order.className = "field";
   order.append(
@@ -71,7 +76,7 @@ function raceItem(race, open) {
       const name = l.name ?? "A rider";
       li.append(`${k + 1}. `, href ? link(name, href) : name);
       if (l.mine) li.append(" (you)");
-      li.append(l.finish != null ? ` · ${time(l.finish)}` : l.out ? " · left" : "");
+      li.append(l.finish != null ? ` · ${clockTime(l.finish)}` : l.out ? " · left" : "");
       return li;
     }),
   );

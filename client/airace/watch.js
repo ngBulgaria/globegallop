@@ -4,15 +4,17 @@
 // open: the front page's Watch button leads here. The picture is the race
 // alone; the cameras, whom to follow and the race order are here, under it:
 // the frame says how the race stands 4 times a second (`tv-race`) and does
-// what is picked (`tv-camera`, `tv-follow`).
+// what is picked (`tv-camera`, `tv-follow`). A past race is watched here too
+// (replay.js).
 
 import { besideRider } from "/airace/lineup.js";
 import { pageOf } from "/airace/pages.js";
+import { pastFailed, pastRace, showPast, showReplay } from "/airace/replay.js";
 
 const $ = (id) => document.getElementById(id);
 
 let live = null; // the race on now, from the schedule: { code, race, racing, ... }
-let shown = null; // the room in the frame
+let shown = null; // what is in the frame: "race=K7QM", "replay=12", "highlights=12"
 let over = null; // the room the frame said is over (the schedule may still name it a moment)
 let reload = () => {};
 let race = null; // how the race in the frame stands, as it last said
@@ -28,19 +30,24 @@ export function watchSchedule(schedule, again) {
 }
 
 function render() {
-  const open = pageOf(location.hash).page === "watch";
-  const code = open && live && live.code !== over ? live.code : null;
-  $("watch-none").hidden = Boolean(code);
-  $("watch-full").hidden = !code || !$("watch-live").requestFullscreen;
-  $("watch-game").hidden = !code;
+  const { page, kind = null, value } = pageOf(location.hash);
+  const past = page === "watch" ? kind : null;
+  const watchable = pastRace(past && value, render);
+  let wanted = null;
+  if (past) wanted = watchable ? `${past}=${value}` : null;
+  else if (page === "watch" && live && live.code !== over) wanted = `race=${live.code}`;
+  showPast(past);
+  $("watch-none").hidden = Boolean(wanted || past);
+  $("watch-full").hidden = !wanted || !$("watch-live").requestFullscreen;
+  $("watch-game").hidden = !wanted || Boolean(past);
   // The game's own site, as Race yourself knows it (airace-account.js).
-  if (code) $("watch-game").href = `${new URL(document.querySelector("[data-race-yourself]").href).origin}/#race=${code}`;
-  if (code === shown) return;
-  shown = code;
-  $("watch-live").hidden = !code;
+  if (wanted) $("watch-game").href = `${new URL(document.querySelector("[data-race-yourself]").href).origin}/#${wanted}`;
+  if (wanted === shown) return;
+  shown = wanted;
+  $("watch-live").hidden = !wanted;
   showRace(null); // until the frame says how it stands
   // A new address loads the page afresh (a different hash alone wouldn't).
-  $("tv").src = code ? `/index.html?tv=${Date.now()}#race=${code}` : "about:blank";
+  $("tv").src = wanted ? `/index.html?tv=${Date.now()}#${wanted}` : "about:blank";
 }
 
 /// Tells the frame what was picked.
@@ -54,6 +61,7 @@ const follow = (id) => ask({ type: "tv-follow", id });
 function showRace(said) {
   race = said;
   $("tv-bar").hidden = $("tv-riders").hidden = !race;
+  showReplay(race?.replay ?? null, ask);
   if (!race) {
     rows.clear();
     return $("tv-riders").replaceChildren();
@@ -110,9 +118,13 @@ $("tv-leader").addEventListener("click", () => follow(null));
 addEventListener("message", (e) => {
   if (e.origin !== location.origin || e.source !== $("tv").contentWindow) return;
   if (e.data?.type === "tv-race" && shown) return showRace(e.data);
+  if (e.data?.type === "tv-gone" && shown) {
+    pastFailed();
+    return render();
+  }
   if (e.data?.type !== "tv-over" || !shown) return;
   // Lost, not over: the next refresh opens it again.
-  if (!e.data.again) over = shown;
+  if (!e.data.again) over = shown.replace("race=", "");
   live = null;
   if (document.fullscreenElement) document.exitFullscreen();
   render();

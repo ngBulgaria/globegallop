@@ -299,9 +299,6 @@ export class Renderer {
     this.boulders?.clear();
     for (const herd of this.herds?.values() ?? []) this.removeHerd(herd);
     this.herds?.clear();
-    // Rockets still flying just go: no explosion in the new world.
-    for (const { mesh } of this.rockets?.values() ?? []) this.scene.remove(mesh);
-    this.rockets?.clear();
     // Covered until it is built (see `uncover`), not popping up bit by bit.
     this.cover(false);
     this.world = world;
@@ -314,14 +311,28 @@ export class Renderer {
     this.ramps = [];
     this.sites = [];
     this.herdSpots = [];
+    this.lastCamU = null;
+    this.gatheredAt = null;
+    this.clearMoment();
+  }
+
+  /// Nothing left of the moment before: we are somewhere else.
+  clearMoment() {
+    // Rockets still flying just go: no explosion there.
+    for (const { mesh } of this.rockets?.values() ?? []) this.scene.remove(mesh);
+    this.rockets?.clear();
     this.anim = new Map(); // rider id -> animation state
     this.overlay.particles = [];
     this.dust.clear();
     this.prints.clear();
     this.shake = 0;
-    this.lastCamU = null;
-    this.gatheredAt = null;
     this.camY = null;
+  }
+
+  /// A past race watched again jumps to another moment (replay.js).
+  cutAway() {
+    this.clearMoment();
+    this.director?.jump();
   }
 
   /// Hides the picture at once while what is near is built (`jump`: we

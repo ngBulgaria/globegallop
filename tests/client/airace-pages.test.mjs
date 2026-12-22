@@ -20,6 +20,12 @@ test("a horse's and a person's page, under the button they belong to", () => {
   assert.equal(pageOf("#person=100%").value, "100%"); // a broken link doesn't throw
 });
 
+test("a past race is watched on the Watch page, by its number", () => {
+  assert.deepEqual(pageOf("#replay=12"), { page: "watch", menu: "past", kind: "replay", value: "12" });
+  assert.deepEqual(pageOf("#highlights=7"), { page: "watch", menu: "past", kind: "highlights", value: "7" });
+  for (const hash of ["#replay", "#replay=", "#replay=x", "#highlights=1&2"]) assert.equal(pageOf(hash).page, "next", hash);
+});
+
 test("the page has every page once, a menu button for each, and all its links lead somewhere", () => {
   const all = (re) => [...html.matchAll(re)].map((m) => m[1]);
   assert.deepEqual(all(/ data-page="(\w+)"/g).sort(), [...Object.keys(PAGES), "record"].sort());
@@ -30,7 +36,7 @@ test("the page has every page once, a menu button for each, and all its links le
 test("the scripts find everything they look for on the page, each id once", () => {
   const ids = [...html.matchAll(/ id="([\w-]+)"/g)].map((m) => m[1]);
   assert.equal(new Set(ids).size, ids.length);
-  for (const file of ["airace", "lineup", "past", "watch", "bets", "records", "airace-account"]) {
+  for (const file of ["airace", "lineup", "past", "watch", "replay", "bets", "records", "airace-account"]) {
     const js = readFileSync(new URL(`airace/${file}.js`, dir), "utf8");
     for (const [, id] of js.matchAll(/\$\("([\w-]+)"\)/g)) assert.ok(ids.includes(id), `${file}.js: ${id}`);
   }

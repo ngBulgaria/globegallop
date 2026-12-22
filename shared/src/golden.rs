@@ -6,13 +6,15 @@
 //! **When a change to gameplay is intended** (tuning, a new rule, a bot
 //! change), this test fails as expected: check that the other tests say the
 //! new behaviour is right, then run
-//! `cargo test -p gallop-shared golden -- --nocapture`, copy the printed
-//! hash into [`GOLDEN`] and mention it in the commit. Never update it as
-//! part of a refactor.
+//! `UPDATE_GOLDEN=1 cargo test -p gallop-shared golden -- --nocapture`, copy
+//! the printed hash into [`GOLDEN`] and mention it in the commit. Never update
+//! it as part of a refactor.
 //!
 //! A short race of bots (M19) is pinned the same way ([`GOLDEN_RACE`]), and so
 //! is a featured race with people in it, written down, packed and ridden again
-//! ([`GOLDEN_FEATURED`], M36). Together they are the version of how the game
+//! ([`GOLDEN_FEATURED`], M36). Its recording and how it ended are also in
+//! `tests/client/featured.rec` and `.json` (written with `UPDATE_GOLDEN`): the
+//! client's tests ride it again as WebAssembly. Together they are the version of how the game
 //! rides ([`RIDING`]): a recording made under another one is not shown.
 
 /// The pinned fingerprint of `replay`.
@@ -32,7 +34,7 @@ mod tests {
     use super::*;
     use crate::bot::Bot;
     use crate::horses::{Horse, SETTINGS, Strategy};
-    use crate::race::{Race, RaceRules};
+    use crate::race::{Race, RaceRules, RaceView};
     use crate::recording::Recording;
     use crate::ride::{Bots, Pressed, Ride};
     use crate::rider::Input;
@@ -226,8 +228,8 @@ mod tests {
 
     /// Two laps of 3 km by three people and nine horses. The people ride like
     /// bots and kick whoever is in reach; one leaves on the way. Returns the race
-    /// written down and packed, its fingerprint, and what happened.
-    fn featured_race() -> (Vec<u8>, u64, Vec<Event>) {
+    /// written down and packed, its fingerprint, what happened and how it ended.
+    fn featured_race() -> (Vec<u8>, u64, Vec<Event>, RaceView) {
         let people = [21, 7, 9];
         let rules = RaceRules::new(2, 3);
         let horses = horses()[..RIDERS - people.len()].to_vec();
@@ -262,12 +264,12 @@ mod tests {
             fingerprint(&mut hash, &ride, &events);
             all.extend(events);
         }
-        (recording.to_bytes(), hash.0, all)
+        (recording.to_bytes(), hash.0, all, ride.race.view())
     }
 
     #[test]
     fn golden_featured_race_is_unchanged_and_rides_again_the_same() {
-        let (bytes, hash, events) = featured_race();
+        let (bytes, hash, events, end) = featured_race();
         let kicked_off = (events.iter())
             .filter(|e| matches!(e, Event::Unseat { by: 21 | 7 | 9, .. }))
             .count();
@@ -292,6 +294,29 @@ mod tests {
             "featured races or their recordings changed: the hash is {:#018x} (see the module docs)",
             both.0
         );
+        // For the client's test, in the shape of the server's `/featured/replay`.
+        let ids: Vec<u32> = end.lines.iter().map(|l| l.id).collect();
+        let lines: Vec<String> = (end.lines.iter())
+            .map(|l| l.finish.map_or("null".to_string(), |t| t.to_string()))
+            .map(|t| format!("{{ \"finish\": {t} }}"))
+            .collect();
+        let end = format!(
+            "{{ \"ids\": {ids:?},\n  \"lines\": [{}] }}\n",
+            lines.join(", ")
+        );
+        let file = |kind| {
+            format!(
+                "{}/../tests/client/featured.{kind}",
+                env!("CARGO_MANIFEST_DIR")
+            )
+        };
+        if std::env::var_os("UPDATE_GOLDEN").is_some() {
+            std::fs::write(file("rec"), &bytes).unwrap();
+            std::fs::write(file("json"), &end).unwrap();
+        }
+        let kept = std::fs::read(file("rec")).unwrap_or_default();
+        assert!(kept == bytes, "tests/client/featured.rec is another race's");
+        assert_eq!(std::fs::read_to_string(file("json")).unwrap(), end);
     }
 
     #[test]

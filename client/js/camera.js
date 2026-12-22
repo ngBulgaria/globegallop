@@ -97,6 +97,12 @@ export class Director {
     return { ...s, side, fov: s.fov * zoom, cut };
   }
 
+  /// The race watched jumps elsewhere: a cut there, on Auto to the next camera.
+  jump() {
+    if (this.auto && this.since !== null) this.index = (this.index + 1) % SHOTS.length;
+    this.since = null;
+  }
+
   /// A camera picked (0-3): held there; or Auto again (null).
   pick(index) {
     this.auto = index === null;

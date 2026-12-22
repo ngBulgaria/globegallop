@@ -23,7 +23,8 @@ export const options = {
   debug: params.has("debug"),
   antialias: params.get("aa") !== "0", // ?aa=0: no edge smoothing (M25 A, to compare on phones)
   worker: params.get("worker") !== "0", // ?worker=0: the world built in the page, not the chunk worker (M25 D2)
-  tv: params.has("tv"), // ?tv#race=CODE: watch that race from the broadcast cameras, nothing else (M30 E3)
+  // ?tv#race=CODE: watch that race from the broadcast cameras, nothing else (M30 E3); #replay=ID, #highlights=ID: a past one (M36 B)
+  tv: params.has("tv"),
 };
 
 /// What is kept on the device (storage.js) or in this tab (sessionStorage).
@@ -67,6 +68,9 @@ export const app = {
 
   /// The race as of this frame (race.js), or null on the endless road.
   race: null,
+
+  /// A past race watched again (replay.js): playing, its speed and moments.
+  replay: null,
 
   /// The open WebSocket while online (connection.js).
   socket: null,
