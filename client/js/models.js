@@ -568,7 +568,16 @@ const LEG_OFFSETS = [[0.25, 0.75, 0, 0.5], [0, 0.5, 0.5, 0], [0.3, 0.55, 0, 0.3]
 const DUTY = [0.62, 0.5, 0.42, 0.38];
 const SWING = [0.3, 0.42, 0.52, 0.62];
 const KNEE = [0.7, 1.1, 1.2, 1.4];
-const BOUNCE = [0.02, 0.05, 0.08, 0.1];
+// How high (m) the body hops, and how: at a canter and a gallop once a stride,
+// softly, slower gaits twice (M33 B; was twice at every gait and 8-10 cm, with a
+// sharp turn at the bottom: 13 a second at a gallop, which looked like trembling).
+const BOUNCE = [0.02, 0.04, 0.06, 0.07];
+
+/// How far up its hop (0-1) a horse is in gait `g` at `phase` (rad).
+export function hopOf(g, phase) {
+  return (1 - Math.cos(g >= 2 ? phase : phase * 2)) / 2;
+}
+
 const ROCK = [0, 0.01, 0.06, 0.05];
 const CROUCH = [0.05, 0.12, 0.3, 0.45];
 
@@ -584,7 +593,8 @@ export function poseHorse(mesh, o) {
   const rear = o.rear ?? 0;
   const s1 = Math.sin(o.phase);
   const body = bones[B.body];
-  body.position.y += Math.abs(s1) * BOUNCE[g] * (1 - tuck) + rear * 0.4;
+  const hop = hopOf(g, o.phase) * BOUNCE[g];
+  body.position.y += hop * (1 - tuck) + rear * 0.4;
   body.rotation.x = s1 * ROCK[g] * (1 - tuck) + rear * 0.75;
   bones[B.neck].rotation.x = -s1 * [0.04, 0.05, 0.12, 0.14][g] - (g >= 2 ? 0.12 : 0) + rear * 0.3;
   // The tail lifts and streams with speed, bounces with the stride and
@@ -605,7 +615,7 @@ export function poseHorse(mesh, o) {
   // wind of the gallop.
   const flutter = Math.sin(time * 7.3) * 0.6 + Math.sin(time * 12.1 + 1) * 0.4;
   bones[B.mane].quaternion.setFromAxisAngle(CREST_AXIS,
-    -(pace * 0.35 + Math.abs(s1) * BOUNCE[g] * 2 + flutter * (0.05 + 0.12 * pace) * (0.6 + 0.4 * gust)));
+    -(pace * 0.35 + hop * 2 + flutter * (0.05 + 0.12 * pace) * (0.6 + 0.4 * gust)));
 
   for (let k = 0; k < 4; k++) {
     const t = (((cycle + LEG_OFFSETS[g][k]) % 1) + 1) % 1;

@@ -555,6 +555,17 @@ export class Track {
     return side * (from + room * (1 - Math.exp(-over / room)));
   }
 
+  /// The road's height at s with the joints between its 5 m pieces rounded
+  /// off (each blended over the pieces around it), for the camera: what
+  /// rides on the road stays on `roadHeight` (M33 B).
+  smoothHeight(s) {
+    const u = s / this.segLen;
+    const i = Math.round(u);
+    const t = u - i + 0.5;
+    const at = (k) => this.roadHeight(k * this.segLen);
+    return 0.5 * (1 - t) * (1 - t) * at(i - 1) + (0.75 - (t - 0.5) * (t - 0.5)) * at(i) + 0.5 * t * t * at(i + 1);
+  }
+
   /// A point `lateral` m right of the road centre and `up` m above the
   /// ground at road position s. Writes { x, y, z, th } into `out` and
   /// returns it.
@@ -562,8 +573,19 @@ export class Track {
     const at = this.locate(s);
     const { p, i, t, d } = at;
     lateral = this.squeeze(at, lateral);
-    let x = p.px[i] + (p.px[i + 1] - p.px[i]) * t;
-    let z = p.pz[i] + (p.pz[i + 1] - p.pz[i]) * t;
+    // Along the bend from one segment's start to the next's, heading as the
+    // road does at both (a Hermite curve). Straight lines between them shook
+    // the horse and the view at every joint, 4 a second at a gallop (M33 B).
+    const L = this.segLen;
+    const t2 = t * t;
+    const t3 = t2 * t;
+    const to = 3 * t2 - 2 * t3;
+    const out0 = (t3 - 2 * t2 + t) * L;
+    const in1 = (t3 - t2) * L;
+    const a = p.th[i];
+    const b = p.th[i + 1];
+    let x = p.px[i] + (p.px[i + 1] - p.px[i]) * to + Math.sin(a) * out0 + Math.sin(b) * in1;
+    let z = p.pz[i] + (p.pz[i + 1] - p.pz[i]) * to - Math.cos(a) * out0 - Math.cos(b) * in1;
     const th = p.th[i] + p.curves[i] * d;
     x += Math.cos(th) * lateral;
     z += Math.sin(th) * lateral;

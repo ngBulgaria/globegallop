@@ -541,10 +541,10 @@ export class Renderer {
     }
     const P = track.place(camU, this.camX, 0, this.p);
     const origin = { x: P.x, z: P.z };
-    const camTarget = P.y + CAMERA_HEIGHT + me.height * CAMERA_JUMP_FOLLOW;
+    const camTarget = track.smoothHeight(camU) + CAMERA_HEIGHT + me.height * CAMERA_JUMP_FOLLOW;
     const meU = camU + CAMERA_BACK;
     const T = track.place(meU + LOOK_AHEAD, me.x * 0.9, 0, this.lookAt);
-    const lookTarget = T.y + LOOK_HEIGHT + me.height * 0.5;
+    const lookTarget = track.smoothHeight(meU + LOOK_AHEAD) + LOOK_HEIGHT + me.height * 0.5;
     const k = 1 - Math.exp(-CAMERA_SMOOTH * frameDt);
     if (this.camY === null) {
       this.camY = camTarget;
@@ -597,9 +597,10 @@ export class Renderer {
     const P = track.place(camU, across, 0, this.p);
     const origin = { x: P.x, z: P.z };
     // Over the land beside the road the height counts from the ground there.
-    this.camY = Math.max(P.y, track.groundAt(camU, across)) + tv.up;
+    const rounded = track.smoothHeight(camU) - P.y;
+    this.camY = Math.max(P.y, track.groundAt(camU, across)) + rounded + tv.up;
     const T = track.place(me.s + tv.ahead, tv.x * 0.7, 0, this.lookAt);
-    this.lookY = T.y + LOOK_HEIGHT;
+    this.lookY = track.smoothHeight(me.s + tv.ahead) + LOOK_HEIGHT;
     camera.position.set(0, this.camY, 0);
     camera.lookAt(T.x - origin.x, this.lookY, T.z - origin.z);
     camera.updateMatrixWorld();
