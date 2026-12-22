@@ -9,10 +9,12 @@
 // so float precision is the same anywhere on the 20 km loop.
 
 import * as THREE from "../vendor/three/three.module.js";
-import { FOREST, SNOW, Track, WATER_DOWN, hash, mix } from "./track.js";
+import { DESERT, FOREST, SNOW, Track, WATER_DOWN, hash, mix } from "./track.js";
 import { BUILD_NOW, Chunks, shadeFoot, startChunkWorker } from "./chunks.js";
 import { Dust } from "./dust.js";
 import { Downfall } from "./downfall.js";
+import { Birds, dropLife, lifeMaterials, lifeMeshes, smokeScale } from "./life.js";
+import { IN_MUD, IN_SAND, IN_SNOW, Prints } from "./prints.js";
 import { Auras, BUBBLE_UP, burst, explode, trail } from "./effects.js";
 import { Glow } from "./glow.js";
 import { BillboardArt } from "./billboards.js";
@@ -23,7 +25,7 @@ import { FX_SHIELD, FX_SLINGSHOT, FX_STUMBLE, FX_THUNDER, FX_THUNDER_KICK, FX_WI
 import {
   Parts, buildModels, createCow, createHorse, createPerson, lookFor, paint, poseCow, poseHorse, posePerson, rim,
   posedOnFrame, setDetail,
-  material as bodies,
+  hoofAt, landings, material as bodies,
 } from "./models.js";
 import { AutoQuality, ratiosFor } from "./quality.js";
 import {
@@ -122,6 +124,7 @@ const RIM = 0.3; // strength of the rim light round riders (models.js rim), by t
 // like the road (snow: like snow); splashes in rain, spatters in mud.
 const DUST = [1, 1.3, 1.1, 0.6, 0, 0.3, 1];
 const DUST_NEAR = 40; // m from the player
+const PRINTS_TO = 45; // m ahead of the camera horses leave prints (prints.js)
 const DUST_RATE = 16; // puffs a second at a gallop (half at a canter)
 const DUST_MAX = 300; // puffs alive when hooves raise no more (dust.js has DUST_SLOTS)
 const HERD_DUST_EVERY = 0.06; // s between the puffs a running herd raises, up to HERD_DUST_NEAR m away
@@ -172,15 +175,19 @@ export class Renderer {
     // The clouds' shadows fall on the land, what stands on it and who rides
     // there (M26 C; by graphics level).
     const m = this.materials;
-    this.clouded = [m.terrain, m.road, m.decal, m.water, m.scenery, m.tufts, bodies];
+    this.clouded = [m.terrain, m.road, m.decal, m.water, m.scenery, m.tufts, m.life.sails, m.life.flags, bodies];
     for (const material of this.clouded) clouded(material);
-    this.mirrors = [m.road, m.water]; // wet, they show the sky (M39 C; by graphics level)
+    // What mirrors the sky or the sun, by graphics level: the wet road and
+    // rivers (M39 C), coats, helmets and leather (M39 E).
+    this.mirrors = [m.road, m.water, bodies];
     this.statics = new THREE.Group();
     this.scene.add(this.statics);
     this.overlay = new Overlay(canvas);
     this.dust = new Dust(this.scene); // hoof dust, smoke and fire, 3D (M26 E, M39 D)
     this.downfall = new Downfall(this.scene); // rain, snow and leaves (M39 D)
     this.auras = new Auras(this.scene); // bubbles and bolts round riders (M39 D)
+    this.prints = new Prints(this.scene); // of hooves, in snow, sand and mud (M39 E)
+    this.birds = new Birds(this.scene, m.life.birds);
     this.glow = new Glow(); // bloom and vignette on High (M26 F)
 
     // Soft round shadows under riders and orbs, one draw call for all.
@@ -241,20 +248,24 @@ export class Renderer {
   }
 
   /// Has the browser build the shaders of everything in the scene (and of a
-  /// river and grass tufts, which may not be) as each of `looks` needs them;
+  /// river, grass tufts, sails, a flag and smoke, which may not be) as each of `looks` needs them;
   /// three.js keeps them. The look stays as it was.
   compile(looks) {
     const water = new THREE.Mesh(new THREE.PlaneGeometry(1, 1), this.materials.water);
     water.geometry.setAttribute("waterAt", new THREE.Float32BufferAttribute(new Float32Array(8), 2));
     const tufts = tuftMesh(tuftGeometry(), this.materials.tufts, [{ x: 0, y: 0, z: 0, yaw: 0, size: 1,
       color: [1, 1, 1], bloom: [1, 1, 1] }]);
-    this.scene.add(water, tufts);
+    const at = { x: 0, y: 0, z: 0, yaw: 0, size: 1, color: [1, 1, 1] };
+    const notes = ["sails", "flags", "smoke"].map((kind) => ({ kind, ...at }));
+    const life = lifeMeshes(this.chunks.lifeShapes, this.materials.life, notes);
+    this.scene.add(water, tufts, ...Object.values(life));
     for (const look of looks) {
       this.setShaders(look);
       this.gl.compile(this.scene, this.camera);
     }
     this.setShaders(this.look);
-    this.scene.remove(water, tufts);
+    this.scene.remove(water, tufts, ...Object.values(life));
+    dropLife(life);
     water.geometry.dispose();
     tufts.geometry.dispose();
     tufts.dispose();
@@ -306,6 +317,7 @@ export class Renderer {
     this.anim = new Map(); // rider id -> animation state
     this.overlay.particles = [];
     this.dust.clear();
+    this.prints.clear();
     this.shake = 0;
     this.lastCamU = null;
     this.gatheredAt = null;
@@ -373,6 +385,7 @@ export class Renderer {
     this.look = look;
     this.lookApplied = true; // the constructor picks a look before it can apply it
     this.chunks.showTufts = look.tufts;
+    this.chunks.showLife = look.life;
     this.chunks.castShadows = look.shadows >= SHADOWS_ALL;
     this.setShaders(look); // built before the ride (`readySteps`)
     if (!look.shadows) return;
@@ -481,9 +494,39 @@ export class Renderer {
 
   /// The colour of the dust at road position s (linear).
   dustColor(s) {
-    const { a, b, u } = this.track.regionMix(s);
     const pal = this.track.paletteAt(s).lin;
-    return (u < 0.5 ? a : b) === SNOW ? pal.snow : mix(pal.road, [1, 1, 1], 0.25);
+    return this.regionAt(s) === SNOW ? pal.snow : mix(pal.road, [1, 1, 1], 0.25);
+  }
+
+  /// The kind of region at road position s (as PALETTES).
+  regionAt(s) {
+    const { a, b, u } = this.track.regionMix(s);
+    return u < 0.5 ? a : b;
+  }
+
+  /// Is (s, x) in mud?
+  inMud(s, x) {
+    return this.mud.some((o) => s >= o.s && s <= o.s + o.len && x >= o.xMin && x <= o.xMax);
+  }
+
+  /// The prints of the hooves of rider `r` that came down since the last
+  /// frame (`a`: its animation), where the ground is soft (prints.js).
+  pressPrints(r, a) {
+    const before = a.printed ?? a.phase;
+    a.printed = a.phase;
+    if (!this.look.prints || r.height > 0 || r.s < this.camU - 2 || r.s > this.camU + PRINTS_TO) return;
+    for (const leg of landings(r.gait, before, a.phase)) {
+      const [ahead, aside] = hoofAt(r.gait, leg);
+      const [s, x] = [r.s + ahead, r.x + aside];
+      const region = this.regionAt(s);
+      const kind = this.inMud(s, x) ? IN_MUD : region === SNOW ? IN_SNOW : region === DESERT ? IN_SAND : null;
+      if (kind === null || this.track.riverAt(s) || this.rampLift(s, x)) continue;
+      const p = this.at(s, x, 0);
+      const slope = this.track.smoothSlope(s);
+      const flat = 1 / Math.hypot(1, slope);
+      const th = p.th - a.yaw;
+      this.prints.add(this.origin, p.x, p.y, p.z, [Math.sin(th) * flat, slope * flat, -Math.cos(th) * flat], kind);
+    }
   }
 
   /// A white impact ring where a kick or a landing hit.
@@ -557,7 +600,10 @@ export class Renderer {
     const gale = WIND_CALM + (WIND_RAIN - WIND_CALM) * (view.rain ?? 0);
     wind.strength.value += (gale - wind.strength.value) * Math.min(1, frameDt * WIND_CHANGE);
 
+    this.birds.update(camU, this.look.life, (s, x, up) => this.at(s, x, up), (s) => this.regionAt(s));
+
     this.blobCount = 0;
+    this.prints.update(origin, frameDt);
     this.drawRiders(view, now);
     this.kickUpDust(view, frameDt);
     this.dropDown(meU, frameDt);
@@ -794,14 +840,13 @@ export class Renderer {
     if (dt <= 0) return;
     let live = this.dust.live();
     const meU = this.camU + CAMERA_BACK;
-    const { a, b, u } = this.track.regionMix(meU);
-    const kind = u < 0.5 ? a : b;
+    const kind = this.regionAt(meU);
     const pal = this.track.paletteAt(meU).lin;
     const dust = this.dustColor(meU);
     const wet = (view.rain ?? 0) > 0.5;
     for (const r of view.riders) {
       if (!r.mounted || r.height > 0 || r.gait < 2 || Math.abs(r.s - meU) > DUST_NEAR) continue;
-      const muddy = this.mud.some((o) => r.s >= o.s && r.s <= o.s + o.len && r.x >= o.xMin && r.x <= o.xMax);
+      const muddy = this.inMud(r.s, r.x);
       const amount = muddy ? 1.2 : wet ? 0.8 : DUST[kind];
       const anim = this.anim.get(r.id);
       anim.dust = Math.min(2, (anim.dust ?? 0) + dt * DUST_RATE * this.look.dust * amount * (r.gait === 3 ? 1 : 0.5));
@@ -827,8 +872,9 @@ export class Renderer {
     const { a, b, u } = this.track.regionMix(meU);
     const weight = (kind) => (a === kind ? 1 - u : 0) + (b === kind ? u : 0);
     const pixels = [this.w * this.ratio, this.h * this.ratio];
+    smokeScale.value = pixels[1] / (2 * this.tanHalf);
     this.downfall.update({ rain: this.weather.rain, snow: weight(SNOW), leaves: weight(FOREST) }, this.camera, this.origin,
-      dt, this.look.fall, wind.strength.value, pixels, pixels[1] / (2 * this.tanHalf));
+      dt, this.look.fall, wind.strength.value, pixels, smokeScale.value);
   }
 
   /// Is (s, x) over the hole of a broken bridge (off its beam)?
@@ -888,6 +934,7 @@ export class Renderer {
           riderless: view.broadcast && r.id === this.eyesOf, // we look through their eyes
         });
         entry.person.visible = false;
+        this.pressPrints(r, a);
         this.horseShadow(r.s, r.x, lift, Math.max(0.4, 1 - lift * 0.15), a.yaw);
       } else {
         // A horse that just lost its rider rears up once.
@@ -1338,6 +1385,7 @@ function makeMaterials(gl, billboardTexture) {
     // Plants sway in the wind, lamps shine (nature.js); buildings and posts stand still.
     scenery: swaying(new THREE.MeshLambertMaterial({ vertexColors: true, side: THREE.DoubleSide })),
     tufts: tuftMaterial(),
+    life: lifeMaterials(),
     // Billboard faces: lit boards, so not shaded nor tone mapped: the art
     // shows as drawn (fog still applies).
     billboard: new THREE.MeshBasicMaterial({ map: billboardTexture, toneMapped: false }),

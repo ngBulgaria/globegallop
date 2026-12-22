@@ -5,6 +5,7 @@
 
 import { hash } from "./track.js";
 import { geoData, toGeometry } from "./geodata.js";
+import { WIND_WAY } from "./nature.js";
 
 // ---- Unit shapes (triangle lists: x, y, z per vertex) -------------------------
 
@@ -56,6 +57,39 @@ function ico(jitter = 0, salt = 0) {
   const out = [];
   for (const [a, b, c] of f) out.push(...v[a], ...v[b], ...v[c]);
   return { tris: out, y0: -1, y1: 1 };
+}
+
+/// A lump of leaves, radius about 1 around the origin: an icosahedron with
+/// every face in four, dented (`jitter`) corner by corner.
+function lump(jitter, salt) {
+  const { tris } = ico();
+  const out = [];
+  const corner = (p) => {
+    const len = Math.hypot(...p);
+    const u = p.map((c) => c / len);
+    const h = hash(Math.round(u[0] * 50) * 7919 + Math.round(u[1] * 50) * 104729 + Math.round(u[2] * 50) * 31 + salt);
+    const k = 1 - jitter / 2 + (jitter * (h % 1000)) / 1000;
+    return u.map((c) => c * k);
+  };
+  for (let t = 0; t < tris.length; t += 9) {
+    const [a, b, c] = [0, 3, 6].map((o) => tris.slice(t + o, t + o + 3));
+    const mid = (p, q) => p.map((v, i) => (v + q[i]) / 2);
+    const [ab, bc, ca] = [mid(a, b), mid(b, c), mid(c, a)];
+    for (const f of [[a, ab, ca], [ab, b, bc], [ca, bc, c], [ab, bc, ca]]) for (const p of f) out.push(...corner(p));
+  }
+  return { tris: out, y0: -1, y1: 1 };
+}
+
+/// A tier of a fir close up: a cone whose edge hangs in `n` points.
+function skirt(n) {
+  const out = [];
+  const rim = (j) => {
+    const a = (j / (2 * n)) * Math.PI * 2;
+    const r = j % 2 ? 0.76 : 1.06;
+    return [Math.cos(a) * r, j % 2 ? 0.1 : -0.05, Math.sin(a) * r];
+  };
+  for (let j = 0; j < 2 * n; j++) out.push(...rim(j), 0, 1, 0, ...rim(j + 1));
+  return { tris: out, y0: 0, y1: 1 };
 }
 
 /// Octahedron of radius 1 around the origin.
@@ -114,6 +148,23 @@ function prism() {
   return { tris: out, y0: 0, y1: 1 };
 }
 
+/// A roof as `prism`, its slopes in `n` courses (of tiles, of thatch), each
+/// one's lower edge `lip` proud of the one below.
+function courses(n, lip) {
+  const out = [];
+  const q = (a, b, c, d) => out.push(...a, ...b, ...c, ...a, ...c, ...d);
+  for (const side of [-1, 1]) {
+    for (let k = 0; k < n; k++) {
+      const [x0, x1] = [side * 0.5 * (1 - k / n), side * 0.5 * (1 - (k + 1) / n)];
+      const [y0, y1] = [k / n, (k + 1) / n];
+      q([x0, y0 + lip, -0.5], [x0, y0 + lip, 0.5], [x1, y1, 0.5], [x1, y1, -0.5]);
+      q([x0, y0, -0.5], [x0, y0, 0.5], [x0, y0 + lip, 0.5], [x0, y0 + lip, -0.5]);
+    }
+  }
+  for (const z of [-0.5, 0.5]) out.push(-0.5, 0, z, 0.5, 0, z, 0, 1, z);
+  return { tris: out, y0: 0, y1: 1 };
+}
+
 /// A grass blade: one triangle, base 1 wide at y = 0, tip at y = 1.
 function blade() {
   return { tris: [-0.5, 0, 0, 0.5, 0, 0, 0.15, 1, 0], y0: 0, y1: 1 };
@@ -139,6 +190,9 @@ const SPIRE = cylinder(7, 0.6, false);
 const ICO = ico();
 const OCTA = octa();
 const ROCKS = [ico(0.45, 1), ico(0.45, 2), ico(0.45, 3), ico(0.45, 4)];
+const LEAVES = [ico(0.3, 11), ico(0.3, 12)];
+const CROWN = lump(0.24, 13);
+const SKIRT = skirt(7);
 export const BOX = box("xXyYzZ");
 const STANDING = box("xXYzZ"); // on the ground, or on something
 const WALLS = box("xXzZ"); // under a roof
@@ -151,6 +205,11 @@ const FRONT = box("Z");
 const BLADE = blade();
 const WEDGE = wedge();
 const PRISM = prism();
+const TILES = courses(6, 0.03);
+const THATCH = courses(3, 0.07);
+/// The parts of a windmill's sails (life.js).
+export const SAIL_SPAR = BOX;
+export const SAIL_CLOTH = SLAT;
 
 // ---- Builder -------------------------------------------------------------------
 
@@ -184,7 +243,14 @@ export class MeshBuilder {
     this.col = new Float32Array(4096);
     this.sway = new Float32Array(Math.ceil(4096 / 3));
     this.runs = [{ of: BOTH, from: 0 }]; // which shape it is for, from which number on
+    this.notes = []; // what moves by itself (`note`)
     this.bend(0);
+  }
+
+  /// Notes something here that moves by itself (life.js): { kind: "sails" |
+  /// "flags" | "smoke", x, y, z, yaw, size (m), color }.
+  note(what) {
+    this.notes.push(what);
   }
 
   /// Adds something in two shapes: `make(false)` the one seen close up,
@@ -386,6 +452,19 @@ function bits(h, shift, n = 1000) {
   return ((h >>> shift) % n) / n;
 }
 
+// Trees and roofs up to this far beyond the road's edge (m) are finer close up (M39 E).
+const FINE_TO = 35;
+
+const FLAG_COLORS = [[0.6, 0.04, 0.03], [0.03, 0.12, 0.5], [0.75, 0.42, 0.03], [0.8, 0.77, 0.68]]; // linear
+const FLAG_YAW = -Math.atan2(WIND_WAY[1], WIND_WAY[0]); // they fly the way the wind blows
+
+/// A flag `size` m long on a pole of `pole` m standing at (x, y, z), its
+/// colour by the hash `h`.
+function flag(b, x, y, z, pole, size, h) {
+  b.add(STEM3, { x, y, z, sx: 0.035, sy: pole, sz: 0.035 }, [0.12, 0.09, 0.06]);
+  b.note({ kind: "flags", x, y: y + pole - 0.33 * size, z, yaw: FLAG_YAW, size, color: FLAG_COLORS[h % FLAG_COLORS.length] });
+}
+
 /// How far buildings reach below the ground, so slopes never show a gap.
 const SINK = 2;
 
@@ -453,20 +532,21 @@ const PINE_TIERS = [[0.16, 0.34, 0.46], [0.38, 0.27, 0.4], [0.58, 0.19, 0.42]];
 /// for far off (MeshBuilder.twoShapes) keeps its outline and colours there:
 /// where they take over a metre is a few pixels (graphics.js simplerFrom).
 export const OBJECTS = {
-  pine(b, x, y, z, s, yaw, c) {
+  pine(b, x, y, z, s, yaw, c, h, out) {
+    const tier = out > FINE_TO ? CONE7 : SKIRT;
     b.twoShapes((far) => {
       b.add(far ? STEM3 : STEM6, { x, y, z, sx: 0.05 * s, sy: 0.3 * s, sz: 0.05 * s, yaw }, shade(c.trunk, 0.8), c.trunk);
       for (const [y0, r, h] of PINE_TIERS) {
         const wide = r * s * (far ? CONE5_WIDER : 1);
-        b.add(far ? CONE5 : CONE7, { x, y: y + y0 * s, z, sx: wide, sy: h * s, sz: wide, yaw: yaw + y0 * 5 },
+        b.add(far ? CONE5 : tier, { x, y: y + y0 * s, z, sx: wide, sy: h * s, sz: wide, yaw: yaw + y0 * 5 },
           shade(c.pine, 0.6), shade(c.pine, 1.15));
       }
     });
     return 0.32 * s;
   },
-  snowpine(b, x, y, z, s, yaw, c) {
+  snowpine(b, x, y, z, s, yaw, c, h, out) {
     b.twoShapes((far) => {
-      const tier = far ? CONE5 : CONE7;
+      const tier = far ? CONE5 : out > FINE_TO ? CONE7 : SKIRT;
       b.add(far ? STEM3 : STEM6, { x, y, z, sx: 0.05 * s, sy: 0.3 * s, sz: 0.05 * s, yaw }, shade(c.trunk, 0.8), c.trunk);
       for (const [y0, r, h] of PINE_TIERS) {
         const wide = r * s * (far ? CONE5_WIDER : 1);
@@ -488,6 +568,16 @@ export const OBJECTS = {
     b.twoShapes((far) => {
       b.add(far ? STEM3 : STEM6, { x, y, z, sx: 0.06 * s, sy: 0.55 * s, sz: 0.06 * s, yaw }, shade(c.trunk, 0.7), c.trunk);
       if (out > 40) return; // one crown, below
+      if (!far && !(out > FINE_TO)) {
+        // Close to the road: a dented crown with lumps of leaves round it.
+        for (const [ox, oy, oz, r, shape] of [[0, 0.69, 0, 0.27, CROWN], [0.19, 0.57, 0.06, 0.2, LEAVES[0]],
+          [-0.17, 0.59, -0.07, 0.21, LEAVES[1]], [0.05, 0.54, -0.13, 0.17, LEAVES[1]], [-0.05, 0.56, 0.13, 0.17, LEAVES[0]],
+          [0.08, 0.85, -0.05, 0.15, LEAVES[0]]]) {
+          b.add(shape, { x: x + (ox * cy + oz * sy) * s, y: y + oy * s, z: z + (-ox * sy + oz * cy) * s,
+            sx: r * s, sy: r * 0.9 * s, sz: r * s, yaw: yaw + ox * 9 + oz * 5 }, low, high);
+        }
+        return;
+      }
       for (const [ox, oy, oz, r] of [[0, 0.7, 0, 0.29], [0.18, 0.56, 0.06, 0.21], [-0.16, 0.58, -0.07, 0.22]]) {
         const simple = far && ox !== 0; // the top one stays round: its outline shows most
         const wider = simple ? OCTA_WIDER : 1;
@@ -535,7 +625,10 @@ export const OBJECTS = {
     });
     return 0;
   },
-  tent(b, x, y, z, s, yaw, c) {
+  tent(b, x, y, z, s, yaw, c, h) {
+    // Somebody home: smoke from the middle; else a pennant.
+    if ((h >>> 6) % 2) b.note({ kind: "smoke", x, y: y + 0.88 * s, z, size: 1.1 });
+    else flag(b, x, y + 0.86 * s, z, 1.1, 1, h >>> 7);
     b.twoShapes((far) => {
       const [side, roof] = far ? [STEM7, CONE7] : [STEM10, CONE10];
       b.add(side, { x, y, z, sx: 0.5 * s, sy: 0.42 * s, sz: 0.5 * s, yaw }, shade(c.tent, 0.8), c.tent);
@@ -678,7 +771,7 @@ export const OBJECTS = {
   },
   /// Old city: a townhouse `s` m tall in one of three plaster colours, with
   /// rows of windows, a tiled roof and a chimney.
-  townhouse(b, x, y, z, s, yaw, c, h) {
+  townhouse(b, x, y, z, s, yaw, c, h, out) {
     const w = 7 + bits(h, 3) * 3; // across the road
     const d = 6 + bits(h, 7) * 2.5; // along it (lots are 9-10 m)
     const wall = [c.plaster, c.plaster2, c.plaster3][h % 3];
@@ -686,8 +779,12 @@ export const OBJECTS = {
     const panes = d > 7.5 ? 3 : 2;
     const glass = { dark: [0.05, 0.05, 0.07], light: shade(c.window, WINDOW_LIGHT), wall, pane: 1.3 };
     for (let at = 1.6; at < s - 1.5; at += 3) windows(b, x, y, z, w, d, at, panes, yaw, h, glass);
-    b.add(PRISM, { x, y: y + s, z, sx: w + 0.5, sy: w * 0.42, sz: d + 0.3, yaw }, shade(c.roofTile, 0.8), c.roofTile);
+    b.twoShapes((far) => {
+      b.add(far || out > FINE_TO ? PRISM : TILES, { x, y: y + s, z, sx: w + 0.5, sy: w * 0.42, sz: d + 0.3, yaw },
+        shade(c.roofTile, 0.8), c.roofTile);
+    });
     const [px, pz] = turned(x, z, yaw, w * 0.2, d * 0.3);
+    if ((h >>> 9) % 4 === 0) b.note({ kind: "smoke", x: px, y: y + s + w * 0.35 + 0.8, z: pz, size: 1.2 });
     b.add(STANDING, { x: px, y: y + s + w * 0.35, z: pz, sx: 0.6, sy: 1.6, sz: 0.6, yaw }, c.stone);
     return 0;
   },
@@ -702,6 +799,7 @@ export const OBJECTS = {
     b.add(BOX, { x, y: y + s + 0.2, z, sx: w + 0.6, sy: 0.4, sz: w + 0.6, yaw }, shade(c.stone, 1.1));
     const roof = h % 2 ? c.copper : c.roofTile;
     b.add(CONE4, { x, y: y + s + 0.4, z, sx: w * 0.78, sy: 7, sz: w * 0.78, yaw: yaw + Math.PI / 4 }, shade(roof, 0.8), roof);
+    flag(b, x, y + s + 7.2, z, 2.4, 2.2, h >>> 4);
     return 0;
   },
   /// Old city: 14 m of city wall with battlements, now and then a round tower.
@@ -720,6 +818,7 @@ export const OBJECTS = {
         b.add(far ? CONE7 : CONE10, { x, y: y + 11, z, sx: 3.4, sy: 4.5, sz: 3.4, yaw }, shade(c.roofTile, 0.8), c.roofTile);
       }
     });
+    if (h % 4 === 0) flag(b, x, y + 15.3, z, 2.1, 2, h >>> 4);
     return 0;
   },
   /// Old city: an iron lantern post.
@@ -733,7 +832,7 @@ export const OBJECTS = {
   },
   /// Village: a whitewashed or timber cottage `s` m wide with a thatched
   /// roof, a door and a chimney.
-  cottage(b, x, y, z, s, yaw, c, h) {
+  cottage(b, x, y, z, s, yaw, c, h, out) {
     const w = s;
     const d = s * 1.3;
     const wall = h % 3 ? c.plaster : shade(c.timber, 1.4);
@@ -741,8 +840,12 @@ export const OBJECTS = {
     windows(b, x, y, z, w, d, s * 0.28, 2, yaw, h,
       { dark: [0.06, 0.05, 0.05], light: shade(c.window, WINDOW_LIGHT), wall, pane: 0.8 });
     b.add(STANDING, { x, y: y + 0.9, z, sx: w + 0.1, sy: 1.8, sz: 0.9, yaw }, c.timber);
-    b.add(PRISM, { x, y: y + s * 0.5, z, sx: w + 0.8, sy: s * 0.55, sz: d + 0.6, yaw }, shade(c.thatch, 0.75), c.thatch);
+    b.twoShapes((far) => {
+      b.add(far || out > FINE_TO ? PRISM : THATCH, { x, y: y + s * 0.5, z, sx: w + 0.8, sy: s * 0.55, sz: d + 0.6, yaw },
+        shade(c.thatch, 0.75), c.thatch);
+    });
     const [px, pz] = turned(x, z, yaw, w * 0.18, -d * 0.32);
+    if ((h >>> 9) % 2) b.note({ kind: "smoke", x: px, y: y + s * 0.85 + 0.8, z: pz, size: 1.1 });
     b.add(STANDING, { x: px, y: y + s * 0.85, z: pz, sx: 0.6, sy: 1.6, sz: 0.6, yaw }, c.stone);
     return 0;
   },
@@ -786,19 +889,15 @@ export const OBJECTS = {
     });
     return 0;
   },
-  /// Village: a windmill `s` m tall with four sails.
-  windmill(b, x, y, z, s, yaw, c, h) {
+  /// Village: a windmill `s` m tall; its four sails turn (life.js).
+  windmill(b, x, y, z, s, yaw, c) {
     b.add(SPIRE, { x, y: y - SINK, z, sx: 0.22 * s, sy: s * 0.8 + SINK, sz: 0.22 * s, yaw }, shade(c.plaster, 0.8), c.plaster);
     b.add(CONE7, { x, y: y + s * 0.8, z, sx: 0.16 * s, sy: 0.18 * s, sz: 0.16 * s, yaw }, shade(c.roofTile, 0.8), c.roofTile);
-    const [hx, hz] = turned(x, z, yaw, -0.18 * s, 0);
-    const turn = bits(h, 5) * Math.PI;
-    for (let k = 0; k < 4; k++) {
-      const a = turn + (k * Math.PI) / 2;
-      const r = 0.24 * s;
-      const [px, pz] = turned(hx, hz, yaw, 0, Math.sin(a) * r);
-      b.add(BOX, { x: px, y: y + s * 0.78 + Math.cos(a) * r, z: pz, sx: 0.08, sy: 0.48 * s, sz: 0.09 * s,
-        yaw, pitch: a }, c.sail);
-    }
+    // The hub, and the axle to it.
+    const [hx, hz] = turned(x, z, yaw, -0.2 * s, 0);
+    const [ax, az] = turned(x, z, yaw, -0.14 * s, 0);
+    b.add(BOX, { x: ax, y: y + s * 0.78, z: az, sx: 0.14 * s, sy: 0.03 * s, sz: 0.03 * s, yaw }, c.timber);
+    b.note({ kind: "sails", x: hx, y: y + s * 0.78, z: hz, yaw, size: 0.48 * s, color: c.sail });
     return 0;
   },
 
@@ -852,6 +951,10 @@ export const OBJECTS = {
         b.add(BOX, { x: x + ox * cy, y: y + GATE.height + (r + 0.5) * size, z: z - ox * sy, sx: wide, sy: size,
           sz: 0.3, yaw }, (k + r) % 2 ? [0.02, 0.02, 0.02] : [0.9, 0.9, 0.88]);
       }
+    }
+    for (const side of [-1, 1]) {
+      const ox = side * (GATE.width / 2 - 0.3);
+      flag(b, x + ox * cy, y + GATE.height + GATE.board, z - ox * sy, 2, 1.7, side > 0 ? 0 : 2);
     }
     return 0;
   },

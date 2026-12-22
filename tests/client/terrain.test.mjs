@@ -38,7 +38,7 @@ function tightCurves() {
 function build(world) {
   const track = new Track(world);
   const names = ["terrain", "road", "decal", "water", "scenery", "shadow", "billboard", "tufts"];
-  const materials = Object.fromEntries(names.map((n) => [n, new THREE.MeshBasicMaterial()]));
+  const materials = { ...Object.fromEntries(names.map((n) => [n, new THREE.MeshBasicMaterial()])), life: {} };
   return { track, chunks: new Chunks(track, world, materials, new THREE.Group()) };
 }
 

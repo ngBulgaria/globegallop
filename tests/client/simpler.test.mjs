@@ -91,7 +91,7 @@ test("chunks far off draw the simpler shapes, and turn back close by without fli
   const track = new Track(world);
   track.focus(0);
   const names = ["terrain", "road", "decal", "water", "scenery", "shadow", "billboard", "tufts"];
-  const materials = Object.fromEntries(names.map((n) => [n, new THREE.MeshBasicMaterial()]));
+  const materials = { ...Object.fromEntries(names.map((n) => [n, new THREE.MeshBasicMaterial()])), life: {} };
   const chunks = new Chunks(track, world, materials, new THREE.Group());
   chunks.simplerFrom = 300;
   while (chunks.update(50, 40, 1000, { x: 0, z: 0 }) !== Infinity);
@@ -137,12 +137,26 @@ test("the smaller a round part, the fewer faces it has", () => {
   assert.ok(horse.geometry.drawRange.count / 3 < 8000, `${horse.geometry.drawRange.count / 3} triangles close up`);
 });
 
-test("every point follows one bone wholly, as the shader reads only that one", () => {
-  for (const mesh of [createHorse(lookFor(1)), createPerson(lookFor(1)), createCow(0)]) {
-    const weight = mesh.geometry.attributes.skinWeight;
-    for (let i = 0; i < weight.count; i++) assert.equal(weight.getX(i), 1);
-  }
+test("every point follows one bone, or two where a joint bends up close; the shaders read no more", () => {
+  const twoBones = (mesh, d) => {
+    setDetail(mesh, d);
+    const { drawRange, index, attributes } = mesh.geometry;
+    const { skinIndex, skinWeight } = attributes;
+    let n = 0;
+    for (let i = 0; i < skinWeight.count; i++) {
+      assert.ok(Math.abs(skinWeight.getX(i) + skinWeight.getY(i) - 1) < 1e-6 && skinWeight.getZ(i) === 0);
+      if (skinWeight.getY(i) > 0) assert.notEqual(skinIndex.getX(i), skinIndex.getY(i));
+    }
+    for (let k = 0; k < drawRange.count; k++) if (skinWeight.getY(index.getX(k)) > 0) n++;
+    return n;
+  };
+  const horse = createHorse(lookFor(1));
+  assert.ok(twoBones(horse, 10) > 0, "knees, hocks and the neck");
+  assert.equal(twoBones(horse, 40), 0);
+  assert.equal(twoBones(createPerson(lookFor(1)), 10), 0);
+  assert.equal(twoBones(createCow(0), 10), 0);
   const { skinbase_vertex, skinnormal_vertex, skinning_vertex } = THREE.ShaderChunk;
-  assert.equal(skinbase_vertex.match(/getBoneMatrix/g).length, 1);
+  assert.equal(skinbase_vertex.match(/getBoneMatrix/g).length, 2);
+  assert.match(skinbase_vertex, /if \( skinWeight\.y > 0\.0 \)/); // the second one only where there is one
   for (const chunk of [skinnormal_vertex, skinning_vertex]) assert.ok(chunk.includes("boneMatX") && !/boneMat[YZW]|skinWeight/.test(chunk));
 });

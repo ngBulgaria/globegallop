@@ -57,7 +57,7 @@ function richWorld() {
 
 function materials() {
   const names = ["terrain", "road", "decal", "water", "scenery", "shadow", "billboard", "tufts"];
-  return Object.fromEntries(names.map((n) => [n, new THREE.MeshBasicMaterial()]));
+  return { ...Object.fromEntries(names.map((n) => [n, new THREE.MeshBasicMaterial()])), life: {} };
 }
 
 /// A stand-in for the Worker: runs the worker's code here, with messages
@@ -101,6 +101,11 @@ function sameChunk(a, b, c) {
     assert.deepEqual(ga.userData, gb.userData, `chunk ${c} ${name} near and far`);
   }
   assert.equal(a.tufts?.count, b.tufts?.count);
+  assert.deepEqual(Object.keys(a.life), Object.keys(b.life), `chunk ${c} life`);
+  for (const [kind, mesh] of Object.entries(a.life)) {
+    const places = (m) => (m.instanceMatrix ?? m.geometry.attributes.position).array;
+    assert.deepEqual(places(mesh), places(b.life[kind]), `chunk ${c} ${kind}`);
+  }
   if (a.tufts) assert.deepEqual(a.tufts.instanceMatrix.array, b.tufts.instanceMatrix.array);
   assert.equal(a.ox, b.ox);
   assert.equal(a.oz, b.oz);

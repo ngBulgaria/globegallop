@@ -1,7 +1,8 @@
 // 3D horses and riders, built from simple solids (ellipsoids, tapered
 // cylinders, cones) with vertex colours. Each model is one skinned mesh:
-// every part follows exactly one bone (legs, neck, tail, the rider's torso
-// and legs...), so a whole horse and rider is a single draw call. The shape
+// every part follows one bone (legs, neck, tail, the rider's torso and
+// legs...), up close two where a joint bends (M39 E: knees, hocks, the foot
+// of the neck), so a whole horse and rider is a single draw call. The shape
 // is built once and painted once per look; each rider only owns its bones.
 //
 // Model space: metres, y up, the horse faces -z, +x is its right side,
@@ -142,6 +143,32 @@ export function posedOnFrame(k, d, frame) {
 }
 
 const Y = new THREE.Vector3(0, 1, 0);
+const Z = new THREE.Vector3(0, 0, 1);
+
+/// 0 at `from`, 1 at `to`, smoothly between them (also when `from` > `to`).
+function smooth(from, to, v) {
+  const t = Math.min(1, Math.max(0, (v - from) / (to - from)));
+  return t * t * (3 - 2 * t);
+}
+
+// Shade baked into the colours (M39 E): every point is darker the more of
+// the other parts it faces: the belly between the legs, under the saddle and
+// the rider, below the jaw and the helmet. For it each part counts as the
+// ball that fits its box, stretched like it; SHADE_DEEP is how dark a point
+// right at one is, SHADE_MOST the most in all. Beyond SHADE_REACH of its own
+// size a part shades nothing, nor do parts smaller than SHADE_SMALL m.
+const SHADE_DEEP = 0.75;
+const SHADE_MOST = 0.55;
+const SHADE_REACH = 2.2;
+const SHADE_SMALL = 0.05;
+
+// How strongly the sun gleams on things (M39 E): coats, helmets, leather
+// and hooves; the rest is cloth and hair. By colour name or colour.
+const SHEEN = {
+  horse: 0.3, light: 0.3, dark: 0.22, sock: 0.15, coat: 0.12, patch: 0.12, helmet: 0.9, helmetStripe: 0.9,
+  [LEATHER]: 0.35, [BOOT]: 0.45, [HOOF]: 0.3, [EYE]: 1,
+};
+const SHEEN_SHARP = 26; // the higher the smaller the gleam
 
 /// Collects parts (each on one bone, coloured bottom to top) into one
 /// skinned shape. Colours are "#rrggbb", or names looked up when the shape
@@ -157,18 +184,61 @@ export class Parts {
     return Math.min(n, this.detail.around);
   }
 
-  add(geo, matrix, bone, color, top = color) {
-    this.list.push({ g: geo.clone().applyMatrix4(matrix), bone, color, top });
+  /// `bend`: { bone, by } when some of it follows a second bone: how much
+  /// (0-1) at height y is by(y).
+  add(geo, matrix, bone, color, top = color, bend = null) {
+    if (!geo.boundingBox) geo.computeBoundingBox();
+    const half = geo.boundingBox.getSize(new THREE.Vector3()).multiplyScalar(0.5).clampScalar(0.01, 100);
+    const ball = matrix.clone().multiply(new THREE.Matrix4().compose(
+      geo.boundingBox.getCenter(new THREE.Vector3()), new THREE.Quaternion(), half));
+    // (Not `geo.clone()`: that builds three.js's default ball or cylinder first.)
+    this.list.push({ g: new THREE.BufferGeometry().copy(geo).applyMatrix4(matrix), bone, color, top, bend, ball });
   }
 
-  ellipsoid(center, radii, bone, color, top, rot = [0, 0, 0]) {
+  /// A tube through `rings` ([x, y, z, radius], from one end to the other),
+  /// each square to the way the tube goes there, with smooth sides.
+  tube(rings, bone, color, top, bend = null, seg = 12) {
+    const n = this.around(seg);
+    const pos = [];
+    const nor = [];
+    const index = [];
+    const [a, b, along, u, v] = Array.from({ length: 5 }, () => new THREE.Vector3());
+    rings.forEach(([x, y, z, r], k) => {
+      const [before, after] = [rings[Math.max(0, k - 1)], rings[Math.min(rings.length - 1, k + 1)]];
+      along.copy(b.fromArray(after)).sub(a.fromArray(before));
+      const lean = (before[3] - after[3]) / along.length(); // the sides lean by how fast it gets thinner
+      along.normalize();
+      u.crossVectors(along, Z).normalize();
+      v.crossVectors(u, along);
+      for (let j = 0; j <= n; j++) {
+        const c = Math.cos((j / n) * Math.PI * 2);
+        const s = Math.sin((j / n) * Math.PI * 2);
+        a.set(0, 0, 0).addScaledVector(u, c).addScaledVector(v, s);
+        pos.push(x + a.x * r, y + a.y * r, z + a.z * r);
+        a.addScaledVector(along, lean).normalize();
+        nor.push(a.x, a.y, a.z);
+        if (!k || !j) continue;
+        const at = k * (n + 1) + j;
+        const below = at - n - 1;
+        index.push(below - 1, at - 1, below, below, at - 1, at);
+      }
+    });
+    const geo = new THREE.BufferGeometry();
+    geo.setAttribute("position", new THREE.Float32BufferAttribute(pos, 3));
+    geo.setAttribute("normal", new THREE.Float32BufferAttribute(nor, 3));
+    geo.setIndex(index);
+    this.add(geo, new THREE.Matrix4(), bone, color, top, bend);
+    geo.dispose();
+  }
+
+  ellipsoid(center, radii, bone, color, top, rot = [0, 0, 0], bend = null) {
     const m = new THREE.Matrix4().compose(
       new THREE.Vector3(...center),
       new THREE.Quaternion().setFromEuler(new THREE.Euler(...rot)),
       new THREE.Vector3(...radii),
     );
     const size = Math.max(...radii);
-    this.add(this.detail.balls.find(([most]) => size <= most)[1], m, bone, color, top);
+    this.add(this.detail.balls.find(([most]) => size <= most)[1], m, bone, color, top, bend);
   }
 
   /// A tapered cylinder from point a (radius ra) to point b (radius rb).
@@ -196,9 +266,49 @@ export class Parts {
     this.add(BOX_GEO, m, bone, color);
   }
 
+  /// How light each point is (SHADE_DEEP), one number a vertex, part after
+  /// part: 1 where no other part is in front of it. (Plain numbers: a horse
+  /// has 8000 points and 70 parts.)
+  shade() {
+    const balls = this.list.map(({ ball }) => {
+      const e = ball.elements;
+      const size = Math.max(...[0, 4, 8].map((k) => Math.hypot(e[k], e[k + 1], e[k + 2])));
+      return size < SHADE_SMALL ? null : { into: ball.clone().invert().elements, out: e, reach: size * SHADE_REACH };
+    });
+    const light = new Float32Array(this.list.reduce((sum, { g }) => sum + g.attributes.position.count, 0));
+    let at = 0;
+    this.list.forEach(({ g }, own) => {
+      g.computeBoundingSphere();
+      const { center, radius } = g.boundingSphere;
+      const near = balls.filter((b, k) => b && k !== own
+        && Math.hypot(b.out[12] - center.x, b.out[13] - center.y, b.out[14] - center.z) < radius + b.reach);
+      const P = g.attributes.position.array;
+      const N = g.attributes.normal.array;
+      for (let i = 0; i < P.length; i += 3) {
+        let left = 1;
+        for (const { into: m, out: e } of near) {
+          // As the ball sees it: a ball of radius 1 round the middle.
+          const x = m[0] * P[i] + m[4] * P[i + 1] + m[8] * P[i + 2] + m[12];
+          const y = m[1] * P[i] + m[5] * P[i + 1] + m[9] * P[i + 2] + m[13];
+          const z = m[2] * P[i] + m[6] * P[i + 1] + m[10] * P[i + 2] + m[14];
+          const far = Math.sqrt(x * x + y * y + z * z);
+          if (far > SHADE_REACH) continue;
+          const nx = e[0] * N[i] + e[1] * N[i + 1] + e[2] * N[i + 2];
+          const ny = e[4] * N[i] + e[5] * N[i + 1] + e[6] * N[i + 2];
+          const nz = e[8] * N[i] + e[9] * N[i + 1] + e[10] * N[i + 2];
+          const facing = -(nx * x + ny * y + nz * z) / Math.max(1e-6, far * Math.sqrt(nx * nx + ny * ny + nz * nz));
+          if (facing > 0) left *= 1 - SHADE_DEEP * facing * (1 - smooth(1, SHADE_REACH, far)) / Math.max(1, far * far);
+        }
+        light[at++] = Math.max(1 - SHADE_MOST, left);
+      }
+    });
+    return light;
+  }
+
   /// The parts as one geometry without colours, and what `paint` needs to
   /// add them: { geo, height (per vertex: 0-1 from its part's bottom to its
-  /// top), parts [{ count (vertices), color, top }] }.
+  /// top), light (per vertex: `shade`), parts [{ count (vertices), color,
+  /// top }] }.
   shape() {
     const verts = this.list.reduce((sum, { g }) => sum + g.attributes.position.count, 0);
     const pos = new Float32Array(verts * 3);
@@ -206,10 +316,12 @@ export class Parts {
     const skinIndex = new Uint16Array(verts * 4);
     const skinWeight = new Float32Array(verts * 4);
     const height = new Float32Array(verts);
+    const sheen = new Float32Array(verts);
+    const light = this.shade();
     const index = [];
     const parts = [];
     let o = 0;
-    for (const { g, bone, color, top } of this.list) {
+    for (const { g, bone, color, top, bend } of this.list) {
       const P = g.attributes.position;
       pos.set(P.array, o * 3);
       nor.set(g.attributes.normal.array, o * 3);
@@ -221,9 +333,13 @@ export class Parts {
       }
       for (let i = 0; i < P.count; i++) {
         height[o + i] = hi > lo ? (P.getY(i) - lo) / (hi - lo) : 1;
+        const second = bend ? bend.by(P.getY(i)) : 0;
         skinIndex[(o + i) * 4] = bone;
-        skinWeight[(o + i) * 4] = 1;
+        skinWeight[(o + i) * 4] = 1 - second;
+        skinIndex[(o + i) * 4 + 1] = bend?.bone ?? 0;
+        skinWeight[(o + i) * 4 + 1] = second;
       }
+      sheen.fill(SHEEN[top] ?? 0, o, o + P.count);
       const idx = g.index;
       if (idx) for (let i = 0; i < idx.count; i++) index.push(o + idx.getX(i));
       else for (let i = 0; i < P.count; i++) index.push(o + i);
@@ -236,8 +352,9 @@ export class Parts {
     geo.setAttribute("normal", new THREE.BufferAttribute(nor, 3));
     geo.setAttribute("skinIndex", new THREE.Uint16BufferAttribute(skinIndex, 4));
     geo.setAttribute("skinWeight", new THREE.BufferAttribute(skinWeight, 4));
+    geo.setAttribute("sheen", new THREE.BufferAttribute(sheen, 1));
     geo.setIndex(index);
-    return { geo, height, parts };
+    return { geo, height, light, parts };
   }
 }
 
@@ -245,7 +362,7 @@ export class Parts {
 /// colours with every other one painted from it, so a new rider's look costs
 /// next to nothing (building a whole horse held up a frame). `colors`: name
 /// -> "#rrggbb".
-export function paint({ geo, height, parts }, colors = {}) {
+export function paint({ geo, height, light, parts }, colors = {}) {
   const col = new Float32Array(height.length * 3);
   const from = new THREE.Color();
   const to = new THREE.Color();
@@ -255,9 +372,10 @@ export function paint({ geo, height, parts }, colors = {}) {
     to.set(colors[top] ?? top);
     for (let i = 0; i < count; i++, v++) {
       const t = height[v];
-      col[v * 3] = from.r + (to.r - from.r) * t;
-      col[v * 3 + 1] = from.g + (to.g - from.g) * t;
-      col[v * 3 + 2] = from.b + (to.b - from.b) * t;
+      const lit = light[v];
+      col[v * 3] = (from.r + (to.r - from.r) * t) * lit;
+      col[v * 3 + 1] = (from.g + (to.g - from.g) * t) * lit;
+      col[v * 3 + 2] = (from.b + (to.b - from.b) * t) * lit;
     }
   }
   const out = new THREE.BufferGeometry();
@@ -291,7 +409,13 @@ function horseShape(detail) {
   p.ellipsoid([0, 1.66, 0.02], [0.2, 0.08, 0.32], B.body, LEATHER);
   p.ellipsoid([0, 1.72, 0.27], [0.17, 0.08, 0.07], B.body, LEATHER);
   // Neck, mane and head: a broad forehead, deep cheeks, a narrower muzzle.
-  p.limb([0, 1.4, -0.7], [0, 2.0, -1.12], 0.25, 0.15, B.neck, horse, light);
+  if (p.detail.fine) {
+    // Growing out of the chest: its foot stays with the body.
+    p.tube([[0, 1.22, -0.6, 0.27], [0, 1.42, -0.72, 0.25], [0, 1.58, -0.83, 0.215], [0, 1.78, -0.97, 0.18],
+      [0, 2.0, -1.12, 0.15]], B.neck, horse, light, { bone: B.body, by: (y) => 1 - smooth(1.3, 1.62, y) });
+  } else {
+    p.limb([0, 1.4, -0.7], [0, 2.0, -1.12], 0.25, 0.15, B.neck, horse, light);
+  }
   p.limb(CREST[0], CREST[1], 0.05, 0.045, B.neck, tail, tail, 4);
   maneShape(p, tail);
   p.ellipsoid([0, 1.98, -1.34], [0.13, 0.15, 0.3], B.neck, horse, light, [-0.6, 0, 0]);
@@ -317,16 +441,30 @@ function horseShape(detail) {
     const hind = k >= 2;
     const upper = B.upper[k];
     const lower = B.lower[k];
-    if (hind) p.ellipsoid([x * 1.05, 1.08, z + 0.02], [0.14, 0.27, 0.22], upper, horse, horse);
-    p.limb([x, 1.12, z], [x, 0.56, z + (hind ? 0.02 : 0)], hind ? 0.12 : 0.11, 0.065, upper, dark, horse);
     const sock = hind ? "sock" : dark;
     if (p.detail.fine) {
-      // The forearm's muscle, the knee or hock, and the coronet over the hoof.
-      if (!hind) p.ellipsoid([x, 0.92, z - 0.02], [0.1, 0.17, 0.11], upper, dark, horse);
-      p.ellipsoid([x, 0.57, z + (hind ? 0.04 : -0.01)], [0.07, 0.07, 0.075], lower, sock);
+      // One leg from top to hoof that bends at the knee or hock: around it
+      // the skin follows both bones (M39 E).
+      const joint = { bone: lower, by: (y) => 1 - smooth(0.47, 0.67, y) };
+      const back = hind ? 0.02 : 0;
+      p.tube([[x, 1.12, z, hind ? 0.12 : 0.11], [x, 0.86, z + back * 0.5, hind ? 0.1 : 0.092],
+        [x, 0.7, z + back, 0.072], [x, 0.63, z + back, 0.067], [x, 0.57, z + back, 0.066]], upper, dark, horse, joint);
+      p.tube([[x, 0.57, z + back, 0.066], [x, 0.51, z + back, 0.062], [x, 0.44, z + back * 0.8, 0.054],
+        [x, 0.28, z + back * 0.4, 0.048], [x, 0.12, z, 0.052]], upper, sock, sock, joint);
+      // The thigh, or the forearm's muscle; the knee or hock; the coronet over the hoof.
+      if (hind) {
+        p.ellipsoid([x * 1.05, 1.08, z + 0.02], [0.14, 0.27, 0.22], upper, horse, horse, [0, 0, 0],
+          { bone: B.body, by: (y) => 0.7 * smooth(1.0, 1.3, y) });
+      } else {
+        p.ellipsoid([x, 0.92, z - 0.02], [0.1, 0.17, 0.11], upper, dark, horse);
+      }
+      p.ellipsoid([x, 0.57, z + (hind ? 0.04 : -0.01)], [0.07, 0.07, 0.075], upper, sock, sock, [0, 0, 0], joint);
       p.limb([x, 0.09, z - 0.005], [x, 0.13, z], 0.07, 0.06, lower, dark, dark, 8);
+    } else {
+      if (hind) p.ellipsoid([x * 1.05, 1.08, z + 0.02], [0.14, 0.27, 0.22], upper, horse, horse);
+      p.limb([x, 1.12, z], [x, 0.56, z + (hind ? 0.02 : 0)], hind ? 0.12 : 0.11, 0.065, upper, dark, horse);
+      p.limb([x, 0.58, z + (hind ? 0.02 : 0)], [x, 0.12, z], 0.06, 0.05, lower, sock);
     }
-    p.limb([x, 0.58, z + (hind ? 0.02 : 0)], [x, 0.12, z], 0.06, 0.05, lower, sock);
     p.ellipsoid([x, 0.14, z], [0.065, 0.07, 0.07], lower, sock);
     p.limb([x, 0, z - 0.01], [x, 0.1, z], 0.08, 0.065, lower, HOOF, HOOF, 8);
   });
@@ -482,6 +620,14 @@ function shapeOf(model, level) {
   return (model.shapes[level] = level === last ? own : withShadow(own, shapeOf(model, last)));
 }
 
+/// Two lists of numbers (Float32Array), one after the other.
+function joined(a, b) {
+  const out = new Float32Array(a.length + b.length);
+  out.set(a);
+  out.set(b, a.length);
+  return out;
+}
+
 /// Shape `own` followed by the shape `simple` in the same buffers: drawn as
 /// `own`, while `geo.userData.shadow` says where `simple`'s faces are.
 function withShadow(own, simple) {
@@ -495,10 +641,14 @@ function withShadow(own, simple) {
   }
   const first = own.geo.attributes.position.count;
   const [faces, simpler] = [own.geo.index.array, simple.geo.index.array];
-  geo.setIndex([...faces, ...Array.from(simpler, (i) => i + first)]);
+  const index = new Uint16Array(faces.length + simpler.length);
+  index.set(faces);
+  index.set(simpler.map((i) => i + first), faces.length);
+  geo.setIndex(new THREE.BufferAttribute(index, 1));
   geo.setDrawRange(0, faces.length);
   geo.userData.shadow = { start: faces.length, count: simpler.length };
-  return { geo, height: [...own.height, ...simple.height], parts: [...own.parts, ...simple.parts] };
+  return { geo, height: joined(own.height, simple.height), light: joined(own.light, simple.light),
+    parts: [...own.parts, ...simple.parts] };
 }
 
 /// Builds every shape now: each takes longer than a frame has to spare.
@@ -535,22 +685,36 @@ export function colorsOf(look) {
 /// out from the ground behind them: render.js sets its colour by region.
 export const rim = { color: { value: new THREE.Color(0.3, 0.3, 0.3) } };
 /// The one material of every horse, rider and cow (render.js lets the clouds'
-/// shadows fall on it).
+/// shadows fall on it). Where USE_MIRROR is set (graphics.js mirror) the sun
+/// gleams on what has a sheen (SHEEN), as much of it as gets there.
 export const material = new THREE.MeshLambertMaterial({ vertexColors: true });
 material.onBeforeCompile = (shader) => {
   shader.uniforms.rimColor = rim.color;
+  shader.vertexShader = shader.vertexShader
+    .replace("#include <common>", "#include <common>\n#ifdef USE_MIRROR\nattribute float sheen;\nvarying float vSheen;\n#endif")
+    .replace("#include <begin_vertex>", "#include <begin_vertex>\n#ifdef USE_MIRROR\nvSheen = sheen;\n#endif");
   shader.fragmentShader = shader.fragmentShader
-    .replace("#include <common>", "#include <common>\nuniform vec3 rimColor;")
+    .replace("#include <common>", "#include <common>\nuniform vec3 rimColor;\n#ifdef USE_MIRROR\nvarying float vSheen;\n#endif")
     .replace("#include <envmap_fragment>", `#include <envmap_fragment>
-float rimFacing = 1.0 - saturate( dot( normal, normalize( vViewPosition ) ) );
-outgoingLight += rimColor * rimFacing * rimFacing * rimFacing;`);
+vec3 toEye = normalize( vViewPosition );
+float rimFacing = 1.0 - saturate( dot( normal, toEye ) );
+outgoingLight += rimColor * rimFacing * rimFacing * rimFacing;
+#if defined( USE_MIRROR ) && NUM_DIR_LIGHTS > 0
+vec3 sunHere = reflectedLight.directDiffuse / max( diffuseColor.rgb, vec3( 0.01 ) );
+float gleam = saturate( dot( normal, normalize( directionalLights[ 0 ].direction + toEye ) ) );
+outgoingLight += sunHere * vSheen * pow( gleam, ${SHEEN_SHARP.toFixed(1)} );
+#endif`);
 };
 
-// Every point here follows one bone, wholly. three.js moves each by four,
-// weighted, and reads all four matrices from a texture (16 reads a point);
-// these read the one (M39 B). For every skinned material compiled from now
-// on, the one that draws the sun's shadows too.
-THREE.ShaderChunk.skinbase_vertex = "#ifdef USE_SKINNING\n\tmat4 boneMatX = getBoneMatrix( skinIndex.x );\n#endif";
+// Points here follow one bone, or two at a joint. three.js moves each by
+// four, weighted, and reads all four matrices from a texture (16 reads a
+// point); these read the one (M39 B), and the second only where there is one
+// (M39 E). For every skinned material compiled from now on, the one that
+// draws the sun's shadows too.
+THREE.ShaderChunk.skinbase_vertex = `#ifdef USE_SKINNING
+	mat4 boneMatX = getBoneMatrix( skinIndex.x );
+	if ( skinWeight.y > 0.0 ) boneMatX = boneMatX * skinWeight.x + getBoneMatrix( skinIndex.y ) * skinWeight.y;
+#endif`;
 THREE.ShaderChunk.skinnormal_vertex = `#ifdef USE_SKINNING
 	objectNormal = ( bindMatrixInverse * ( boneMatX * ( bindMatrix * vec4( objectNormal, 0.0 ) ) ) ).xyz;
 #endif`;
@@ -637,6 +801,20 @@ const BOUNCE = [0.02, 0.04, 0.06, 0.07];
 /// How far up its hop (0-1) a horse is in gait `g` at `phase` (rad).
 export function hopOf(g, phase) {
   return (1 - Math.cos(g >= 2 ? phase : phase * 2)) / 2;
+}
+
+/// The legs (0-3: front left, front right, hind left, hind right) that come
+/// down between `from` and `to` (rad, a stride is 2π) in gait `g`.
+export function landings(g, from, to) {
+  const strides = (phase, k) => Math.floor(phase / (Math.PI * 2) + LEG_OFFSETS[g][k]);
+  return [0, 1, 2, 3].filter((k) => strides(to, k) > strides(from, k));
+}
+
+/// Where leg k comes down in gait `g`: [m ahead of the horse's middle, m to
+/// its right].
+export function hoofAt(g, k) {
+  const [x, y, z] = HORSE_BONES[B.upper[k]][1];
+  return [-z + Math.sin(SWING[g]) * y, x];
 }
 
 const ROCK = [0, 0.01, 0.06, 0.05];

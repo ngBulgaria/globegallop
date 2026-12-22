@@ -22,6 +22,18 @@ export const SUN = new THREE.Vector3(SUN_FROM.x * Math.cos(SUN_HEIGHT), Math.sin
 export const SHADOW_DIR = [-SUN.x / Math.hypot(SUN.x, SUN.z), -SUN.z / Math.hypot(SUN.x, SUN.z)];
 export const SHADOW_REACH = Math.hypot(SUN.x, SUN.z) / SUN.y;
 const CLOUDS = 16;
+// Their shapes, one after another round the sky (M39 E; one for all until
+// then): how many puffs, how big (times), how far up and down they lie and
+// how high they heap up in the middle (texels), where the heap is (1: in the
+// middle, less: toward the right, more: the left), how long the cloud is and
+// how tall for that (times). Fair-weather heaps, long flat banks, a tall
+// one, small torn ones.
+const CLOUD_SHAPES = [
+  { puffs: 14, puff: 1, spread: 24, heap: 14, lean: 1, size: 1, flat: 1 },
+  { puffs: 18, puff: 0.55, spread: 10, heap: 3, lean: 1, size: 1.35, flat: 0.6 },
+  { puffs: 20, puff: 0.85, spread: 22, heap: 24, lean: 1.6, size: 0.9, flat: 1.5 },
+  { puffs: 9, puff: 0.6, spread: 34, heap: 6, lean: 0.7, size: 0.6, flat: 0.9 },
+];
 const CLOUD_DRIFT = 0.003; // rad/s the clouds drift round (about 2.5 m/s at their distance)
 const CAMERA_UP = 5; // m the camera rides above the road (render.js CAMERA_HEIGHT)
 // Fog (M24 A): thinner high up, so the valley floor is hazier than the tops of
@@ -266,13 +278,14 @@ export class Sky {
 
     // Clouds drift round slowly, each at its own pace, lighter and warmer
     // toward the sun, greyer away from it (a material each for its colour).
-    const cloudMap = cloudTexture();
+    const cloudMaps = CLOUD_SHAPES.map(cloudTexture);
     this.clouds = [];
     for (let k = 0; k < CLOUDS; k++) {
-      const material = new THREE.SpriteMaterial({ map: cloudMap, transparent: true, depthWrite: false, fog: false });
+      const material = new THREE.SpriteMaterial({ map: cloudMaps[k % CLOUD_SHAPES.length], transparent: true, depthWrite: false, fog: false });
       const cloud = new THREE.Sprite(material);
-      const w = 260 + hash01(k * 5 + 3) * 300;
-      cloud.scale.set(w, w * 0.35, 1);
+      const { size, flat } = CLOUD_SHAPES[k % CLOUD_SHAPES.length];
+      const w = (260 + hash01(k * 5 + 3) * 300) * size;
+      cloud.scale.set(w, w * 0.35 * flat, 1);
       cloud.renderOrder = -4;
       this.group.add(cloud);
       this.clouds.push({
@@ -307,7 +320,8 @@ export class Sky {
   /// m from foot to crest: faces with spurs and valleys, lit by the sun and
   /// lighter toward the top (vertex colours; the region's colour is the
   /// material's), the taller peaks under snow (`cap`: how much, when the
-  /// region has snow caps). Flat-shaded, each triangle its own light.
+  /// region has snow caps). Each point has the light of the slope round it:
+  /// with a light for each triangle the sunny side looked like broken glass.
   ridge(radius, low, high, salt, depth) {
     const n = 180;
     const rows = ROWS;
@@ -324,21 +338,24 @@ export class Sky {
     const pos = [];
     const col = [];
     const cap = [];
-    const e1 = new THREE.Vector3();
-    const e2 = new THREE.Vector3();
+    const along = new THREE.Vector3();
+    const up = new THREE.Vector3();
     const normal = new THREE.Vector3();
-    const tri = (p, q, r) => {
-      e1.set(q.x - p.x, q.y - p.y, q.z - p.z);
-      e2.set(r.x - p.x, r.y - p.y, r.z - p.z);
-      normal.crossVectors(e1, e2).normalize();
-      // Faces look toward the middle of the ring (where the camera is).
-      if (normal.x * p.x + normal.z * p.z > 0) normal.negate();
+    points.forEach((column, i) => column.forEach((p, k) => {
+      const [before, after] = [points[(i + n - 1) % n][k], points[(i + 1) % n][k]];
+      const [below, above] = [column[Math.max(0, k - 1)], column[Math.min(rows.length - 1, k + 1)]];
+      along.subVectors(after, before);
+      up.subVectors(above, below);
+      normal.crossVectors(along, up).normalize();
+      if (normal.y < 0) normal.negate(); // the ground's upper side
       const sun = Math.max(0, normal.dot(SUN));
-      const light = MOUNTAIN_SHADE + MOUNTAIN_SUN * sun;
-      const tint = mix(MOUNTAIN_COOL, MOUNTAIN_WARM, Math.min(1, sun * 1.5));
-      for (const v of [p, q, r]) {
+      const light = p.air * (MOUNTAIN_SHADE + MOUNTAIN_SUN * sun);
+      p.color = mix(MOUNTAIN_COOL, MOUNTAIN_WARM, Math.min(1, sun * 1.5)).map((v) => v * light);
+    }));
+    const tri = (...corners) => {
+      for (const v of corners) {
         pos.push(v.x, v.y, v.z);
-        col.push(v.air * light * tint[0], v.air * light * tint[1], v.air * light * tint[2]);
+        col.push(...v.color);
         cap.push(v.cap);
       }
     };
@@ -508,15 +525,17 @@ export class Sky {
 }
 
 /// A soft white cloud on a transparent canvas.
-function cloudTexture() {
+/// `shape` (CLOUD_SHAPES), number `n` of them: round puffs along its length.
+function cloudTexture(shape, n) {
   const c = document.createElement("canvas");
   c.width = 256;
   c.height = 96;
   const g = c.getContext("2d");
-  for (let k = 0; k < 14; k++) {
-    const x = 40 + hash01(k * 3 + 100) * 176;
-    const y = 52 + (hash01(k * 3 + 101) - 0.5) * 24 - Math.sin(((x - 40) / 176) * Math.PI) * 14;
-    const r = 18 + hash01(k * 3 + 102) * 22;
+  for (let k = 0; k < shape.puffs; k++) {
+    const u = hash01(k * 3 + 100 + n * 61);
+    const x = 40 + u * 176;
+    const y = 52 + (hash01(k * 3 + 101 + n * 61) - 0.5) * shape.spread - Math.sin(u ** shape.lean * Math.PI) * shape.heap;
+    const r = (18 + hash01(k * 3 + 102 + n * 61) * 22) * shape.puff;
     const grad = g.createRadialGradient(x, y, 0, x, y, r);
     grad.addColorStop(0, "rgba(255,255,255,0.75)");
     grad.addColorStop(1, "rgba(255,255,255,0)");

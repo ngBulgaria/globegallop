@@ -14,6 +14,7 @@ import { weather } from "./weather.js";
 
 /// The shared clock and strength of the wind (render.js moves them on).
 export const wind = { time: { value: 0 }, strength: { value: 1 } };
+export const WIND_WAY = [0.8, 0.6]; // the way it blows (x, z in the world; length 1)
 export const WIND_CALM = 1; // strength in fair weather...
 export const WIND_RAIN = 2.2; // ...and in full rain
 
@@ -53,7 +54,7 @@ uniform float windStrength;
 vec2 windPush( vec2 p ) {
   float t = windTime * 1.6 + dot( p, vec2( 0.11, 0.07 ) );
   float gust = 0.55 + 0.45 * sin( windTime * 0.35 + dot( p, vec2( 0.013, 0.009 ) ) );
-  return vec2( 0.8, 0.6 ) * windStrength * gust * ( 0.5 + 0.4 * sin( t ) + 0.2 * sin( t * 2.7 + 1.3 ) );
+  return vec2( ${WIND_WAY} ) * windStrength * gust * ( 0.5 + 0.4 * sin( t ) + 0.2 * sin( t * 2.7 + 1.3 ) );
 }`;
 
 /// Makes the scenery material sway and shine: each vertex by its `sway`

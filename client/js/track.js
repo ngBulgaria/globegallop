@@ -243,6 +243,7 @@ export const PALETTES = [
     postTop: [180, 70, 50],
   },
 ];
+export const DESERT = 1;
 export const SNOW = 2;
 export const FOREST = 3;
 // The light of each region kind (M24 A), in the order of PALETTES: the sun's

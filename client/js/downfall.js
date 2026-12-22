@@ -6,6 +6,7 @@
 
 import * as THREE from "../vendor/three/three.module.js";
 import { ease } from "./camera.js";
+import { WIND_WAY } from "./nature.js";
 
 // What falls: how many at most (graphics.js `fall` says how much of it), the
 // box it falls in (m), how it moves (m/s: down, and with the wind) and swings
@@ -19,7 +20,6 @@ export const FALLS = {
     color: [0.95, 0.97, 1], solid: 0.95 },
   leaves: { most: 140, box: [28, 10, 28], down: 0.9, wind: 1.1, swing: 0.6, size: 0.085, solid: 0.95 },
 };
-const WIND_WAY = [0.8, 0.6]; // the way the wind blows (nature.js WIND)
 const AHEAD = 0.32; // the box's middle lies this share of it ahead of the camera: less falls behind it unseen
 const SPEED_RATE = 8; // 1/s: how fast the streaks follow the camera's speed
 const JUMP = 4; // m the camera moves in a frame at most; more is a cut or a jump, no speed

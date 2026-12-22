@@ -15,6 +15,23 @@ const REANCHOR = 1000; // m from the anchor before it moves
 const DRAG = 3; // 1/s: how fast a puff's own speed dies away
 const PLAIN = { opacity: 0.5, rise: 0.25, grow: 1.4 }; // hoof dust: see `add`
 
+/// Moves the anchor of `ring` (a Dust, or Prints) to the camera's origin
+/// `origin` when that has got far away, and its places (`at`: x, y, z, ...
+/// a slot) with it.
+export function keepNear(ring, origin) {
+  ring.anchor ??= { x: origin.x, z: origin.z };
+  const dx = ring.anchor.x - origin.x;
+  const dz = ring.anchor.z - origin.z;
+  if (Math.abs(dx) < REANCHOR && Math.abs(dz) < REANCHOR) return;
+  const { array, itemSize } = ring.at;
+  for (let k = 0; k < array.length; k += itemSize) {
+    array[k] += dx;
+    array[k + 2] += dz;
+  }
+  ring.anchor = { x: origin.x, z: origin.z };
+  ring.dirty = true;
+}
+
 export class Dust {
   constructor(scene) {
     const n = DUST_SLOTS;
@@ -120,7 +137,7 @@ export class Dust {
   /// all the time (`rise`, m/s; below 0 it falls), how many times as big it
   /// gets (`grow`).
   add(origin, x, y, z, vx, vy, vz, size, life, color, more = {}) {
-    this.follow(origin);
+    keepNear(this, origin);
     const k = this.next;
     this.next = (k + 1) % DUST_SLOTS;
     this.at.array.set([x + origin.x - this.anchor.x, y, z + origin.z - this.anchor.z], k * 3);
@@ -145,28 +162,12 @@ export class Dust {
   update(origin, dt, perMetre) {
     this.uniforms.now.value += dt;
     this.uniforms.perMetre.value = perMetre;
-    this.follow(origin);
+    keepNear(this, origin);
     this.uniforms.shift.value.set(this.anchor.x - origin.x, 0, this.anchor.z - origin.z);
     if (this.dirty) {
       for (const a of [this.at, this.speed, this.born, this.life, this.size, this.tint, this.end, this.style]) a.needsUpdate = true;
       this.dirty = false;
     }
-  }
-
-  /// Moves the anchor to the origin when it has got far away, and the puffs
-  /// with it.
-  follow(origin) {
-    if (!this.anchor) this.anchor = { x: origin.x, z: origin.z };
-    const dx = this.anchor.x - origin.x;
-    const dz = this.anchor.z - origin.z;
-    if (Math.abs(dx) < REANCHOR && Math.abs(dz) < REANCHOR) return;
-    const a = this.at.array;
-    for (let k = 0; k < DUST_SLOTS; k++) {
-      a[k * 3] += dx;
-      a[k * 3 + 2] += dz;
-    }
-    this.anchor = { x: origin.x, z: origin.z };
-    this.dirty = true;
   }
 
   dispose() {

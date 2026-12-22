@@ -18,6 +18,7 @@ import { FLAT, TERRAIN_EDGE, WATER_DOWN, hash, mix, toLinear, wrap } from "./tra
 import { SHADOW_DIR } from "./sky.js";
 import { BOX, FLEX, MeshBuilder, OBJECTS, REGION_SCENERY, ShadowBuilder } from "./scenery.js";
 import { buffersOf, geoData, toGeometry } from "./geodata.js";
+import { FLAGS_GONE, SMOKE_GONE, dropLife, lifeMeshes, lifeShapes } from "./life.js";
 import {
   MAX_TUFTS, REGION_TUFTS, TUFT_FAR, TUFT_GONE, TUFT_NEAR, WATER_PERIOD, tuftCount, tuftGeometry, tuftMesh,
 } from "./nature.js";
@@ -235,7 +236,7 @@ export class ChunkBuilder {
     const i0 = c * CHUNK_SEGS;
     const i1 = i0 + CHUNK_SEGS;
     const o = track.point(i0);
-    const chunk = { c, ox: o.x, oz: o.z, geos: {}, tufts: null };
+    const chunk = { c, ox: o.x, oz: o.z, geos: {}, tufts: null, notes: null };
     const geos = chunk.geos;
     geos.terrain = yield* this.buildTerrain(i0, i1, chunk);
     yield;
@@ -251,6 +252,7 @@ export class ChunkBuilder {
     const boards = this.buildBillboards(c, chunk, objects);
     if (boards) geos.billboard = boards;
     if (!objects.empty) geos.scenery = objects.arrays();
+    if (objects.notes.length) chunk.notes = objects.notes; // what moves by itself (life.js)
     if (!shadows.empty) geos.shadow = shadows.arrays();
     yield;
     chunk.tufts = this.buildTufts(i0, i1, chunk);
@@ -787,7 +789,7 @@ export class ChunkBuilder {
 /// (see BUILD_NOW); kept up to MAX_CHUNKS.
 export class Chunks {
   /// materials: { terrain, road, decal, water, scenery, shadow, billboard,
-  /// tufts }; worker: a ChunkWorker (null: everything is built in the page).
+  /// tufts, life (life.js lifeMaterials) }; worker: a ChunkWorker (null: everything is built in the page).
   constructor(track, world, materials, parent, worker = null) {
     this.track = track;
     this.world = world;
@@ -800,6 +802,8 @@ export class Chunks {
     this.job = null; // the chunk being built in the page: { c, steps }
     this.filled = false; // everything in view was built once
     this.tuftShape = tuftGeometry();
+    this.lifeShapes = lifeShapes();
+    this.showLife = true; // the graphics level draws smoke (graphics.js)
     this.showTufts = true; // the graphics level draws them (graphics.js)
     this.simplerFrom = 300; // m: scenery in chunks farther off is drawn in its simpler shapes (graphics.js)
     this.castShadows = false; // scenery and boards cast real sun shadows (High)
@@ -856,6 +860,8 @@ export class Chunks {
       this.show(chunk, origin);
       // Tufts only near the camera (they grow in before TUFT_GONE m).
       if (chunk.tufts) chunk.tufts.visible = this.showTufts && c * span < camU + TUFT_GONE;
+      if (chunk.life.flags) chunk.life.flags.visible = dist < FLAGS_GONE;
+      if (chunk.life.smoke) chunk.life.smoke.visible = this.showLife && dist < SMOKE_GONE;
       this.pickShapes(chunk, dist);
       for (const mesh of chunk.casters ?? []) mesh.castShadow = this.castShadows;
     }
@@ -938,6 +944,7 @@ export class Chunks {
       chunk.tufts.geometry.dispose();
       chunk.tufts.dispose();
     }
+    dropLife(chunk.life);
   }
 
   dispose() {
@@ -990,6 +997,8 @@ export class Chunks {
       chunk.tufts.receiveShadow = true;
       g.add(chunk.tufts);
     }
+    chunk.life = lifeMeshes(this.lifeShapes, this.materials.life, data.notes ?? []);
+    for (const mesh of Object.values(chunk.life)) g.add(mesh);
     chunk.group = g;
     this.parent.add(g);
     this.chunks.set(data.c, chunk);
