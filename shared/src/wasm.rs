@@ -2,7 +2,8 @@
 //!
 //! One `Game` class for both modes, so the JS game loop does not care:
 //! - offline: the whole simulation (player + bots) runs here, on the endless
-//!   road or as a race (M19, [`crate::race`]);
+//!   road, as a race (M19, [`crate::race`]) or a recorded race ridden again
+//!   (M36, [`crate::recording`]);
 //! - online: the server simulates; here we predict the player and
 //!   interpolate everyone else (see [`crate::net`]).
 
@@ -18,6 +19,8 @@ use crate::net::{NetClient, blend_views};
 use crate::obstacles::ObstacleKind;
 use crate::protocol::{self, ClientMsg, INTEREST_RADIUS, Mode, RiderView, ServerMsg, Welcome};
 use crate::race::{Race, RaceRules};
+use crate::recording::{Playback, Recording};
+use crate::ride::{Bots, Ride};
 use crate::rider::{Input, Rider, Surroundings};
 use crate::room::{self, NoRoom, RoomAction, RoomSettings};
 use crate::sim::{Event, Sim, UnseatHow};
@@ -67,15 +70,67 @@ pub fn panic_message() -> Option<String> {
     LAST_PANIC.with(|p| p.borrow().clone())
 }
 
+/// What is simulated here.
+enum Local {
+    /// The endless road, and who rides each rider but the player's (by id).
+    Endless(Sim, BTreeMap<u32, Bot>),
+    Race(Ride),
+    Replay(Box<Playback>),
+}
+
+impl Local {
+    fn sim(&self) -> &Sim {
+        match self {
+            Local::Endless(sim, _) => sim,
+            Local::Race(ride) => &ride.sim,
+            Local::Replay(playback) => &playback.now.ride.sim,
+        }
+    }
+
+    fn race(&self) -> Option<&Race> {
+        match self {
+            Local::Endless(..) => None,
+            Local::Race(ride) => Some(&ride.race),
+            Local::Replay(playback) => Some(&playback.now.ride.race),
+        }
+    }
+
+    fn has_bot(&self, id: u32) -> bool {
+        match self {
+            Local::Endless(_, bots) => bots.contains_key(&id),
+            Local::Race(ride) => ride.bots.contains_key(&id),
+            Local::Replay(playback) => playback.now.ride.bots.contains_key(&id),
+        }
+    }
+
+    /// One tick; `input` is the player's.
+    fn step(&mut self, input: Input) -> Vec<Event> {
+        match self {
+            Local::Endless(sim, bots) => {
+                let inputs: Vec<Input> = (0..sim.riders.len())
+                    .map(|i| match bots.get_mut(&sim.riders[i].id) {
+                        Some(bot) => bot.think(sim, i),
+                        None => input,
+                    })
+                    .collect();
+                sim.step(&inputs)
+            }
+            Local::Race(ride) => {
+                let people: Vec<u32> = (ride.sim.riders.iter().map(|r| r.id))
+                    .filter(|id| !ride.bots.contains_key(id))
+                    .collect();
+                ride.step(|r| people.contains(&r.id).then_some((input, None)))
+            }
+            Local::Replay(playback) => playback.step(),
+        }
+    }
+}
+
 enum Backend {
     Offline {
-        sim: Box<Sim>,
-        /// Who rides each rider but the player's (by rider id).
-        bots: BTreeMap<u32, Bot>,
+        local: Box<Local>,
         /// The player's rider (`None`: watching, a bot rides it too).
         me: Option<u32>,
-        /// Racing (else on the endless road).
-        race: Option<Box<Race>>,
         /// Whom we follow when watching (also once we finished a race and
         /// our rider has left).
         watcher: Option<Watcher>,
@@ -91,6 +146,40 @@ pub struct Game {
     events: Vec<Event>,
     /// The local player's display name, offline (online, the server's list).
     player_name: Option<String>,
+    /// The riders' names in a recorded race, from the page.
+    replay_names: BTreeMap<u32, String>,
+}
+
+impl Game {
+    fn offline(local: Local, me: Option<u32>, watcher: Option<Watcher>) -> Game {
+        let prev = local.sim().riders.iter().map(RiderView::from).collect();
+        Self::on(Backend::Offline {
+            local: Box::new(local),
+            me,
+            watcher,
+            prev,
+        })
+    }
+
+    fn on(backend: Backend) -> Game {
+        Game {
+            backend,
+            events: Vec::new(),
+            player_name: None,
+            replay_names: BTreeMap::new(),
+        }
+    }
+
+    /// The recorded race being watched, if it is one.
+    fn playback(&mut self) -> Option<&mut Playback> {
+        match &mut self.backend {
+            Backend::Offline { local, .. } => match &mut **local {
+                Local::Replay(playback) => Some(&mut **playback),
+                _ => None,
+            },
+            Backend::Online(_) => None,
+        }
+    }
 }
 
 #[wasm_bindgen]
@@ -126,19 +215,7 @@ impl Game {
         } else {
             (Some(player), None)
         };
-        let prev = sim.riders.iter().map(RiderView::from).collect();
-        Game {
-            backend: Backend::Offline {
-                sim: Box::new(sim),
-                bots,
-                me,
-                race: None,
-                watcher,
-                prev,
-            },
-            events: Vec::new(),
-            player_name: None,
-        }
+        Self::offline(Local::Endless(sim, bots), me, watcher)
     }
 
     /// Offline race (M19): the player on pole, `bot_count` bots behind, on
@@ -147,33 +224,71 @@ impl Game {
     /// "hard". See `race_state`.
     pub fn race(seed: u32, laps: u32, lap_km: u32, bot_count: u32, level: &str) -> Game {
         install_panic_hook();
-        let seed = seed as u64;
+        let bots = Bots::Level(bot_count, BotLevel::from_name(level));
         let rules = RaceRules::new(laps, lap_km);
-        let level = BotLevel::from_name(level);
-        let rate = crate::DEFAULT_TICK_RATE;
-        let (race, sim) = Race::new(rules, seed, rate, &[1], bot_count as usize);
-        let bots = sim.riders[1..]
-            .iter()
-            .map(|r| {
-                (
-                    r.id,
-                    Bot::of_level(seed.wrapping_mul(31).wrapping_add(r.id as u64), level),
-                )
-            })
-            .collect();
-        let prev = sim.riders.iter().map(RiderView::from).collect();
-        Game {
-            backend: Backend::Offline {
-                me: Some(sim.riders[0].id),
-                sim: Box::new(sim),
-                bots,
-                race: Some(Box::new(race)),
-                watcher: None,
-                prev,
-            },
-            events: Vec::new(),
-            player_name: None,
+        let ride = Ride::new(rules, seed, crate::DEFAULT_TICK_RATE, &[1], &bots);
+        Self::offline(Local::Race(ride), Some(1), None)
+    }
+
+    /// A recorded featured race to be watched (M36), from the server's
+    /// `/featured/recording` (undefined if it isn't one). It is shown once
+    /// `replay_ready` says so and `replay_result` is what the race really
+    /// ended like.
+    pub fn replay(recording: &[u8]) -> Option<Game> {
+        install_panic_hook();
+        let playback = Box::new(Playback::new(Recording::from_bytes(recording)?));
+        let mut watcher = Watcher::new();
+        watcher.update(&playback.now.ride.sim);
+        Some(Self::offline(Local::Replay(playback), None, Some(watcher)))
+    }
+
+    /// Rides the recorded race up to `ticks` further ahead of what is
+    /// watched; true once it is through.
+    pub fn replay_ready(&mut self, ticks: u32) -> bool {
+        self.playback().is_some_and(|p| p.ready(ticks))
+    }
+
+    /// How the recorded race ends, in place order, 2 numbers each: `[id,
+    /// time (-1: not finished)]`.
+    pub fn replay_result(&mut self) -> Vec<f64> {
+        let lines = self.playback().map(|p| p.result().lines);
+        (lines.into_iter().flatten())
+            .flat_map(|l| [l.id as f64, l.finish.map_or(-1.0, |t| t as f64)])
+            .collect()
+    }
+
+    /// Where the recorded race is and where it is over, seconds from GO.
+    pub fn replay_times(&mut self) -> Vec<f64> {
+        self.playback()
+            .map_or(Vec::new(), |p| vec![p.time(), p.length()])
+    }
+
+    /// Jumps to `seconds` after GO in the recorded race, following the leader.
+    pub fn replay_jump(&mut self, seconds: f64) {
+        let Some(playback) = self.playback() else {
+            return;
+        };
+        playback.jump(seconds);
+        self.events.clear();
+        if let Backend::Offline {
+            local,
+            watcher,
+            prev,
+            ..
+        } = &mut self.backend
+        {
+            let sim = local.sim();
+            *prev = sim.riders.iter().map(RiderView::from).collect();
+            // Its clock went elsewhere: it starts anew.
+            let mut fresh = Watcher::new();
+            fresh.update(sim);
+            *watcher = Some(fresh);
         }
+    }
+
+    /// A rider's name in the recorded race.
+    pub fn set_replay_name(&mut self, id: u32, name: &str) {
+        self.replay_names.insert(id, name.to_string());
     }
 
     /// The race now, as flat numbers (empty: no race). First 8: `[laps, lap
@@ -185,7 +300,7 @@ impl Game {
     /// without finishing 0/1]`.
     pub fn race_state(&self) -> Vec<f64> {
         let (view, me) = match &self.backend {
-            Backend::Offline { race, me, .. } => (race.as_ref().map(|r| r.view()), *me),
+            Backend::Offline { local, me, .. } => (local.race().map(|r| r.view()), *me),
             Backend::Online(net) => (net.race_view(), Some(net.my_id)),
         };
         let Some(view) = view else {
@@ -243,11 +358,7 @@ impl Game {
             name: None,
             spectator,
         };
-        Game {
-            backend: Backend::Online(Box::new(NetClient::new(&welcome))),
-            events: Vec::new(),
-            player_name: None,
-        }
+        Self::on(Backend::Online(Box::new(NetClient::new(&welcome))))
     }
 
     /// Online race from the server's `RaceStart` message (undefined if it
@@ -257,11 +368,7 @@ impl Game {
         let Ok(ServerMsg::RaceStart(start)) = protocol::decode(bytes) else {
             return None;
         };
-        Some(Game {
-            backend: Backend::Online(Box::new(NetClient::race(*start))),
-            events: Vec::new(),
-            player_name: None,
-        })
+        Some(Self::on(Backend::Online(Box::new(NetClient::race(*start)))))
     }
 
     /// Sets the local player's display name (checked; an invalid one
@@ -275,7 +382,7 @@ impl Game {
     pub fn rider_name(&self, id: u32) -> Option<String> {
         match &self.backend {
             Backend::Offline { me, .. } if *me == Some(id) => self.player_name.clone(),
-            Backend::Offline { .. } => None,
+            Backend::Offline { .. } => self.replay_names.get(&id).cloned(),
             Backend::Online(net)
                 if !net.spectator && id == net.me().id && self.player_name.is_some() =>
             {
@@ -289,7 +396,7 @@ impl Game {
     /// so; offline everyone but the player is.
     pub fn rider_is_bot(&self, id: u32) -> bool {
         match &self.backend {
-            Backend::Offline { me, .. } => *me != Some(id),
+            Backend::Offline { local, .. } => local.has_bot(id),
             Backend::Online(net) => net.bots.contains(&id),
         }
     }
@@ -299,27 +406,28 @@ impl Game {
     /// the endless road from there: everyone moves along by that much (in
     /// a race nobody moves, the km just add up).
     pub fn set_player_progress(&mut self, metres: f64) {
-        if let Backend::Offline {
-            sim,
+        let Backend::Offline {
+            local,
             me: Some(_),
-            race,
             prev,
             ..
         } = &mut self.backend
-            && !sim.riders.is_empty()
-        {
-            let metres = metres.max(0.0);
-            if race.is_some() {
+        else {
+            return;
+        };
+        let metres = metres.max(0.0);
+        match &mut **local {
+            Local::Race(ride) => ride.sim.riders[0].set_progress(metres),
+            Local::Replay(_) => {}
+            Local::Endless(sim, _) => {
+                let shift = metres - sim.riders[0].odometer;
                 sim.riders[0].set_progress(metres);
-                return;
+                for r in &mut sim.riders {
+                    let (s, x) = (r.s + shift, r.x);
+                    r.teleport(s.max(0.0), x);
+                }
+                *prev = sim.riders.iter().map(RiderView::from).collect();
             }
-            let shift = metres - sim.riders[0].odometer;
-            sim.riders[0].set_progress(metres);
-            for r in &mut sim.riders {
-                let (s, x) = (r.s + shift, r.x);
-                r.teleport(s.max(0.0), x);
-            }
-            *prev = sim.riders.iter().map(RiderView::from).collect();
         }
     }
 
@@ -334,7 +442,7 @@ impl Game {
             ahead,
             behind,
         } = match &self.backend {
-            Backend::Offline { sim, .. } => standings(&sim.riders, self.focus()),
+            Backend::Offline { local, .. } => standings(&local.sim().riders, self.focus()),
             Backend::Online(net) => net.standings.clone(),
         };
         let speed = self.player().speed;
@@ -397,7 +505,7 @@ impl Game {
     /// the server, `/riders`). Online: empty.
     pub fn rider_ids(&self) -> Vec<u32> {
         match &self.backend {
-            Backend::Offline { sim, .. } => sim.riders.iter().map(|r| r.id).collect(),
+            Backend::Offline { local, .. } => local.sim().riders.iter().map(|r| r.id).collect(),
             Backend::Online(_) => Vec::new(),
         }
     }
@@ -406,9 +514,9 @@ impl Game {
 impl Game {
     fn watch(&mut self, pick: WatchPick) -> Vec<u8> {
         match &mut self.backend {
-            Backend::Offline { sim, watcher, .. } => {
+            Backend::Offline { local, watcher, .. } => {
                 if let Some(w) = watcher {
-                    w.pick(sim, pick);
+                    w.pick(local.sim(), pick);
                 }
                 Vec::new()
             }
@@ -440,38 +548,25 @@ impl Game {
         };
         match &mut self.backend {
             Backend::Offline {
-                sim,
-                bots,
+                local,
                 me,
-                race,
                 watcher,
                 prev,
             } => {
-                *prev = sim.riders.iter().map(RiderView::from).collect();
-                let inputs: Vec<Input> = (0..sim.riders.len())
-                    .map(|i| match bots.get_mut(&sim.riders[i].id) {
-                        Some(bot) => bot.think(sim, i),
-                        None => input,
-                    })
-                    .collect();
-                if let Some(race) = race {
-                    self.events.extend(race.step(sim, &inputs, &[]));
-                    // Finished and gone from the road: follow the others.
-                    if watcher.is_none() && me.is_some_and(|id| sim.index_of(id).is_none()) {
-                        *watcher = Some(Watcher::new());
-                    }
-                    if let Some(w) = watcher {
-                        w.update(sim);
-                    }
-                    return Vec::new();
+                *prev = local.sim().riders.iter().map(RiderView::from).collect();
+                self.events.extend(local.step(input));
+                // Finished a race and gone from the road: follow the others.
+                if watcher.is_none() && me.is_some_and(|id| local.sim().index_of(id).is_none()) {
+                    *watcher = Some(Watcher::new());
                 }
-                self.events.extend(sim.step(&inputs));
                 if let Some(w) = watcher {
-                    w.update(sim);
+                    w.update(local.sim());
                 }
-                // Once a second, bring bots that fell far away back near the
-                // player (or whom we watch).
-                if sim.tick.is_multiple_of(crate::DEFAULT_TICK_RATE as u64) {
+                // On the endless road, once a second, bring bots that fell far
+                // away back near the player (or whom we watch).
+                if let Local::Endless(sim, _) = &mut **local
+                    && sim.tick.is_multiple_of(crate::DEFAULT_TICK_RATE as u64)
+                {
                     let keep = watcher.as_ref().and_then(|w| w.index(sim)).unwrap_or(0);
                     sim.summon_back(keep);
                 }
@@ -521,8 +616,8 @@ impl Game {
     /// how far we are between the last tick and the next.
     pub fn riders(&self, now_ms: f64, alpha: f32) -> Vec<f64> {
         let views = match &self.backend {
-            Backend::Offline { sim, prev, .. } => {
-                let cur: Vec<RiderView> = sim.riders.iter().map(RiderView::from).collect();
+            Backend::Offline { local, prev, .. } => {
+                let cur: Vec<RiderView> = local.sim().riders.iter().map(RiderView::from).collect();
                 let mut views = blend_views(prev, &cur, alpha);
                 views.swap(0, self.focus());
                 views
@@ -556,7 +651,8 @@ impl Game {
     /// Orbs within view, 3 numbers each: `[s, x, available (0/1)]`.
     pub fn orbs(&self) -> Vec<f64> {
         let list: Vec<(Orb, bool)> = match &self.backend {
-            Backend::Offline { sim, .. } => {
+            Backend::Offline { local, .. } => {
+                let sim = local.sim();
                 let me = sim.riders[self.focus()].s;
                 sim.world
                     .orbs_near(me - INTEREST_RADIUS as f64, 2.0 * INTEREST_RADIUS)
@@ -723,7 +819,7 @@ impl Game {
     /// 2 gone; vines and rockets 1), id]`.
     pub fn entities(&self) -> Vec<f64> {
         let list = match &self.backend {
-            Backend::Offline { sim, .. } => &sim.entities[..],
+            Backend::Offline { local, .. } => &local.sim().entities[..],
             Backend::Online(net) => net.entities(),
         };
         list.iter()
@@ -774,7 +870,7 @@ impl Game {
     #[wasm_bindgen(getter)]
     pub fn nearby(&self) -> u32 {
         match &self.backend {
-            Backend::Offline { sim, .. } => sim.riders.len() as u32 - 1,
+            Backend::Offline { local, .. } => local.sim().riders.len() as u32 - 1,
             Backend::Online(net) => net.nearby() as u32,
         }
     }
@@ -1033,45 +1129,45 @@ impl Game {
     fn focus(&self) -> usize {
         match &self.backend {
             Backend::Offline {
-                sim,
+                local,
                 watcher: Some(w),
                 ..
-            } => w.index(sim).unwrap_or(0),
+            } => w.index(local.sim()).unwrap_or(0),
             _ => 0,
         }
     }
 
     fn world(&self) -> &World {
         match &self.backend {
-            Backend::Offline { sim, .. } => &sim.world,
+            Backend::Offline { local, .. } => &local.sim().world,
             Backend::Online(net) => &net.world,
         }
     }
 
     fn player(&self) -> &Rider {
         match &self.backend {
-            Backend::Offline { sim, .. } => &sim.riders[self.focus()],
+            Backend::Offline { local, .. } => &local.sim().riders[self.focus()],
             Backend::Online(net) => net.me(),
         }
     }
 
     fn around(&self) -> Surroundings {
         match &self.backend {
-            Backend::Offline { sim, .. } => sim.surroundings(self.focus()),
+            Backend::Offline { local, .. } => local.sim().surroundings(self.focus()),
             Backend::Online(net) => net.around(),
         }
     }
 
     fn gaps(&self) -> (Option<f32>, Option<f32>) {
         match &self.backend {
-            Backend::Offline { sim, .. } => sim.gaps(self.focus()),
+            Backend::Offline { local, .. } => local.sim().gaps(self.focus()),
             Backend::Online(net) => net.gaps(),
         }
     }
 
     fn dt(&self) -> f32 {
         match &self.backend {
-            Backend::Offline { sim, .. } => sim.dt,
+            Backend::Offline { local, .. } => local.sim().dt,
             Backend::Online(net) => net.dt,
         }
     }

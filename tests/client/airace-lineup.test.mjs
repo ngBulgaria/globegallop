@@ -2,7 +2,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 
-const { lineup, lineupNote } = await import(new URL("../../client/airace/lineup.js", import.meta.url));
+const { besideRider, lineup, lineupNote } = await import(new URL("../../client/airace/lineup.js", import.meta.url));
 
 const schedule = {
   stable: [
@@ -42,4 +42,15 @@ test("until the field is set the line-up may still change", () => {
   assert.match(lineupNote(race, false), /may still change.*4 of 6 seats are still free/);
   assert.match(lineupNote({ ...race, people: Array(6).fill("x") }, false), /All seats are taken/);
   assert.equal(lineupNote(race, true), "The field is set.");
+});
+
+test("◀ ▶ on the Watch page go to the rider a place ahead or behind, round the ends, past who is out", () => {
+  const riders = [[4, false], [7, true], [2, false], [5, true], [1, true]].map(([id, riding]) => ({ id, riding }));
+  assert.equal(besideRider(riders, 5, -1), 7);
+  assert.equal(besideRider(riders, 5, 1), 1);
+  assert.equal(besideRider(riders, 1, 1), 7);
+  assert.equal(besideRider(riders, 7, -1), 1);
+  assert.equal(besideRider(riders, 4, 1), 7); // who we followed has finished: the first still riding
+  assert.equal(besideRider(riders.slice(0, 2), 7, 1), null);
+  assert.equal(besideRider([], 7, 1), null);
 });

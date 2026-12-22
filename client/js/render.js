@@ -299,9 +299,6 @@ export class Renderer {
     this.boulders?.clear();
     for (const herd of this.herds?.values() ?? []) this.removeHerd(herd);
     this.herds?.clear();
-    // Rockets still flying just go: no explosion in the new world.
-    for (const { mesh } of this.rockets?.values() ?? []) this.scene.remove(mesh);
-    this.rockets?.clear();
     // Covered until it is built (see `uncover`), not popping up bit by bit.
     this.cover(false);
     this.world = world;
@@ -314,14 +311,28 @@ export class Renderer {
     this.ramps = [];
     this.sites = [];
     this.herdSpots = [];
+    this.lastCamU = null;
+    this.gatheredAt = null;
+    this.clearMoment();
+  }
+
+  /// Nothing left of the moment before: we are somewhere else.
+  clearMoment() {
+    // Rockets still flying just go: no explosion there.
+    for (const { mesh } of this.rockets?.values() ?? []) this.scene.remove(mesh);
+    this.rockets?.clear();
     this.anim = new Map(); // rider id -> animation state
     this.overlay.particles = [];
     this.dust.clear();
     this.prints.clear();
     this.shake = 0;
-    this.lastCamU = null;
-    this.gatheredAt = null;
     this.camY = null;
+  }
+
+  /// A past race watched again jumps to another moment (replay.js).
+  cutAway() {
+    this.clearMoment();
+    this.director?.jump();
   }
 
   /// Hides the picture at once while what is near is built (`jump`: we
@@ -1257,17 +1268,18 @@ export class Renderer {
     // reused frame after frame (less garbage).
     items.length = 0;
     for (const p of overlay.particles) {
+      if (view.broadcast && p.type === "popup") continue; // the picture alone (tv.js)
       const item = this.project(p.s, p.x, 0, this.nextItem());
       if (!item) continue;
       item.particle = p;
       items.push(item);
     }
     // The air wake of the rider ahead (drawn under everything else).
-    const leader = this.wakeLeader(view);
+    const leader = view.broadcast ? null : this.wakeLeader(view);
     if (leader) overlay.wakeStreamers(this.project, leader, view.wake ?? 0, now);
     for (const r of view.riders) {
       const fx = r.mounted ? r.effects & (FX_WIND | FX_SLINGSHOT) : 0; // the rest is in the world (drawRiders)
-      const bounty = r.mounted && this.bounty?.id === r.id;
+      const bounty = r.mounted && this.bounty?.id === r.id && !view.broadcast;
       const stunned = !r.mounted && !r.running && !this.anim.get(r.id)?.spin;
       const named = r.id !== this.myId && view.nameOf;
       if (!fx && !bounty && !stunned && !named) continue;
@@ -1289,7 +1301,7 @@ export class Renderer {
       else this.riderMarks(item, view, now);
     }
 
-    if (view.me.mounted) {
+    if (view.me.mounted && (!view.broadcast || this.eyesOf !== null)) {
       // Speed lines from 65% of top speed, all of them when boosted, more
       // the stronger the slipstream.
       const top = this.world.topSpeed;

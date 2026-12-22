@@ -28,6 +28,16 @@ jobs:
         run: |
           images="ghcr.io/${GITHUB_REPOSITORY,,}"
           source="$GITHUB_SERVER_URL/$GITHUB_REPOSITORY"
+          # Now and then GitHub's registry refuses an upload it has just taken ("unknown blob"):
+          # what is there already isn't sent again.
+          push() {
+            for try in 1 2 3 4; do
+              docker push "$1" && return
+              echo "Upload $try of $1 failed"
+              sleep $((try * 10))
+            done
+            return 1
+          }
           echo "$TOKEN" | docker login ghcr.io -u "$GITHUB_ACTOR" --password-stdin
           for name in mail game; do
             context=.
@@ -37,6 +47,6 @@ jobs:
               --label org.opencontainers.image.source="$source" \
               --label org.opencontainers.image.revision="$GITHUB_SHA" \
               -t "$images-$name:$GITHUB_SHA" "$context"
-            docker push "$images-$name:$GITHUB_SHA"
+            push "$images-$name:$GITHUB_SHA"
           done
           docker logout ghcr.io

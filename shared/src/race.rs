@@ -77,6 +77,7 @@ struct Entrant {
     /// When the lap they are on began, and their quickest one, seconds.
     lap_started: f64,
     best_lap: Option<f64>,
+    lap_times: Vec<f64>,
     /// Their time, seconds from GO.
     finish: Option<f64>,
     /// Left the race without finishing.
@@ -173,6 +174,7 @@ impl Race {
                     laps: 0,
                     lap_started: 0.0,
                     best_lap: None,
+                    lap_times: Vec::new(),
                     finish: None,
                     out: false,
                     unseats: 0,
@@ -226,6 +228,12 @@ impl Race {
         self.entrants
             .iter()
             .any(|e| e.id == id && e.finish.is_some())
+    }
+
+    /// The time of each lap a rider finished, seconds.
+    pub fn lap_times(&self, id: u32) -> &[f64] {
+        let entrant = self.entrants.iter().find(|e| e.id == id);
+        entrant.map_or(&[], |e| &e.lap_times)
     }
 
     /// A rider leaves the race (and the road, unless nobody else is on it).
@@ -318,6 +326,7 @@ impl Race {
             let now = (self.ticks as f64 - 1.0 + part) / self.rate;
             let lap = now - e.lap_started;
             e.best_lap = Some(e.best_lap.map_or(lap, |b| b.min(lap)));
+            e.lap_times.push(lap);
             e.lap_started = now;
             e.laps += 1;
             if e.laps < self.rules.laps {

@@ -237,8 +237,7 @@ h1 span { color: var(--accent); }
 .stable th { font-size: 11px; font-weight: 700; letter-spacing: 1px; text-transform: uppercase; opacity: 0.6; padding: 4px 6px; }
 .stable td { padding: 6px; border-top: 1px solid rgba(255, 255, 255, 0.08); white-space: nowrap; }
 .stable td:first-child { font-weight: 700; }
-.stable td:nth-child(n + 3) { font-variant-numeric: tabular-nums; }
-@media (max-width: 420px) { .stable th:nth-child(2), .stable td:nth-child(2) { display: none; } }
+.stable td:nth-child(n + 2) { font-variant-numeric: tabular-nums; }
 
 [hidden] { display: none !important; }
 
@@ -294,10 +293,13 @@ button.ride:disabled { opacity: 0.5; cursor: default; }
 .kinds button[aria-pressed="true"] { background: var(--accent); color: #2a1606; border-color: var(--accent); }
 .kinds button:disabled { opacity: 0.35; cursor: default; }
 /* Fixed columns: the table never gets wider than the page, and nothing moves
-   sideways when a form shows. */
-.oddsbook { table-layout: fixed; }
-.oddsbook th:nth-child(n + 2) { width: 60px; }
-.oddsbook td:nth-child(n + 2), .oddsbook th:nth-child(n + 2) { text-align: center; }
+   sideways when a form shows (the odds, and the Horses page's two lists). */
+.oddsbook, .roster { table-layout: fixed; }
+.oddsbook th:nth-child(n + 2), .roster th:nth-child(n + 2) { width: 60px; }
+.oddsbook td:nth-child(n + 2), .oddsbook th:nth-child(n + 2),
+.roster td:nth-child(n + 2), .roster th:nth-child(n + 2) { text-align: center; }
+.roster td:first-child { white-space: normal; overflow-wrap: anywhere; }
+.roster .runner { min-height: 32px; } /* under a name that is a link of its own */
 .runner {
   display: block;
   width: 100%;
@@ -317,9 +319,8 @@ button.ride:disabled { opacity: 0.5; cursor: default; }
 .runner .form { display: none; font-variant-numeric: tabular-nums; }
 .runner[aria-expanded="true"] .form { display: inline; }
 .runner[aria-expanded="true"] small::after { content: " ▴"; }
-@media (hover: hover) { .oddsbook tr:hover .form { display: inline; } }
+@media (hover: hover) { .oddsbook tr:hover .form, .roster tr:hover .form { display: inline; } }
 .oddsbook tr.person td { background: rgba(242, 165, 65, 0.12); }
-@media (max-width: 420px) { .oddsbook th:nth-child(2), .oddsbook td:nth-child(2) { display: table-cell; } }
 .coef {
   min-width: 58px;
   min-height: 36px;
@@ -406,6 +407,16 @@ button.ride:disabled { opacity: 0.5; cursor: default; }
 .results summary span { opacity: 0.8; font-size: 13px; }
 .results summary small { opacity: 0.6; font-size: 12px; }
 .results a { color: var(--ink); text-underline-offset: 3px; text-decoration-color: rgba(242, 165, 65, 0.6); }
+.results .again { display: flex; gap: 8px; opacity: 1; }
+.results .again a {
+  margin-top: 6px;
+  padding: 11px 12px;
+  border-radius: 10px;
+  background: rgba(242, 165, 65, 0.22);
+  font-size: 14px;
+  font-weight: 700;
+  text-decoration: none;
+}
 .results details .field { margin: 0; padding: 0 10px 10px; }
 
 /* The race on now (M30 E3): the game's page with ?tv in a 16:9 frame. */
@@ -422,8 +433,90 @@ button.ride:disabled { opacity: 0.5; cursor: default; }
   border: 1px solid rgba(255, 255, 255, 0.15);
   background: #000;
 }
-.tv-box:fullscreen { width: 100%; left: 0; transform: none; margin: 0; border: 0; border-radius: 0; }
 .tv-box iframe { position: absolute; inset: 0; width: 100%; height: 100%; border: 0; }
+/* Under it: the cameras, whom to follow, the race order. */
+/* A past race: play and pause, the time, how fast, and its moments to jump to. */
+.tv-replay { margin: 0 0 10px; }
+.tv-play { display: flex; align-items: center; justify-content: center; gap: 12px; margin: 0 0 8px; }
+.tv-speeds { display: flex; gap: 4px; }
+.tv-time { min-width: 6.5em; text-align: center; font-size: 14px; font-variant-numeric: tabular-nums; }
+.tv-moments { display: flex; gap: 6px; overflow-x: auto; padding: 0 0 4px; }
+.tv-moments button { flex: none; }
+.tv-moments small { margin-right: 6px; opacity: 0.7; font-variant-numeric: tabular-nums; }
+.tv-bar { display: flex; flex-wrap: wrap; justify-content: center; gap: 8px 16px; margin: 0 0 10px; }
+.tv-cameras, .tv-follow { display: flex; align-items: center; gap: 4px; }
+.tv-bar button, .tv-replay button {
+  min-width: 44px;
+  min-height: 44px;
+  padding: 4px 10px;
+  border: 1px solid rgba(255, 255, 255, 0.18);
+  border-radius: 10px;
+  background: rgba(255, 255, 255, 0.08);
+  color: var(--ink);
+  font: inherit;
+  font-size: 14px;
+  font-weight: 700;
+  white-space: nowrap;
+  cursor: pointer;
+}
+.tv-bar button[aria-pressed="true"], .tv-replay button[aria-pressed="true"] { background: var(--accent); border-color: var(--accent); color: #2a1606; }
+.tv-who { min-width: 130px; text-align: center; line-height: 1.25; }
+.tv-who b, .tv-who small { display: block; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.tv-who small { font-size: 12px; opacity: 0.7; font-variant-numeric: tabular-nums; }
+.tv-riders {
+  display: grid;
+  grid-auto-flow: column;
+  grid-template: repeat(6, auto) / repeat(2, minmax(0, 1fr));
+  gap: 4px 6px;
+  margin: 0 0 14px;
+  padding: 0;
+  list-style: none;
+}
+.tv-riders button {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  width: 100%;
+  min-height: 36px;
+  padding: 4px 8px;
+  border: 0;
+  border-left: 4px solid var(--shirt);
+  border-radius: 8px;
+  background: rgba(255, 255, 255, 0.06);
+  color: var(--ink);
+  font: inherit;
+  font-size: 13px;
+  text-align: left;
+  cursor: pointer;
+}
+.tv-riders button:disabled { cursor: default; }
+.tv-riders button[aria-pressed="true"] { background: rgba(242, 165, 65, 0.3); }
+.tv-riders span { flex: none; width: 1.7em; opacity: 0.7; font-variant-numeric: tabular-nums; }
+.tv-riders b { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.tv-riders small { flex: none; opacity: 0.75; font-variant-numeric: tabular-nums; white-space: nowrap; }
+@media (max-width: 480px) {
+  .tv-cameras, .tv-follow { width: 100%; }
+  .tv-cameras button { flex: 1; min-width: 0; padding: 4px 2px; font-size: 13px; }
+  .tv-who { flex: 1; min-width: 0; }
+}
+/* Full screen: sideways the race order is left of the picture, upright all is as on the page. */
+.watch-live:fullscreen { overflow-y: auto; background: #120b05; }
+.watch-live:fullscreen .tv-box { width: auto; left: 0; transform: none; margin: 0 0 10px; border: 0; border-radius: 0; }
+@media (orientation: landscape) {
+  .watch-live:fullscreen { display: grid; grid-template: minmax(0, 1fr) auto auto / auto minmax(0, 1fr); gap: 6px; }
+  .watch-live:fullscreen .tv-box { grid-area: 1 / 2; aspect-ratio: auto; margin: 0; }
+  .watch-live:fullscreen .tv-replay { grid-area: 2 / 2; min-width: 0; margin: 0; }
+  .watch-live:fullscreen .tv-bar { grid-area: 3 / 2; margin: 0 0 6px; }
+  .watch-live:fullscreen .tv-riders {
+    grid-area: 1 / 1 / 4 / 2;
+    align-content: start;
+    grid-template: repeat(12, minmax(0, 44px)) / 190px;
+    gap: 2px;
+    margin: 0;
+    padding: 6px 0 6px max(6px, env(safe-area-inset-left));
+  }
+  .watch-live:fullscreen .tv-riders button { min-height: 0; height: 100%; padding: 0 8px; }
+}
 
 /* Records (M30 E2). */
 .record { text-align: left; }
@@ -446,4 +539,3 @@ button.ride:disabled { opacity: 0.5; cursor: default; }
 .chart .mark:hover circle:last-child { r: 6; }
 .stable a { color: var(--ink); text-decoration: underline; text-decoration-color: rgba(242, 165, 65, 0.6); text-underline-offset: 3px; }
 .stable td.meaning { white-space: normal; font-weight: 400; font-size: 13px; opacity: 0.7; }
-@media (max-width: 420px) { .lineup th:nth-child(2), .lineup td:nth-child(2) { display: table-cell; } }

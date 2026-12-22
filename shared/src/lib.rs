@@ -7,6 +7,7 @@
 pub mod billboards;
 pub mod bot;
 pub mod by_road;
+pub mod golden;
 pub mod hazards;
 pub mod herds;
 pub mod horses;
@@ -16,7 +17,9 @@ pub mod net;
 pub mod obstacles;
 pub mod protocol;
 pub mod race;
+pub mod recording;
 pub mod regions;
+pub mod ride;
 pub mod rider;
 pub mod rng;
 pub mod room;
@@ -25,9 +28,6 @@ pub mod standings;
 pub mod tuning;
 pub mod watch;
 pub mod world;
-
-#[cfg(test)]
-mod golden;
 
 #[cfg(feature = "wasm")]
 mod wasm;

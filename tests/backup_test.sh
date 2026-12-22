@@ -16,6 +16,10 @@ for f in migrations/*.sql; do sql -f "$f"; done
 sql -c "INSERT INTO accounts (email_hash, display_name, name_key, settings, created_at, progress_m)
         SELECT int4send(k), 'Rider ' || k, 'rider' || k, '{\"keys\": {}}', now(), k * 1000.5
         FROM generate_series(1, 50) k"
+# How people rode a race is kept for a day only, so it stays out of backups.
+sql -c "WITH race AS (INSERT INTO featured_races (starts_at, laps, lap_km, seed) VALUES (now(), 1, 3, 1) RETURNING id),
+        summary AS (INSERT INTO featured_summaries SELECT id, '{}' FROM race)
+        INSERT INTO featured_recordings SELECT id, 1, 'how they rode' FROM race"
 before="$(accounts)"
 backup now
 file="$(backup list | cut -d' ' -f1)"
@@ -42,6 +46,8 @@ kill $! && sql -c "SELECT pg_terminate_backend(pid) FROM pg_stat_activity WHERE 
 
 backup restore "$file"
 [ "$(accounts)" = "$before" ] || fail "the accounts are not the same"
+kept="$(sql -c "SELECT (SELECT count(*) FROM featured_summaries), (SELECT count(*) FROM featured_recordings)")"
+[ "$kept" = "1|0" ] || fail "of a race its summary belongs in a backup, its recording doesn't: $kept"
 [ -z "$(sql -c "SELECT to_regclass('newer')")" ] || fail "a newer table stayed"
 sql -c "INSERT INTO accounts (email_hash, created_at) VALUES ('new', now())" # ids go on
 # The newest backup is of what is there now; what it replaced was kept, and goes back in too.

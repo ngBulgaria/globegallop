@@ -11,17 +11,22 @@
 use std::collections::BTreeMap;
 use std::net::IpAddr;
 
-use gallop_shared::bot::{Bot, BotLevel};
-use gallop_shared::horses::{HORSE_SKILL, Horse};
+#[cfg(test)]
+use gallop_shared::bot::Bot;
+use gallop_shared::bot::BotLevel;
+use gallop_shared::horses::Horse;
 use gallop_shared::protocol::{RaceStart, Snapshot};
-use gallop_shared::race::{Race, RaceRules, RaceView};
+use gallop_shared::race::{RaceRules, RaceView};
+use gallop_shared::recording::Recording;
+use gallop_shared::ride::{Bots, Ride};
 use gallop_shared::rider::Input;
 use gallop_shared::rng::Rng;
 use gallop_shared::room::Racing;
-use gallop_shared::sim::{Event, Sim};
+use gallop_shared::sim::Event;
 use gallop_shared::watch::{WatchPick, Watcher};
 
 use crate::game::{Player, SavedAccount, UnseatLog, View};
+use crate::summary::Summary;
 
 /// The race's table goes out every so many ticks (a quarter second), and
 /// at once when somebody finishes a lap or the race, or leaves.
@@ -36,8 +41,7 @@ pub(crate) struct Entry {
 }
 
 pub(crate) struct RaceRun {
-    race: Race,
-    sim: Sim,
+    ride: Ride,
     seed: u32,
     tick_rate: u32,
     /// Those who haven't gone back to the room, by rider id.
@@ -49,7 +53,6 @@ pub(crate) struct RaceRun {
     progress: BTreeMap<u32, f64>,
     /// Whom players without a horse (any more) follow.
     watchers: BTreeMap<u32, Watcher>,
-    bots: BTreeMap<u32, Bot>,
     names: BTreeMap<u32, String>,
     /// The signed-in players' accounts, by rider id, those who left too.
     accounts: BTreeMap<u32, i64>,
@@ -65,17 +68,17 @@ pub(crate) struct RaceRun {
     table_due: bool,
     /// Ticks since the race was over.
     over_for: u64,
+    /// The featured race, written down as it goes, until it is over.
+    log: Option<(Summary, Recording)>,
 }
 
-/// An AI horse of the featured race's stable on the grid (M30 B).
-pub(crate) type HorseEntry = Horse;
-
-/// Who rides the race's bots.
-pub(crate) enum Bots {
-    /// So many, their skill from the level (a room's race).
-    Level(u32, BotLevel),
-    /// These horses, in this order, under their names (the featured race).
-    Horses(Vec<HorseEntry>),
+/// What is kept of a featured race beside its results (M36).
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) struct RaceRecord {
+    /// How it went, as JSON ([`Summary`]).
+    pub(crate) summary: String,
+    /// To ride it again: a [`Recording`], packed.
+    pub(crate) recording: Vec<u8>,
 }
 
 impl RaceRun {
@@ -88,14 +91,7 @@ impl RaceRun {
         bots: u32,
         level: BotLevel,
     ) -> Self {
-        Self::with_bots(
-            rules,
-            seed,
-            tick_rate,
-            entries,
-            Bots::Level(bots, level),
-            false,
-        )
+        Self::with_bots(rules, seed, tick_rate, entries, Bots::Level(bots, level))
     }
 
     /// The featured race (M30 A): the players and the stable's horses, which
@@ -105,9 +101,9 @@ impl RaceRun {
         seed: u32,
         tick_rate: u32,
         entries: Vec<Entry>,
-        horses: Vec<HorseEntry>,
+        horses: Vec<Horse>,
     ) -> Self {
-        Self::with_bots(rules, seed, tick_rate, entries, Bots::Horses(horses), true)
+        Self::with_bots(rules, seed, tick_rate, entries, Bots::Horses(horses))
     }
 
     fn with_bots(
@@ -116,62 +112,47 @@ impl RaceRun {
         tick_rate: u32,
         mut entries: Vec<Entry>,
         bots: Bots,
-        featured: bool,
     ) -> Self {
         let mut rng = Rng::new(seed as u64);
         for k in (1..entries.len()).rev() {
             entries.swap(k, rng.range_usize(0, k));
         }
         let ids: Vec<u32> = entries.iter().map(|e| e.id).collect();
-        let count = match &bots {
-            Bots::Level(n, _) => *n as usize,
-            Bots::Horses(horses) => horses.len(),
-        };
-        let (race, mut sim) = Race::new(rules, seed as u64, tick_rate, &ids, count);
-        let race = if featured { race.featured() } else { race };
+        let mut ride = Ride::new(rules, seed, tick_rate, &ids, &bots);
         let mut progress = BTreeMap::new();
         for e in &entries {
             let metres = e.account.map_or(0.0, |a| a.progress_m.max(0.0));
-            if let Some(i) = sim.index_of(e.id) {
-                sim.riders[i].set_progress(metres);
+            if let Some(i) = ride.sim.index_of(e.id) {
+                ride.sim.riders[i].set_progress(metres);
             }
             progress.insert(e.id, metres);
         }
         let mut names: BTreeMap<u32, String> = (entries.iter())
             .filter_map(|e| Some((e.id, e.name.clone()?)))
             .collect();
-        let bot_ids = sim
-            .riders
-            .iter()
-            .map(|r| r.id)
-            .filter(|id| !ids.contains(id));
         let mut numbers = BTreeMap::new();
-        let bots = bot_ids
-            .enumerate()
-            .map(|(k, id)| {
-                let seed = (seed as u64) << 32 | id as u64;
-                let bot = match &bots {
-                    Bots::Level(_, level) => Bot::of_level(seed, *level),
-                    Bots::Horses(horses) => {
-                        names.insert(id, horses[k].name.clone());
-                        numbers.insert(id, horses[k].number);
-                        let finish = rules.line(rules.laps);
-                        Bot::horse(seed, HORSE_SKILL, horses[k].style(), finish)
-                    }
-                };
-                (id, bot)
-            })
-            .collect();
+        let mut log = None;
+        if let Bots::Horses(horses) = bots {
+            let of: BTreeMap<u32, &Horse> = ride.bots.keys().copied().zip(&horses).collect();
+            for (&id, horse) in &of {
+                names.insert(id, horse.name.clone());
+                numbers.insert(id, horse.number);
+            }
+            let grid = ride.sim.riders.iter().map(|r| r.id);
+            let summary = Summary::new(rules, seed, grid.map(|id| (id, of.get(&id).copied())));
+            log = Some((
+                summary,
+                Recording::new(rules, seed, tick_rate, &ids, horses),
+            ));
+        }
         let accounts = (entries.iter())
             .filter_map(|e| Some((e.id, e.account?.id)))
             .collect();
         Self {
-            bots,
             accounts,
             horses: numbers,
-            view: race.view(),
-            race,
-            sim,
+            view: ride.race.view(),
+            ride,
             seed,
             tick_rate,
             progress,
@@ -186,6 +167,7 @@ impl RaceRun {
             to_count: Vec::new(),
             table_due: true,
             over_for: 0,
+            log,
         }
     }
 
@@ -245,7 +227,7 @@ impl RaceRun {
 
     /// Is this the featured race?
     pub(crate) fn is_featured(&self) -> bool {
-        self.race.is_featured()
+        self.ride.race.is_featured()
     }
 
     /// Everyone who started, in race order: their name (none: a guest
@@ -261,6 +243,16 @@ impl RaceRun {
             out: l.out,
         };
         self.view.lines.iter().map(line).collect()
+    }
+
+    /// The featured race is over: what is kept of it beside the results
+    /// (`None`: another race, or already taken).
+    pub(crate) fn record(&mut self) -> Option<RaceRecord> {
+        let (summary, recording) = self.log.take()?;
+        Some(RaceRecord {
+            summary: summary.json(&self.ride.race),
+            recording: recording.to_bytes(),
+        })
     }
 
     /// How far the race is; `None` once it is over.
@@ -296,13 +288,13 @@ impl RaceRun {
     /// A player who watches picks whom to follow.
     pub(crate) fn pick(&mut self, id: u32, pick: WatchPick) {
         if let Some(w) = self.watchers.get_mut(&id) {
-            w.pick(&self.sim, pick);
+            w.pick(&self.ride.sim, pick);
         }
     }
 
     /// The connection dropped: the horse walks on.
     pub(crate) fn disconnect(&mut self, id: u32) {
-        let tick = self.sim.tick;
+        let tick = self.ride.sim.tick;
         if let Some(p) = self.member(id) {
             p.disconnect(tick);
         }
@@ -320,9 +312,12 @@ impl RaceRun {
     /// is its horses' own). A spectator just goes.
     pub(crate) fn retire(&mut self, id: u32) {
         if self.players.remove(&id).is_some() {
-            self.race.retire(&mut self.sim, id);
-            if self.players.is_empty() && !self.race.is_featured() {
-                self.race.stop();
+            if let Some((_, recording)) = &mut self.log {
+                recording.leave(self.ride.sim.tick, id);
+            }
+            self.ride.retire(id);
+            if self.players.is_empty() && !self.ride.race.is_featured() {
+                self.ride.race.stop();
             }
             self.table_due = true;
         }
@@ -334,38 +329,35 @@ impl RaceRun {
     /// touches nothing outside this race, so races can step side by side
     /// ([`step_all`]).
     pub(crate) fn step(&mut self) {
-        let sim = &self.sim;
-        let (inputs, claims): (Vec<_>, Vec<_>) = (sim.riders.iter().enumerate())
-            .map(|(i, r)| {
-                if let Some(p) = self.players.get_mut(&r.id) {
-                    p.next_input(r)
-                } else if let Some(bot) = self.bots.get_mut(&r.id) {
-                    (bot.think(sim, i), None)
-                } else {
-                    (Input::default(), None)
-                }
-            })
-            .unzip();
-        let ids = sim.riders.iter().map(|r| r.id);
-        let (done, riding): (Vec<u32>, Vec<u32>) = ids.partition(|&id| self.race.has_finished(id));
-        self.events = self.race.step(&mut self.sim, &inputs, &claims);
-
+        let ids = self.ride.sim.riders.iter().map(|r| r.id);
+        let race = &self.ride.race;
+        let (done, riding): (Vec<u32>, Vec<u32>) = ids.partition(|&id| race.has_finished(id));
+        self.events = self.ride.step(|r| {
+            let pressed = self.players.get_mut(&r.id)?.next_input(r);
+            if let Some((_, recording)) = &mut self.log {
+                recording.press(r.id, pressed);
+            }
+            Some(pressed)
+        });
         self.to_count = (self.events.iter())
             .filter(|e| !done.iter().any(|&id| e.involves(id)))
             .copied()
             .collect();
         for id in riding {
-            if let (Some(metres), Some(r)) = (self.progress.get_mut(&id), self.sim.rider(id)) {
+            if let (Some(metres), Some(r)) = (self.progress.get_mut(&id), self.ride.sim.rider(id)) {
                 *metres = r.odometer;
             }
         }
-        let view = self.race.view();
+        let view = self.ride.race.view();
+        if let Some((summary, _)) = &mut self.log {
+            summary.step(&view, &self.to_count);
+        }
         // What changes the table other than riding along.
         let standing = |v: &RaceView| -> Vec<_> {
             let line = |l: &gallop_shared::race::RaceLine| (l.id, l.laps, l.finish.is_some());
             v.lines.iter().map(line).collect()
         };
-        self.table_due |= self.sim.tick.is_multiple_of(TABLE_EVERY)
+        self.table_due |= self.ride.sim.tick.is_multiple_of(TABLE_EVERY)
             || view.over != self.view.over
             || standing(&view) != standing(&self.view);
         self.over_for += view.over as u64;
@@ -384,17 +376,23 @@ impl RaceRun {
     /// without a horse (any more) get the rider they follow.
     pub(crate) fn snapshots(&mut self, mut send: impl FnMut(u32, Snapshot) -> bool) {
         let players = self.players.len();
-        let view =
-            View::new(&self.sim, &self.names, &self.bots, &self.events, players).racing(&self.view);
+        let view = View::new(
+            &self.ride.sim,
+            &self.names,
+            &self.ride.bots,
+            &self.events,
+            players,
+        )
+        .racing(&self.view);
         let riding = self.players.iter_mut().map(|(&id, p)| (id, p, true));
         let spectating = self.spectators.iter_mut().map(|(&id, p)| (id, p, false));
         let all = riding.chain(spectating);
         for (id, p, player) in all.filter(|(_, p, _)| p.away_since.is_none()) {
-            let own = self.sim.index_of(id).filter(|_| player);
+            let own = self.ride.sim.index_of(id).filter(|_| player);
             let followed = own.or_else(|| {
                 let watcher = self.watchers.entry(id).or_default();
-                watcher.update(&self.sim);
-                watcher.index(&self.sim)
+                watcher.update(&self.ride.sim);
+                watcher.index(&self.ride.sim)
             });
             let Some(i) = followed else { continue };
             let first = p.told.is_empty();
@@ -451,7 +449,7 @@ impl RaceRun {
 
     /// What a bot would do in rider `id`'s place.
     pub(crate) fn bot_input(&self, id: u32, bot: &mut Bot) -> Option<Input> {
-        Some(bot.think(&self.sim, self.sim.index_of(id)?))
+        Some(bot.think(&self.ride.sim, self.ride.sim.index_of(id)?))
     }
 }
 
@@ -547,9 +545,9 @@ mod tests {
 
     fn near_finish(r: &mut RaceRun, id: u32) {
         let line = r.view.rules.line(1);
-        let i = r.sim.index_of(id).unwrap();
-        r.sim.riders[i].teleport(line - 1.0, 0.0);
-        r.sim.riders[i].set_pace(GALLOP_SPEED);
+        let i = r.ride.sim.index_of(id).unwrap();
+        r.ride.sim.riders[i].teleport(line - 1.0, 0.0);
+        r.ride.sim.riders[i].set_pace(GALLOP_SPEED);
     }
 
     #[test]
@@ -570,7 +568,7 @@ mod tests {
 
     #[test]
     fn bots_are_of_the_level_picked() {
-        assert!(run(8).bots.values().all(|b| b.skill() <= 0.3));
+        assert!(run(8).ride.bots.values().all(|b| b.skill() <= 0.3));
     }
 
     #[test]
@@ -589,7 +587,7 @@ mod tests {
         secs(&mut r, RACE_COUNTDOWN + 1.0);
         near_finish(&mut r, 11);
         secs(&mut r, 0.2);
-        assert!(r.race.has_finished(11));
+        assert!(r.ride.race.has_finished(11));
         let before = SavedAccount {
             id: 5,
             progress_m: 1_000.0,
@@ -616,7 +614,7 @@ mod tests {
         secs(&mut r, RACE_COUNTDOWN + 3.0);
         r.disconnect(12);
         assert!(!secs(&mut r, 5.0).contains_key(&12));
-        let guest = r.sim.rider(12).unwrap();
+        let guest = r.ride.sim.rider(12).unwrap();
         assert!(guest.speed < GALLOP_SPEED / 2.0, "{}", guest.speed);
         r.reconnect(12);
         assert_eq!(secs(&mut r, 0.05)[&12][0].names.len(), 2);
@@ -651,6 +649,125 @@ mod tests {
             order,
             "another track, another race"
         );
+    }
+
+    /// A featured race with Ada (11) and a guest (12) in it, their lines
+    /// shaky: Ada far down the endless road already, the guest gone after
+    /// 70 s. Returns what happened in every tick, and the race once over.
+    fn featured_with_people() -> (Vec<Vec<Event>>, RaceRun) {
+        let ada = SavedAccount {
+            id: 987_654,
+            progress_m: 5_000_000.0,
+            tally: Tally::default(),
+            place: None,
+        };
+        let entries = vec![entry(11, Some(ada)), entry(12, None)];
+        let horses = crate::stable::repository()[..10].to_vec();
+        let mut run = RaceRun::featured(RaceRules::new(2, 3), 7, RATE, entries, horses);
+        let mut riders = BTreeMap::from([(11, Bot::new(1)), (12, Bot::new(2))]);
+        let (mut log, mut all) = (UnseatLog::new(RATE), Vec::new());
+        for tick in 0..u32::MAX {
+            for (&id, bot) in &mut riders {
+                let Some(mut input) = run.bot_input(id, bot) else {
+                    continue;
+                };
+                // A kick now and then at somebody close, as on their screen.
+                let sim = &run.ride.sim;
+                let i = sim.index_of(id).unwrap();
+                let near = sim.kick_target(i, sim.kick_aim(i, input.steer()), false);
+                input.buttons |= near.map_or(0, |_| Input::KICK);
+                let target = near.map_or(0, |j| sim.riders[j].id);
+                // Some come three ticks late, some never.
+                if !(tick / 40 + id).is_multiple_of(5) {
+                    run.queue_input(id, (tick + 1).saturating_sub(tick / 60 % 4), input, target);
+                }
+            }
+            match tick {
+                600 => run.disconnect(11),
+                700 => run.reconnect(11),
+                1400 => {
+                    riders.remove(&12);
+                    run.retire(12);
+                }
+                _ => {}
+            }
+            run.tick(&mut log);
+            all.push(run.events.clone());
+            if run.racing().is_none() {
+                break;
+            }
+        }
+        (all, run)
+    }
+
+    #[test]
+    fn a_featured_race_recorded_rides_again_as_it_went() {
+        let (events, mut run) = featured_with_people();
+        let by_ada = |e: &&Event| matches!(e, Event::Unseat { by: 11, .. });
+        assert!(events.iter().flatten().filter(by_ada).count() > 0);
+        let record = run.record().unwrap();
+        assert_eq!(run.record(), None, "taken once");
+        let recording = Recording::from_bytes(&record.recording).unwrap();
+        let mut again = recording.replay();
+        for (tick, went) in events.iter().enumerate() {
+            assert!(!again.ride.race.over());
+            assert_eq!(&again.step(), went, "tick {tick}");
+        }
+        assert_eq!(again.ride.race.view(), run.view);
+        assert!(again.ride.race.over());
+        assert!(run.view.lines.iter().any(|l| l.id == 12 && l.out));
+    }
+
+    #[test]
+    fn the_summary_adds_up_with_the_results_and_names_nobody() {
+        let (events, mut run) = featured_with_people();
+        let results = run.results();
+        let record = run.record().unwrap();
+        assert!(record.summary.len() < 12_000, "{}", record.summary.len());
+        for secret in ["Ada", "987654"] {
+            assert!(!record.summary.contains(secret), "{secret} is in it");
+        }
+        let s: serde_json::Value = serde_json::from_str(&record.summary).unwrap();
+        let list = |v: &serde_json::Value| v.as_array().unwrap().clone();
+        let sum = |v: &serde_json::Value| -> u64 {
+            let counts = v.as_object().unwrap().values();
+            counts.map(|n| n.as_u64().unwrap()).sum()
+        };
+        let runners = list(&s["runners"]);
+        assert_eq!(runners.len(), results.len());
+        for (k, (r, l)) in runners.iter().zip(&results).enumerate() {
+            assert_eq!(r["place"], k + 1);
+            assert_eq!(r["horse"]["number"].as_u64(), l.horse.map(|h| h as u64));
+            assert_eq!(r["horse"].is_null(), !l.bot);
+            assert_eq!(r["left"], l.out);
+            assert_eq!(r["finish_s"].is_null(), l.finish.is_none());
+            if let Some(t) = l.finish {
+                let laps: f64 = list(&r["laps_s"]).iter().filter_map(|t| t.as_f64()).sum();
+                assert!((laps - t as f64).abs() < 0.03, "{laps} {t}");
+                assert_eq!(list(&r["place_at_km"]).len(), 5);
+            }
+        }
+        // Each km was passed by a first, a second, ... rider.
+        let mut at_3: Vec<u64> = (runners.iter())
+            .filter_map(|r| r["place_at_km"][2].as_u64())
+            .collect();
+        at_3.sort_unstable();
+        assert_eq!(at_3, (1..=at_3.len() as u64).collect::<Vec<_>>());
+        // The knock-offs, but not of riders past the finish.
+        let offs = list(&s["knock_offs"]);
+        let all = (events.iter().flatten()).filter(|e| matches!(e, Event::Unseat { .. }));
+        assert!(!offs.is_empty() && offs.len() <= all.count());
+        let made = runners.iter().map(|r| r["knocked_off"].as_u64().unwrap());
+        assert_eq!(made.sum::<u64>(), offs.len() as u64);
+        let falls: u64 = runners.iter().map(|r| sum(&r["falls"])).sum();
+        assert!(falls >= offs.len() as u64);
+        // From the start to the finish, in order.
+        let moments = list(&s["highlights"]);
+        assert_eq!(moments[0]["kind"], "start");
+        assert_eq!(moments.last().unwrap()["kind"], "finish");
+        assert_eq!(moments.last().unwrap()["riders"][0], runners[0]["id"]);
+        assert!(moments.is_sorted_by_key(|m| m["t"].as_f64().unwrap()));
+        println!("{}\n{} bytes", record.summary, record.recording.len());
     }
 
     /// How the strategies fare, and how often they come off their horses:

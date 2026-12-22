@@ -13,6 +13,7 @@ import { handleEvents, actionSounds } from "./events.js";
 import { updateHud, noteStreak, displayName } from "./hud.js";
 import { updateWatchBar } from "./watch.js";
 import { quitOpen } from "./quit.js";
+import { replayFrame, replaySpeed } from "./replay.js";
 import { Pacer } from "./pace.js";
 
 // Riders in view worth at least this many points get the bounty star.
@@ -71,8 +72,9 @@ function runFrame(now) {
   const took = now - lastTime;
   const elapsed = Math.min(took / 1000, 0.25); // avoid catch-up storms
   lastTime = now;
-  const canPlay = tick(elapsed, now);
-  if (canPlay) app.renderer.paced(took);
+  if (app.replay) replayFrame();
+  const passed = elapsed * tick(elapsed, now); // game time (s)
+  if (passed > 0) app.renderer.paced(took);
   const game = app.game;
   const dt = 1 / game.tick_rate;
 
@@ -84,7 +86,7 @@ function runFrame(now) {
   if (events.length) handleEvents(events, riders);
   actionSounds(riders, now);
   const rain = rainAt(me.s);
-  updateSound(riders, rain, canPlay ? elapsed : 0);
+  updateSound(riders, rain, passed);
   announceRegion(me.s);
   announceHazards(me.s);
   const entities = parseEntities(game.entities());
@@ -104,15 +106,16 @@ function runFrame(now) {
     watching: app.watchMode,
     playing: app.started,
     broadcast: options.tv && app.started, // airace.fun's cameras up high (M30 E3)
-  }, canPlay ? elapsed : 0);
+  }, passed);
   updateHud(now);
   if (app.started && !app.watchMode && !app.race) app.tips.update(now, tipState(riders, now));
   if (app.watchMode) updateWatchBar();
   countFrame(now);
 }
 
-/// Runs the game ticks due (reading input for each); returns whether the
-/// game is running now. Online, the server keeps simulating even if this
+/// Runs the game ticks due (reading input for each); returns how fast the
+/// game runs now: 1, 0 while it stands still, a past race watched again up
+/// to 4 (replay.js). Online, the server keeps simulating even if this
 /// tab is hidden or the phone is rotated; we just stop sending inputs.
 /// Offline, the game also pauses while the settings or the quit question
 /// are open.
@@ -121,16 +124,17 @@ function tick(elapsed, now) {
   const dt = 1 / game.tick_rate;
   const paused = (app.settings.isOpen || quitOpen()) && !game.is_online;
   const canPlay = app.started && app.connection !== "lost" && !portraitPhone.matches && !document.hidden && !paused;
-  if (!canPlay) return false;
+  const speed = !canPlay ? 0 : app.replay ? replaySpeed() : 1;
+  if (speed === 0) return 0;
   if (game.take_skipped()) accumulator = 0; // stood still: the server rode on without us
-  else accumulator += elapsed * game.pace; // online, a bit faster or slower (M38)
+  else accumulator += elapsed * speed * game.pace; // online, a bit faster or slower (M38)
   while (accumulator >= dt) {
     const { steer, buttons } = app.input.read();
     if (!app.watchMode) noteForTips(steer, buttons);
     send(game.step(steer, buttons, now));
     accumulator -= dt;
   }
-  return true;
+  return speed;
 }
 
 /// Hooves, wind, rain, the slipstream hum.

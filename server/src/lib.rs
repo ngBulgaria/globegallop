@@ -26,6 +26,7 @@ pub mod serve;
 pub mod sites;
 pub mod stable;
 pub mod stats;
+mod summary;
 pub mod sw;
 #[doc(hidden)]
 pub mod test_db;
@@ -131,6 +132,8 @@ pub fn app(game: GameHandle, auth: Arc<Auth>, config: &Config) -> Router {
         .route("/leaderboard", get(auth::leaderboard))
         .route("/featured", get(featured::schedule))
         .route("/featured/past", get(featured::past))
+        .route("/featured/replay", get(featured::replay))
+        .route("/featured/recording", get(featured::recording))
         .route("/featured/seat", post(featured::take_seat))
         .route("/featured/give-up", post(featured::give_up))
         .route("/featured/consent", post(featured::consent))

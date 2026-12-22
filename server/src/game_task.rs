@@ -34,7 +34,7 @@ use crate::game::{GameServer, Joined, Save, SavedAccount, TickOutput};
 use crate::handover::Handover;
 use crate::limits::{Block, blocks};
 use crate::locks::lock;
-use crate::rooms::{Newcomer, Rooms};
+use crate::rooms::{FeaturedOver, Newcomer, Rooms};
 use crate::stats::{Gauges, Stats, TickWindow, Totals, summary};
 
 /// Commands queued for the game task; it handles them all at the start of
@@ -618,11 +618,24 @@ impl GameTask {
                     tokio::time::sleep(TRY_AGAIN).await;
                 }
             }
-            for (id, results) in over {
+            for FeaturedOver {
+                race: id,
+                results,
+                record,
+            } in over
+            {
                 for tried in 1..=TRIES {
                     match featured.finish(id, &results).await {
                         Ok(()) => break,
                         Err(e) => warn!(tried, "featured race results not written down: {e}"),
+                    }
+                    tokio::time::sleep(TRY_AGAIN).await;
+                }
+                let Some(record) = record else { continue };
+                for tried in 1..=TRIES {
+                    match featured.keep_record(id, &record).await {
+                        Ok(()) => break,
+                        Err(e) => warn!(tried, "featured race not recorded: {e}"),
                     }
                     tokio::time::sleep(TRY_AGAIN).await;
                 }

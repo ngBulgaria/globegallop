@@ -7,7 +7,7 @@
 import { api } from "/js/account.js";
 import { betOn, betsSchedule } from "/airace/bets.js";
 import { lineup, lineupNote, STRATEGIES } from "/airace/lineup.js";
-import { pageOf, setupPages } from "/airace/pages.js";
+import { formButton, pageOf, setupPages } from "/airace/pages.js";
 import { horseLink, link, personLink } from "/airace/records.js";
 import { watchSchedule } from "/airace/watch.js";
 
@@ -151,15 +151,21 @@ function runnerRow(race, l, odds) {
   return tr;
 }
 
-/// A table body of records: the cells of each row (text, or a link).
+const rowsShown = new Map(); // a table body -> what it shows
+
+/// A table body of records: the cells of each row (a list of texts and
+/// elements each).
 function rows(tbody, list, cells) {
+  // Unchanged: leave them, so a button being tapped stays.
+  const key = JSON.stringify(list);
+  if (rowsShown.get(tbody) === key) return;
+  rowsShown.set(tbody, key);
   tbody.replaceChildren(
     ...list.map((r) => {
       const tr = document.createElement("tr");
       for (const cell of cells(r)) {
         const td = document.createElement("td");
-        if (cell instanceof Node) td.append(cell);
-        else td.textContent = cell;
+        td.append(...cell);
         tr.append(td);
       }
       return tr;
@@ -167,24 +173,32 @@ function rows(tbody, list, cells) {
   );
 }
 
-/// The people who rode in the featured races, best first.
+/// The people who rode in the featured races, best first; their form (the
+/// last places, latest first) on hover or a tap (formButton).
 function renderRiders() {
   const riders = schedule?.riders ?? [];
   $("people").hidden = riders.length === 0;
-  rows($("riders"), riders, (r) => [link(r.name, personLink(r.name)), r.races, r.wins, r.top3, r.form.join("-")]);
+  rows($("riders"), riders, (r) => [
+    [link(r.name, personLink(r.name)), formButton(`person ${r.name}`, "form", ` ${r.form.join("-")}`)],
+    [r.races],
+    [r.wins],
+    [r.top3],
+  ]);
 }
 
 /// The 12 horses, their strategy and record: races won and in the top 3 of
-/// those run, the last places (latest first).
+/// those run, the form as for people.
 function renderStable() {
   const stable = schedule?.stable ?? [];
   $("stable").hidden = stable.length === 0;
   rows($("horses"), stable, (h) => [
-    link(h.name, horseLink(h.number)),
-    STRATEGIES[h.strategy] ?? h.strategy,
-    `${h.wins}/${h.races}`,
-    `${h.top3}/${h.races}`,
-    h.form.length ? h.form.join("-") : "new",
+    [
+      link(h.name, horseLink(h.number)),
+      formButton(`horse ${h.number}`, STRATEGIES[h.strategy] ?? h.strategy,
+        h.form.length ? ` · form ${h.form.join("-")}` : " · no races yet"),
+    ],
+    [`${h.wins}/${h.races}`],
+    [`${h.top3}/${h.races}`],
   ]);
 }
 

@@ -40,7 +40,7 @@ use crate::featured::FeaturedRace;
 use crate::game::{Save, SavedAccount, UnseatLog};
 use crate::handover::{HandedMember, HandedRoom};
 use crate::limits::Block;
-use crate::race_run::{Entry, RaceRun, ResultLine, step_all};
+use crate::race_run::{Entry, RaceRecord, RaceRun, ResultLine, step_all};
 
 /// Seconds a finished race stays to be looked at by those who haven't gone
 /// back to the room.
@@ -314,7 +314,7 @@ impl Room {
         before: Option<Racing>,
         log: &mut UnseatLog,
         saves: &mut Vec<Save>,
-        over: &mut Vec<(i64, Vec<ResultLine>)>,
+        over: &mut Vec<FeaturedOver>,
     ) -> bool {
         let Some(run) = &mut self.run else {
             return false;
@@ -323,7 +323,11 @@ impl Room {
         let (now, over_for) = (run.racing(), run.over_for());
         let ended = before.is_some() && now.is_none();
         if ended && let Some((race, _)) = &self.featured {
-            over.push((race.id, run.results()));
+            over.push(FeaturedOver {
+                race: race.id,
+                results: run.results(),
+                record: run.record(),
+            });
         }
         if now != before {
             self.changed(); // the leader's lap, or the race is over
@@ -362,6 +366,14 @@ pub struct Entered {
     pub replaced: Option<u64>,
 }
 
+/// A featured race that is over, for the schedule.
+pub(crate) struct FeaturedOver {
+    pub(crate) race: i64,
+    pub(crate) results: Vec<ResultLine>,
+    /// What is kept of it beside the results.
+    pub(crate) record: Option<RaceRecord>,
+}
+
 pub struct Rooms {
     /// By code.
     rooms: BTreeMap<String, Room>,
@@ -388,7 +400,7 @@ pub struct Rooms {
     /// Featured races that started, and those over with their results, still
     /// to be written down.
     featured_started: Vec<i64>,
-    featured_over: Vec<(i64, Vec<ResultLine>)>,
+    featured_over: Vec<FeaturedOver>,
 }
 
 impl Rooms {
@@ -455,7 +467,7 @@ impl Rooms {
     }
 
     /// Featured races over since the last call, with their results.
-    pub(crate) fn featured_over(&mut self) -> Vec<(i64, Vec<ResultLine>)> {
+    pub(crate) fn featured_over(&mut self) -> Vec<FeaturedOver> {
         std::mem::take(&mut self.featured_over)
     }
 
@@ -1903,8 +1915,13 @@ mod tests {
             over.extend(r.featured_over());
             assert!(now < 10_000 + 20 * 60_000, "the race never ends");
         }
-        let (id, results) = &over[0];
-        assert_eq!((*id, over.len()), (1, 1));
+        let FeaturedOver {
+            race,
+            results,
+            record,
+        } = &over[0];
+        assert_eq!((*race, over.len()), (1, 1));
+        assert!(record.is_some());
         assert_eq!(results.len(), FEATURED_HORSES);
         assert!(results[0].finish.is_some() && results[0].bot);
         let ada = results.iter().find(|l| l.account == Some(5)).unwrap();
