@@ -154,8 +154,13 @@ async function loadMine() {
   const asked = minePage;
   const r = await api("GET", `/bets?page=${asked}`);
   if (asked !== minePage) return; // another page meanwhile
-  if (r.status === 401) signedIn = false;
-  wallet = r.ok ? r.data.coins : null;
+  if (r.status === 401) {
+    signedIn = false;
+    loadMine(); // forgets the wallet and the bets
+    return render();
+  }
+  // Didn't get through: the coins last known stay in the top bar.
+  if (r.ok) wallet = r.data.coins;
   $("mybets-failed").hidden = r.ok;
   if (r.ok) {
     mine = r.data;
@@ -453,8 +458,9 @@ addEventListener("hashchange", () => {
   loadOdds();
   if (pageOf(location.hash).page === "mybets") loadMine();
 });
-// Settled bets come with the results: look again now and then while some are open.
+// Settled bets come with the results: look again now and then while some are
+// open, or while the coins haven't come yet.
 setInterval(() => {
-  if (signedIn && !document.hidden && mine?.open.length) loadMine();
+  if (signedIn && !document.hidden && (wallet == null || mine?.open.length)) loadMine();
 }, 30_000);
 render();

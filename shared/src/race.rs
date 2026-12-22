@@ -490,7 +490,7 @@ mod tests {
                 let (time, best) = (l.finish.unwrap(), l.best_lap.unwrap());
                 assert!(best <= time / 2.0 + 0.01 && best > 60.0, "{l:?}");
             }
-            // 6 km at about 22 m/s.
+            // 6 km at about 25 m/s.
             assert!((200.0..450.0).contains(&view.lines[0].finish.unwrap()));
         }
     }
