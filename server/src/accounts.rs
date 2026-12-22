@@ -479,7 +479,6 @@ impl Accounts {
         Ok((sessions.rows_affected(), codes.rows_affected()))
     }
 
-    /// Signs out: the token stops working.
     /// Is `email` (normalized) the address `account` signs in with? Only its
     /// hash is kept, so this is the one way to tell.
     pub async fn is_their_email(&self, account: i64, email: &str) -> Result<bool> {
@@ -491,6 +490,7 @@ impl Accounts {
         Ok(hash.is_some_and(|(h,)| h[..] == self.email_hash(email)[..]))
     }
 
+    /// Signs out: the token stops working.
     pub async fn end_session(&self, token: &str) -> Result<()> {
         if let Some(token) = unhex(token) {
             sqlx::query("DELETE FROM sessions WHERE token_hash = $1")
@@ -501,8 +501,13 @@ impl Accounts {
         Ok(())
     }
 
-    /// Signs the account out everywhere.
+    /// Signs the account out everywhere, a hand-off to the other site still
+    /// on its way included.
     pub async fn end_all_sessions(&self, account: i64) -> Result<()> {
+        sqlx::query("DELETE FROM handoffs WHERE account_id = $1")
+            .bind(account)
+            .execute(&self.db)
+            .await?;
         sqlx::query("DELETE FROM sessions WHERE account_id = $1")
             .bind(account)
             .execute(&self.db)
@@ -1124,6 +1129,17 @@ mod tests {
             "per address"
         );
         assert!(a.start_code(EMAIL, T + 3600).await.is_ok(), "a new hour");
+    }
+
+    #[tokio::test]
+    async fn signing_out_everywhere_ends_a_hand_off_on_its_way() {
+        let a = accounts().await;
+        let ada = sign_in(&a, EMAIL, T).await;
+        let id = ada.account.id;
+        let token = a.start_handoff(id, "airace.fun", T).await.unwrap();
+        a.end_all_sessions(id).await.unwrap();
+        let there = a.take_handoff(&token, "airace.fun", T + 1).await.unwrap();
+        assert!(there.is_none());
     }
 
     #[tokio::test]

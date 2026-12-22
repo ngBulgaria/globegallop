@@ -50,7 +50,7 @@ export function startLoop() {
 function frame(now) {
   requestAnimationFrame(frame);
   if (!pacer.refresh(now)) return;
-  if (restingInMenu(now)) return;
+  if (app.unseen || restingInMenu(now)) return;
   lastFrame = now;
   try {
     runFrame(now);

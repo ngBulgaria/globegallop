@@ -9,6 +9,8 @@
 //! A bet counts once settled (won or lost; refunds don't count): its profit
 //! is what came back minus the stake.
 
+use std::sync::Arc;
+
 use axum::extract::{Query, State};
 use axum::http::StatusCode;
 use axum::response::Response;
@@ -22,7 +24,7 @@ use crate::AppState;
 use crate::accounts::Period;
 use crate::api_error::{ApiError, reply};
 use crate::auth::limit;
-use crate::featured::{Featured, now, record};
+use crate::featured::{Featured, RECORDS_S, now, record};
 use crate::request::Client;
 
 type Result<T, E = sqlx::Error> = std::result::Result<T, E>;
@@ -36,11 +38,8 @@ const CHART_BETS: i64 = 500;
 /// A bettor's best wins shown.
 const BEST_WINS: i64 = 5;
 
-/// The races' result lines with their place (`l.n`, from 1): the SQL every
-/// count here starts from…
-const LINES: &str = "featured_races r CROSS JOIN LATERAL json_array_elements(r.results) WITH ORDINALITY AS l(value, n)";
-/// …over the races that are over.
-const OVER: &str = "r.state = 'over' AND r.results IS NOT NULL";
+/// The places in the races that are over: the SQL every count here starts from.
+const LINES: &str = "featured_results l JOIN featured_races r ON r.id = l.race_id";
 
 // The SQL below is built only from our own words (these constants and the
 // period's name), never from a request: values go in as bind parameters.
@@ -77,8 +76,20 @@ impl Featured {
         Ok(since)
     }
 
-    /// A leaderboard: the best [`BOARD_ROWS`] of the period.
-    pub async fn board(&self, board: Board, period: Period, now: i64) -> Result<Value> {
+    /// A leaderboard: the best [`BOARD_ROWS`] of the period, as last worked
+    /// out ([`RECORDS_S`]).
+    pub async fn board(&self, board: Board, period: Period, now: i64) -> Result<Arc<Value>> {
+        let period_at = match period {
+            Period::Week => 0,
+            Period::Month => 1,
+            Period::All => 2,
+        };
+        let kept = &self.boards[board as usize * 3 + period_at];
+        kept.get(now, RECORDS_S, self.work_out(board, period, now))
+            .await
+    }
+
+    async fn work_out(&self, board: Board, period: Period, now: i64) -> Result<Value> {
         let since = self.since(period, now).await?;
         let rows = match board {
             Board::Bettors => self.bettors(since).await?,
@@ -111,8 +122,8 @@ impl Featured {
     /// Horses by wins, then top 3, then the better average place.
     async fn horse_board(&self, since: i64) -> Result<Vec<Value>> {
         let rows: Vec<(i32, i64, i64, i64, i64)> = sqlx::query_as(AssertSqlSafe(format!(
-            "SELECT (l.value->>'horse')::int, {COUNTS}
-             FROM {LINES} WHERE {OVER} AND r.starts_at >= to_timestamp($1) AND l.value->>'horse' IS NOT NULL
+            "SELECT l.horse, {COUNTS}
+             FROM {LINES} WHERE r.starts_at >= to_timestamp($1) AND l.horse IS NOT NULL
              GROUP BY 1 ORDER BY 3 DESC, 4 DESC, 5, 1"
         )))
         .bind(since)
@@ -137,8 +148,8 @@ impl Featured {
     async fn rider_board(&self, since: i64) -> Result<Vec<Value>> {
         let rows: Vec<(String, i64, i64, i64, i64)> = sqlx::query_as(AssertSqlSafe(format!(
             "SELECT a.display_name, {COUNTS}
-             FROM {LINES} JOIN accounts a ON a.id = (l.value->>'account')::bigint
-             WHERE {OVER} AND r.starts_at >= to_timestamp($1) AND {SHOWN}
+             FROM {LINES} JOIN accounts a ON a.id = l.account_id
+             WHERE r.starts_at >= to_timestamp($1) AND {SHOWN}
              GROUP BY a.id, a.display_name ORDER BY 3 DESC, 4 DESC, 5, 1 LIMIT $2"
         )))
         .bind(since)
@@ -157,8 +168,8 @@ impl Featured {
             return Ok(None);
         };
         let places: Vec<PlaceRow> = sqlx::query_as(AssertSqlSafe(format!(
-            "SELECT extract(epoch FROM r.starts_at)::bigint * 1000, r.laps, r.lap_km, l.n
-             FROM {LINES} WHERE {OVER} AND (l.value->>'horse')::int = $1
+            "SELECT extract(epoch FROM r.starts_at)::bigint * 1000, r.laps, r.lap_km, l.place::bigint
+             FROM {LINES} WHERE l.horse = $1
              ORDER BY r.starts_at DESC LIMIT $2"
         )))
         .bind(number as i32)
@@ -188,8 +199,8 @@ impl Featured {
             return Ok(None);
         };
         let places: Vec<PlaceRow> = sqlx::query_as(AssertSqlSafe(format!(
-            "SELECT extract(epoch FROM r.starts_at)::bigint * 1000, r.laps, r.lap_km, l.n
-             FROM {LINES} WHERE {OVER} AND (l.value->>'account')::bigint = $1
+            "SELECT extract(epoch FROM r.starts_at)::bigint * 1000, r.laps, r.lap_km, l.place::bigint
+             FROM {LINES} WHERE l.account_id = $1
              ORDER BY r.starts_at DESC LIMIT $2"
         )))
         .bind(account)
@@ -270,8 +281,8 @@ impl Featured {
 }
 
 /// Races, wins, top 3 and the average place in tenths, for `GROUP BY`.
-const COUNTS: &str = "count(*)::bigint, count(*) FILTER (WHERE l.n = 1)::bigint,
-    count(*) FILTER (WHERE l.n <= 3)::bigint, round(avg(l.n) * 10)::bigint";
+const COUNTS: &str = "count(*)::bigint, count(*) FILTER (WHERE l.place = 1)::bigint,
+    count(*) FILTER (WHERE l.place <= 3)::bigint, round(avg(l.place) * 10)::bigint";
 
 /// Rows numbered from 1, in their order.
 fn ranked(rows: impl Iterator<Item = Value>) -> Vec<Value> {
@@ -317,7 +328,7 @@ pub async fn board(
     limit(&app.auth.boards_per_ip, client)?;
     let period = q.period.unwrap_or(Period::All);
     let body = (app.auth.featured.board(q.of, period, now()).await).map_err(server)?;
-    Ok(reply(StatusCode::OK, body))
+    Ok(reply(StatusCode::OK, (*body).clone()))
 }
 
 #[derive(Deserialize)]

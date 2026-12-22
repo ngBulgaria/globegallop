@@ -40,6 +40,8 @@ async function load() {
   if (schedule) betsSchedule({ ...schedule, skew });
 }
 
+let resultsShown = ""; // the results on the page, as the server sent them
+
 function item(text, className) {
   const li = document.createElement("li");
   li.textContent = text;
@@ -95,10 +97,16 @@ function render() {
 function renderResults() {
   const results = schedule.results;
   $("last").hidden = results.length === 0;
+  // Unchanged: leave them, so what is opened stays open.
+  const key = JSON.stringify(results);
+  if (key === resultsShown) return;
+  resultsShown = key;
+  const opened = new Set([...$("results").querySelectorAll("details[open]")].map((d) => d.dataset.race));
   $("results").replaceChildren(
     ...results.map((race, i) => {
       const details = document.createElement("details");
-      details.open = i === 0;
+      details.dataset.race = race.id;
+      details.open = i === 0 || opened.has(String(race.id));
       const head = document.createElement("summary");
       const when = document.createElement("b");
       when.textContent = `${clock(race.starts_at_ms)} · ${race.laps * race.lap_km} km`;
@@ -186,9 +194,10 @@ function showTv(code) {
 addEventListener("message", (e) => {
   if (e.origin !== location.origin || e.source !== $("tv").contentWindow) return;
   if (e.data?.type === "tv-over") {
-    tvOver = tvCode;
+    // Lost, not over: the next refresh opens it again.
+    if (!e.data.again) tvOver = tvCode;
     showTv(null);
-    load(); // the next race
+    if (!e.data.again) load(); // the next race
   }
 });
 
@@ -203,5 +212,11 @@ function tick() {
 }
 
 load();
-setInterval(load, REFRESH_MS);
+// Nobody looks at a hidden page: it asks again when it shows.
+setInterval(() => {
+  if (!document.hidden) load();
+}, REFRESH_MS);
+document.addEventListener("visibilitychange", () => {
+  if (!document.hidden) load();
+});
 setInterval(tick, 1000);

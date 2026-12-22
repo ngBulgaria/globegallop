@@ -163,7 +163,8 @@ impl Room {
             let first = !entries
                 .iter()
                 .any(|e| e.account.is_some_and(|a| a.id == account));
-            if rode.contains(&account) && first {
+            // The place they ride from: they may have the room open twice.
+            if riding(m) && first {
                 entries.push(Entry {
                     id: m.id,
                     name: m.name.clone(),
@@ -683,7 +684,6 @@ impl Rooms {
         })
     }
 
-    /// An empty room under a code nobody has.
     /// A new room under `wanted` if that code is free, else a random one.
     fn open_room(&mut self, wanted: Option<String>) -> String {
         let code = match wanted.filter(|c| !self.rooms.contains_key(c)) {
@@ -1765,6 +1765,24 @@ mod tests {
             .welcome
             .member_id;
         assert!(r.rooms[&code].run.as_ref().unwrap().spectates(late));
+    }
+
+    #[test]
+    fn with_the_room_open_twice_a_seat_is_ridden_from_where_they_ride() {
+        let mut r = rooms();
+        let mut log = UnseatLog::new(1);
+        let code = featured_room(&mut r);
+        let join = Mode::JoinRace(code.clone());
+        let mut enter = |conn| r.enter(&join, signed_in(conn, 5), true).unwrap();
+        let watching = enter(1).welcome.member_id;
+        let riding = enter(2).welcome.member_id;
+        r.act(1, RoomAction::SitOut(true));
+        at(&mut r, &mut log, 10_000);
+        let run = r.rooms[&code].run.as_ref().unwrap();
+        let lines = run.start(riding).race.lines;
+        let people: Vec<u32> = lines.iter().filter(|l| !l.bot).map(|l| l.id).collect();
+        assert_eq!(people, vec![riding]);
+        assert!(run.spectates(watching));
     }
 
     #[test]

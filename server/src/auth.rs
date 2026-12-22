@@ -541,6 +541,7 @@ pub async fn set_name(
 ) -> Result<Response, ApiError> {
     let accounts = &app.auth.accounts;
     let name = accounts.set_name(account.id, &body.name).await?;
+    app.auth.featured.forget_records();
     Ok(reply(StatusCode::OK, json!({ "name": name })))
 }
 
@@ -577,6 +578,7 @@ pub async fn delete_account(
     SignedIn(account): SignedIn,
 ) -> Result<Response, ApiError> {
     app.auth.accounts.delete_account(account.id).await?;
+    app.auth.featured.forget_records();
     info!(account = account.id, "account deleted");
     Ok(signed_out(&app, client))
 }

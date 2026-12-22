@@ -20,7 +20,9 @@ export function askOtherSite(otherSite) {
 
 /// `back` if it is a path on this site, else "/" (never another site).
 export function safeBack(back) {
-  return typeof back === "string" && /^\/(?![/\\])/.test(back) ? back : "/";
+  // Printable ASCII only: browsers drop tabs and line breaks from an address, so
+  // "/<tab>/evil.example" would be another site.
+  return typeof back === "string" && /^\/(?![/\\])[!-~]*$/.test(back) ? back : "/";
 }
 
 /// The host name of an origin, for people to read ("airace.fun").

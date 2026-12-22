@@ -7,8 +7,8 @@ use std::net::IpAddr;
 use std::sync::atomic::Ordering::Relaxed;
 use std::time::{Duration, Instant};
 
-use axum::extract::State;
 use axum::extract::ws::{CloseFrame, Message, WebSocket, WebSocketUpgrade};
+use axum::extract::{RawQuery, State};
 use axum::http::{HeaderMap, StatusCode};
 use axum::response::{IntoResponse, Response};
 use gallop_shared::protocol::{self, ClientMsg, Mode, NoRoom, PROTOCOL_VERSION, ServerMsg};
@@ -55,9 +55,12 @@ pub const CLOSE_REPLACED: u16 = 4001;
 
 /// `GET /ws`: refuses other sites' pages and addresses over their
 /// connection cap, then upgrades. The session cookie (signed in) comes with
-/// the handshake.
+/// the handshake. `/ws?tv` is the broadcast on airace.fun's front page: always
+/// a guest, so it only watches, whoever is signed in there (a seat in the
+/// race is ridden from the game's own page).
 pub async fn ws_handler(
     ws: WebSocketUpgrade,
+    RawQuery(query): RawQuery,
     State(app): State<AppState>,
     client: Client,
     headers: HeaderMap,
@@ -74,7 +77,8 @@ pub async fn ws_handler(
         debug!("too many new connections from one address");
         return (StatusCode::TOO_MANY_REQUESTS, "too many connections").into_response();
     }
-    let account_token = auth::session_token(&headers);
+    let broadcast = query.as_deref() == Some("tv");
+    let account_token = auth::session_token(&headers).filter(|_| !broadcast);
     let Some(slot) = app.connections.acquire(client.ip) else {
         counter!("gallop_connections_refused_total", "reason" => "per_ip").increment(1);
         debug!("too many connections from one address");

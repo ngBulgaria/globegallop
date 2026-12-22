@@ -29,7 +29,7 @@ const CLOSE_IDLE = 4002;
 // Game.receive: the server wants a newer client; the server is updating.
 const RECEIVE_UPDATE_REQUIRED = 2;
 const RECEIVE_UPDATING = 3;
-const WS_URL = `${location.protocol === "https:" ? "wss" : "ws"}://${location.host}/ws`;
+const WS_URL = `${location.protocol === "https:" ? "wss" : "ws"}://${location.host}/ws${options.tv ? "?tv" : ""}`;
 const OUTDATED_MESSAGE = "This page is out of date: reload it to play online. Riding offline";
 
 let lostSince = 0;

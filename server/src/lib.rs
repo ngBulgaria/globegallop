@@ -9,6 +9,7 @@ pub mod config;
 pub mod connection;
 pub mod database;
 pub mod featured;
+mod fresh;
 pub mod game;
 pub mod game_task;
 pub mod handover;
@@ -132,6 +133,7 @@ pub fn app(game: GameHandle, auth: Arc<Auth>, config: &Config) -> Router {
         .route("/featured/seat", post(featured::take_seat))
         .route("/featured/give-up", post(featured::give_up))
         .route("/featured/consent", post(featured::consent))
+        .route("/featured/records", delete(featured::delete_records))
         .route("/bets", get(bets::mine).post(bets::place))
         .route("/bets/odds", get(bets::race_odds))
         .route("/bets/quote", post(bets::quote))

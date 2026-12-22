@@ -54,6 +54,16 @@ const coef = (c) => (c == null ? "–" : c.toFixed(2));
 const now = () => Date.now() + (schedule ? schedule.skew : 0);
 const clock = (ms) => new Date(ms).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });
 
+/// Is `value` other than when last asked for this `part` of the page? What
+/// didn't change isn't drawn again: a list being picked from would close.
+const drawn = {};
+function changed(part, value) {
+  const key = JSON.stringify(value);
+  if (drawn[part] === key) return false;
+  drawn[part] = key;
+  return true;
+}
+
 /// The races still taking bets, from the schedule: those not started.
 const upcoming = () => (schedule?.races ?? []).filter((r) => r.starts_at_ms > now());
 
@@ -72,20 +82,22 @@ export function betsSchedule(s) {
   schedule = s;
   const races = upcoming();
   const select = $("bet-race");
-  select.replaceChildren(
-    ...races.map((r) => {
-      const o = document.createElement("option");
-      o.value = r.id;
-      o.textContent = `${clock(r.starts_at_ms)} · ${r.laps * r.lap_km} km`;
-      return o;
-    }),
-  );
+  if (changed("races", races.map((r) => r.id))) {
+    select.replaceChildren(
+      ...races.map((r) => {
+        const o = document.createElement("option");
+        o.value = r.id;
+        o.textContent = `${clock(r.starts_at_ms)} · ${r.laps * r.lap_km} km`;
+        return o;
+      }),
+    );
+  }
   $("bet").hidden = races.length === 0;
   if (!races.some((r) => r.id === race)) {
     race = races[0]?.id ?? null;
     resetSlip();
   }
-  if (race != null) select.value = race;
+  if (race != null && select.value !== String(race)) select.value = race;
   loadOdds();
 }
 
@@ -95,6 +107,11 @@ export function betsAccount(isIn) {
   signedIn = isIn;
   loadMine();
   render();
+}
+
+/// Your finished bets were deleted with your records (airace-account.js).
+export function betsDeleted() {
+  loadMine();
 }
 
 async function loadOdds() {
@@ -246,6 +263,7 @@ function renderOdds() {
   else if (odds.state === "planned") {
     state.textContent = "The field is set 10 minutes before the start: until then a person taking a seat replaces the least-backed horse, and bets on it are given back.";
   } else state.textContent = "The field is set. Bets close at the start.";
+  if (!changed("odds", [odds, kind, picks[0], runners.map(record)])) return;
   $("odds").replaceChildren(
     ...runners.map((r) => {
       const tr = document.createElement("tr");
@@ -280,7 +298,17 @@ function oddsCell(runner, k) {
 }
 
 function renderSlip() {
+  renderPicks();
+  const s = stake();
+  const fresh = quoted != null && quoteFor === `${race}:${kind}:${picks.join(",")}`;
+  $("slip-coef").textContent = fresh ? coef(quoted) : "–";
+  $("slip-pays").textContent = fresh && s > 0 ? coins(payout(s, quoted)) : "–";
+  $("slip-place").disabled = !signedIn || !odds?.open || !fresh || s < 1;
+}
+
+function renderPicks() {
   const runners = odds?.runners ?? [];
+  if (!changed("picks", [race, kind, picks, odds?.own, runners.map((r) => [r.key, r.name])])) return;
   $("slip-picks").replaceChildren(
     ...SLOTS[kind].map((label, i) => {
       const row = document.createElement("label");
@@ -311,11 +339,6 @@ function renderSlip() {
       return row;
     }),
   );
-  const s = stake();
-  const fresh = quoted != null && quoteFor === `${race}:${kind}:${picks.join(",")}`;
-  $("slip-coef").textContent = fresh ? coef(quoted) : "–";
-  $("slip-pays").textContent = fresh && s > 0 ? coins(payout(s, quoted)) : "–";
-  $("slip-place").disabled = !signedIn || !odds?.open || !fresh || s < 1;
 }
 
 const KIND_TEXT = {
