@@ -267,7 +267,7 @@ export class Renderer {
     }
     this.trees?.clear();
     this.boulders?.clear();
-    for (const herd of this.herds?.values() ?? []) for (const cow of herd.cows) this.scene.remove(cow.mesh);
+    for (const herd of this.herds?.values() ?? []) this.removeHerd(herd);
     this.herds?.clear();
     // Covered until it is built (see `uncover`), not popping up bit by bit.
     this.cover(false);
@@ -1029,8 +1029,16 @@ export class Renderer {
     }
     for (const [id, herd] of this.herds) {
       if (shown.has(id)) continue;
-      for (const cow of herd.cows) this.scene.remove(cow.mesh);
+      this.removeHerd(herd);
       this.herds.delete(id);
+    }
+  }
+
+  /// Takes a herd off the scene, and its bones' textures off the graphics chip.
+  removeHerd(herd) {
+    for (const { mesh } of herd.cows) {
+      this.scene.remove(mesh);
+      mesh.skeleton.dispose();
     }
   }
 
