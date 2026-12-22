@@ -45,7 +45,7 @@ function render() {
   const signedIn = Boolean(state?.signed_in);
   $("account").hidden = !state || (!state.enabled && !signedIn);
   $("acct-none").hidden = !$("account").hidden;
-  // The menu: your name, and Race yourself with this sign-in (M32 A).
+  // Your name in the menu, and Race yourself with this sign-in (M32 A).
   $("menu-account").textContent = signedIn ? state.name || "Your account" : "Sign in";
   for (const a of document.querySelectorAll("[data-race-yourself]")) {
     // Only one site (nobody has to run the second): the game is right here.

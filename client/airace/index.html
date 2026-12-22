@@ -28,7 +28,8 @@
       <a href="#horses" data-menu="horses"><span class="icon" aria-hidden="true">🐎</span>Horses</a>
     </nav>
     <a class="sign" href="#account" data-menu="account"><span class="icon" aria-hidden="true">👤</span><span id="menu-account">Sign in</span></a>
-    <a data-race-yourself class="ride" href="https://globegallop.fun/#featured">🏇 Race yourself</a>
+    <!-- Your play money, signed in (M35 A, bets.js). -->
+    <a id="wallet" class="wallet" href="#mybets" title="Your coins (play money)" hidden></a>
   </header>
 
   <main>
@@ -119,12 +120,11 @@
         <div class="bet-head">
           <p class="label">Race</p>
           <select id="bet-race" aria-label="The race to bet on"></select>
-          <span id="wallet" class="wallet" title="Your play money" hidden></span>
         </div>
         <div id="bet-kinds" class="kinds" role="group" aria-label="Kind of bet"></div>
         <p id="bet-help" class="note"></p>
         <table class="stable oddsbook">
-          <thead><tr><th>Runner</th><th>Form</th><th>Win</th><th>Top 3</th></tr></thead>
+          <thead><tr><th>Runner</th><th>Win</th><th>Top 3</th></tr></thead>
           <tbody id="odds"></tbody>
         </table>
         <p id="odds-state" class="note"></p>
