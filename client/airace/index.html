@@ -103,14 +103,31 @@
       <h2>Watch</h2>
       <p id="watch-now" class="when"></p>
       <!-- The race on now (watch.js): the game's page with ?tv, loaded only while this page is open. -->
-      <div id="tv-box" class="tv-box" hidden>
-        <iframe id="tv" title="The race on now" allow="fullscreen"></iframe>
+      <div id="watch-live" class="watch-live" hidden>
+        <div class="tv-box"><iframe id="tv" title="The race on now" allow="fullscreen"></iframe></div>
+        <!-- Beside the picture, not over it: the cameras, whom to follow, and everyone in race order (tap one to follow). -->
+        <div id="tv-bar" class="tv-bar" hidden>
+          <div id="tv-cameras" class="tv-cameras" role="group" aria-label="Camera">
+            <button type="button" data-camera="auto" title="Changes the camera by itself">Auto</button>
+            <button type="button" data-camera="0" title="From high above">Above</button>
+            <button type="button" data-camera="1" title="From beside the road">Side</button>
+            <button type="button" data-camera="2" title="From behind, up high">Behind</button>
+            <button type="button" data-camera="3" title="Through the rider's eyes">Eyes</button>
+          </div>
+          <div class="tv-follow" role="group" aria-label="Whom to follow">
+            <button id="tv-ahead" type="button" aria-label="The rider one place ahead">◀</button>
+            <span class="tv-who"><b id="tv-name"></b><small id="tv-lap"></small></span>
+            <button id="tv-behind" type="button" aria-label="The rider one place behind">▶</button>
+            <button id="tv-leader" type="button">★ Leader</button>
+          </div>
+        </div>
+        <ol id="tv-riders" class="tv-riders" aria-label="The race order" hidden></ol>
       </div>
       <p id="watch-none" class="note">No race is open to watch right now: each opens 10 minutes before its start.
         Meanwhile, the <a href="#past">past races</a>.</p>
       <div class="buttons">
         <button id="watch-full" class="ride" type="button" hidden>Full screen</button>
-        <a id="watch-game" class="ride secondary" href="/index.html" hidden>Follow any rider</a>
+        <a id="watch-game" class="ride secondary" href="https://globegallop.fun/" hidden>All the details in Globe Gallop</a>
       </div>
     </div>
 

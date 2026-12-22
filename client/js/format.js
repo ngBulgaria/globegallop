@@ -40,6 +40,14 @@ export function lapText(done, laps) {
   return `Lap ${Math.min(done + 1, laps)}/${laps}`;
 }
 
+/// How a rider (`line` of parseRace) stands to the first, `first`: "+120 m"
+/// behind, their time once finished, "out"; nothing for the first.
+export function raceGap(line, first) {
+  if (line.finish !== null) return `🏁 ${raceTime(line.finish)}`;
+  if (line.out) return "out";
+  return line.id === first.id ? "" : `+${roadDistance(first.s - line.s)}`;
+}
+
 const RACE_M_PER_S = 25; // about what riders average, falls included
 
 /// "3 laps × 3 km = 9 km, about 7 min".

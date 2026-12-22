@@ -46,6 +46,17 @@ export function lineup(race, odds, schedule) {
   return lines.sort((a, b) => (a.win ?? Infinity) - (b.win ?? Infinity) || 0);
 }
 
+/// The rider `step` places behind (1) or ahead of (-1) rider `id` among those
+/// still riding in `riders` (the race order, from the frame), round the ends;
+/// null: nobody else.
+export function besideRider(riders, id, step) {
+  const riding = riders.filter((r) => r.riding);
+  const at = riding.findIndex((r) => r.id === id);
+  if (riding.length === 0 || (riding.length === 1 && at === 0)) return null;
+  if (at < 0) return riding[0].id;
+  return riding[(at + step + riding.length) % riding.length].id;
+}
+
 /// What the line-up of a race stands at, in words.
 export function lineupNote(race, open) {
   if (open) return "The field is set.";

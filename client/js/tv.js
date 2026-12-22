@@ -2,46 +2,92 @@
 // frame, with ?tv#race=CODE. It joins that race's room as a watcher (the
 // room page counts down to the start), then watches the race from three
 // cameras up high or through the leader's eyes (render.js placeBroadcast,
-// camera.js Director): Auto cuts between them, 1 2 3 4 hold one. No menus, no controls, no sound; game.css
-// hides the rest (`html.tv`). When the room is gone it tells the page
-// around it, which says when the next race is.
+// camera.js Director). The picture holds the race and the names over the
+// horses, nothing else (game.css hides the rest, `html.tv`): the cameras,
+// whom to follow and the list of riders are on the page around it
+// (client/airace/watch.js), which is told how the race stands and says what
+// was picked. When the room is gone it hears that too.
 
 import { app, $, options } from "./app.js";
+import { lapText, raceGap, timeAway } from "./format.js";
 import { typing } from "./input.js";
+import { lookFor } from "./models.js";
+import { nameFor } from "./names.js";
+import { parseRace } from "./parse.js";
+import { watchPick, watchRider } from "./watch.js";
+
+const TELL_MS = 250;
+
+/// Tells the page around us (airace.fun's, the same site), if there is one.
+function tell(message) {
+  if (window.parent !== window) window.parent.postMessage(message, location.origin);
+}
 
 /// Out of the room (room.js): tells the page around us (airace.fun's, the same
 /// site) that the race is over, or that we lost it (`again`: worth another try).
 export function tvEnded(again) {
   if (!options.tv) return;
   $("tv-over").hidden = false;
-  if (window.parent !== window) window.parent.postMessage({ type: "tv-over", again }, location.origin);
+  tell({ type: "tv-over", again });
 }
 
-function renderCams() {
-  const now = app.renderer.cameraNow;
-  for (const b of $("tv-cams").children) {
-    const auto = b.dataset.cam === "auto";
-    const on = now ? (auto ? now.auto : !now.auto && Number(b.dataset.cam) === now.index) : auto;
-    b.setAttribute("aria-pressed", String(on));
+/// A rider's name as over their horse (hud.js displayName, without the ™).
+const nameOf = (id) => app.game.rider_name(id) ?? nameFor(id);
+
+/// How the race stands: the lap and time of whoever is followed, the camera,
+/// and everyone in race order.
+function tellRace() {
+  const { game, renderer } = app;
+  const race = app.started ? parseRace(game.race_state()) : null;
+  if (!race) return;
+  const following = race.lines.find((l) => l.id === game.player_id);
+  const camera = renderer.cameraNow;
+  tell({
+    type: "tv-race",
+    lap: lapText(following?.laps ?? 0, race.laps),
+    time: race.countdown > 0 ? "" : timeAway(race.time),
+    camera: camera && !camera.auto ? camera.index : "auto",
+    following: following?.id ?? null,
+    leader: app.watchAuto, // whoever leads, not one rider picked
+    riders: race.lines.map((l) => ({
+      id: l.id,
+      name: nameOf(l.id),
+      person: !l.bot,
+      shirt: lookFor(l.id, false, l.bot).shirt,
+      gap: raceGap(l, race.lines[0]),
+      riding: l.finish === null && !l.out,
+    })),
+  });
+}
+
+/// A camera: "auto", or its number (SHOTS in camera.js).
+function pickCamera(camera) {
+  app.renderer.pickCamera(camera === "auto" ? null : Number(camera));
+  tellRace();
+}
+
+/// What was picked on the page around us.
+function heard(e) {
+  if (e.origin !== location.origin || e.source !== window.parent) return;
+  const { type, camera, id } = e.data ?? {};
+  if (type === "tv-camera") pickCamera(camera);
+  else if (type === "tv-follow" && id === null) watchPick(0); // the leader
+  else if (type === "tv-follow") {
+    watchRider({ id, name: nameOf(id), bot: app.game.rider_is_bot(id) });
   }
-}
-
-function pick(cam) {
-  app.renderer.pickCamera(cam === "auto" ? null : Number(cam));
-  renderCams();
 }
 
 export function setupTv() {
   if (!options.tv) return;
   document.documentElement.classList.add("tv");
-  $("tv-cams").hidden = false;
-  for (const b of $("tv-cams").children) b.addEventListener("click", () => pick(b.dataset.cam));
+  addEventListener("message", heard);
+  // Not in the loop: that stands still while the picture is out of sight.
+  setInterval(tellRace, TELL_MS);
   addEventListener("keydown", (e) => {
     if (typing(e) || e.repeat) return;
-    if (e.key === "0") pick("auto");
-    else if (["1", "2", "3", "4"].includes(e.key)) pick(String(Number(e.key) - 1));
+    if (e.key === "0") pickCamera("auto");
+    else if (["1", "2", "3", "4"].includes(e.key)) pickCamera(Number(e.key) - 1);
   });
-  renderCams();
   // Scrolled out of sight on the page around us: nothing is drawn.
   new IntersectionObserver((seen) => {
     app.unseen = !seen.at(-1).isIntersecting;

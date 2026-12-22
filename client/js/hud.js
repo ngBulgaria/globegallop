@@ -2,7 +2,7 @@
 // short flashes, the standings panel (top left), 10 km milestones, and the
 // best distance and streak kept on this device.
 
-import { app, $, KEYS, shortPhone, UPDATING_MESSAGE } from "./app.js";
+import { app, $, KEYS, options, shortPhone, UPDATING_MESSAGE } from "./app.js";
 import { load, save } from "./storage.js";
 import { lookFor } from "./models.js";
 import { nameFor } from "./names.js";
@@ -309,12 +309,15 @@ function updateGaps() {
   }
 }
 
-/// Centre banner: connection trouble, then being down, then short flashes.
+/// Centre banner: connection trouble, then being down, then short flashes
+/// (in airace.fun's frame, tv.js, only the first).
 function updateBanner(now) {
   const game = app.game;
   let banner = "";
   if (app.connection === "lost") {
     banner = app.updating ? UPDATING_MESSAGE : "Connection lost, reconnecting…";
+  } else if (options.tv) {
+    banner = "";
   } else if (app.watchMode) {
     if (!game.player_mounted) banner = `${displayName(game.player_id)} is down!`;
     else if (now < flash.until) banner = flash.text;

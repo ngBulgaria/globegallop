@@ -14,7 +14,7 @@ import { quitGame } from "./quit.js";
 const FOLLOW_WAIT_MS = 2000; // how long a pick may take to show up
 
 /// Watching: follow someone else (0 the leader, 1 next, 2 previous).
-function watchPick(pick) {
+export function watchPick(pick) {
   if (!app.started || !app.watchMode) return;
   app.watchAuto = pick === 0;
   app.following = null;

@@ -1,7 +1,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import {
-  formatKm, lapText, ordinal, raceLength, raceTime, roadDistance, shortName, timeAway, boardNumbers, waitingFor,
+  formatKm, lapText, ordinal, raceGap, raceLength, raceTime, roadDistance, shortName, timeAway, boardNumbers, waitingFor,
 } from "../../client/js/format.js";
 
 test("km show one decimal, rounded down, with thousands separators", () => {
@@ -58,4 +58,14 @@ test("a race room: how long the race is, and whom it waits for", () => {
   assert.equal(waitingFor(["Ada"]), "Waiting for Ada");
   assert.equal(waitingFor(["A", "B", "C", "D"]), "Waiting for A, B, C, D");
   assert.equal(waitingFor(["A", "B", "C", "D", "E"]), "Waiting for A, B, C and 2 more");
+});
+
+test("a rider's gap to the first, their time once finished, or out", () => {
+  const line = (id, s, finish = null, out = false) => ({ id, s, finish, out });
+  const first = line(1, 5000);
+  assert.equal(raceGap(first, first), "");
+  assert.equal(raceGap(line(2, 4880), first), "+120 m");
+  assert.equal(raceGap(line(3, 3160), first), "+1.84 km");
+  assert.equal(raceGap(line(4, 6000, 403.21), first), "🏁 6:43.21");
+  assert.equal(raceGap(line(5, 900, null, true), first), "out");
 });

@@ -90,3 +90,14 @@ test("the race is loaded only by the Watch page: no frame has an address of its 
   assert.doesNotMatch(html, /<iframe[^>]* src=/);
   assert.ok(html.indexOf("<iframe") > html.indexOf('data-page="watch"') && html.indexOf("<iframe") < html.indexOf('data-page="bet"'));
 });
+
+test("the broadcast's picture is the race alone; its cameras, whom to follow and the riders are on the page under it", async () => {
+  const { SHOTS } = await import(new URL("js/camera.js", dir));
+  const live = html.slice(html.indexOf('id="watch-live"'), html.indexOf('id="watch-none"'));
+  const cameras = [...live.matchAll(/data-camera="(\w+)"/g)].map((m) => m[1]);
+  assert.deepEqual(cameras, ["auto", ...SHOTS.map((_, k) => String(k))]);
+  for (const id of ["tv-ahead", "tv-behind", "tv-leader", "tv-riders"]) assert.ok(live.indexOf(`id="${id}"`) > live.indexOf("</iframe>"), id);
+  const css = readFileSync(new URL("game.css", dir), "utf8");
+  const hidden = css.slice(css.indexOf("html.tv #touch"), css.indexOf("display: none !important", css.indexOf("html.tv #touch")));
+  for (const id of ["hud", "feed", "standings", "watchbar", "results"]) assert.match(hidden, new RegExp(`html\\.tv #${id}\\b`), id);
+});
