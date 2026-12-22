@@ -11,6 +11,7 @@
   <script type="module" src="/airace/pages.js"></script>
   <script type="module" src="/airace/bets.js"></script>
   <script type="module" src="/airace/airace.js"></script>
+  <script type="module" src="/airace/past.js"></script>
   <script type="module" src="/airace/airace-account.js"></script>
   <script type="module" src="/airace/records.js"></script>
 </head>
@@ -139,6 +140,7 @@
       <h2>Past races</h2>
       <section id="last" class="later" hidden>
         <ol id="results" class="results"></ol>
+        <nav id="results-pages" class="pager" aria-label="Pages of past races" hidden></nav>
       </section>
       <p id="last-none" class="note" hidden>No races yet.</p>
     </div>
@@ -146,8 +148,18 @@
     <div data-page="mybets" hidden>
       <h2>My bets</h2>
       <section id="mybets" class="later" hidden>
-        <p id="mybets-none" class="note">No bets yet.</p>
-        <ol id="mybets-list" class="mybets"></ol>
+        <p id="mybets-none" class="note" hidden>No bets yet. <a href="#bet">Place one</a></p>
+        <p id="mybets-failed" class="note" hidden>Can't get your bets right now.</p>
+        <div id="mybets-totals"></div>
+        <div id="mybets-open-part" hidden>
+          <p class="label">Open</p>
+          <ol id="mybets-open" class="mybets"></ol>
+        </div>
+        <div id="mybets-past-part" hidden>
+          <p class="label">Finished</p>
+          <ol id="mybets-list" class="mybets"></ol>
+          <nav id="mybets-pages" class="pager" aria-label="Pages of finished bets" hidden></nav>
+        </div>
       </section>
       <p id="mybets-out" class="note"><a href="#account">Sign in</a> to see your bets.</p>
     </div>

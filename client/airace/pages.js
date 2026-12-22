@@ -66,3 +66,20 @@ export function setupPages() {
   }
   show();
 }
+
+/// ‹ Newer · Page 2 of 14 · Older › in `el` for a list the server sends in
+/// pages (`data`: { page, pages }); `go(page)` opens one. One page: nothing.
+export function pager(el, { page, pages }, go) {
+  el.hidden = pages <= 1;
+  const button = (text, to) => {
+    const b = document.createElement("button");
+    b.type = "button";
+    b.textContent = text;
+    b.disabled = to < 1 || to > pages;
+    b.addEventListener("click", () => go(to));
+    return b;
+  };
+  const at = document.createElement("span");
+  at.textContent = `Page ${page} of ${pages}`;
+  el.replaceChildren(button("‹ Newer", page - 1), at, button("Older ›", page + 1));
+}

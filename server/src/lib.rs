@@ -130,6 +130,7 @@ pub fn app(game: GameHandle, auth: Arc<Auth>, config: &Config) -> Router {
         .route("/totals", get(auth::totals))
         .route("/leaderboard", get(auth::leaderboard))
         .route("/featured", get(featured::schedule))
+        .route("/featured/past", get(featured::past))
         .route("/featured/seat", post(featured::take_seat))
         .route("/featured/give-up", post(featured::give_up))
         .route("/featured/consent", post(featured::consent))

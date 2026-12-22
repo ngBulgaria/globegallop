@@ -32,7 +32,9 @@ use tracing::warn;
 
 use crate::AppState;
 use crate::api_error::{ApiError, reply};
-use crate::featured::{Featured, History, last_out, make_way, now, places, turn};
+use crate::featured::{
+    Featured, History, PageQuery, last_out, make_way, now, page_of, places, turn,
+};
 use crate::odds::{self, Kind, Outcome};
 use crate::race_run::ResultLine;
 use crate::request::SignedIn;
@@ -40,8 +42,8 @@ use crate::stable::Stable;
 
 type Result<T, E = sqlx::Error> = std::result::Result<T, E>;
 
-/// Bets listed in "your bets".
-const MINE_SHOWN: i64 = 50;
+/// Finished bets on one page of "My bets".
+const MINE_PAGE: i64 = 30;
 
 /// The key of the horse with this number.
 pub(crate) fn horse_key(number: u32) -> String {
@@ -679,25 +681,48 @@ impl Featured {
         })))
     }
 
-    /// The wallet of `account` (made or topped up as due) and its last bets,
-    /// latest first.
-    pub async fn bets_of(&self, account: i64, now: i64) -> Result<Value> {
+    /// The wallet of `account` (made or topped up as due), its open bets (the
+    /// next race first), page `page` of its finished ones, latest first, and
+    /// what those come to over all pages (what was given back doesn't count).
+    pub async fn bets_of(&self, account: i64, page: u32, now: i64) -> Result<Value> {
         let mut tx = self.db.begin().await?;
         let coins = wallet(&mut tx, account, now).await?;
         tx.commit().await?;
+        let (finished, settled, won, staked, profit): (i64, i64, i64, i64, i64) = sqlx::query_as(
+            "SELECT count(*), count(*) FILTER (WHERE state <> 'refunded'), count(*) FILTER (WHERE state = 'won'),
+                    coalesce(sum(stake) FILTER (WHERE state <> 'refunded'), 0)::bigint,
+                    coalesce(sum(payout - stake) FILTER (WHERE state <> 'refunded'), 0)::bigint
+             FROM bets WHERE account_id = $1 AND state <> 'open'",
+        )
+        .bind(account)
+        .fetch_one(&self.db)
+        .await?;
+        let (page, pages, skip) = page_of(page, finished, MINE_PAGE);
         let rows: Vec<BetRow> = sqlx::query_as(
             "SELECT b.id, b.race_id, extract(epoch FROM r.starts_at)::bigint, b.kind, b.picks, b.stake,
                     b.coef_x100, b.state, b.payout, extract(epoch FROM b.placed_at)::bigint
              FROM bets b JOIN featured_races r ON r.id = b.race_id
-             WHERE b.account_id = $1 ORDER BY b.id DESC LIMIT $2",
+             WHERE b.account_id = $1 AND b.state = 'open' ORDER BY r.starts_at, b.id DESC",
         )
         .bind(account)
-        .bind(MINE_SHOWN)
         .fetch_all(&self.db)
         .await?;
+        let open = rows.len();
+        let past: Vec<BetRow> = sqlx::query_as(
+            "SELECT b.id, b.race_id, extract(epoch FROM r.starts_at)::bigint, b.kind, b.picks, b.stake,
+                    b.coef_x100, b.state, b.payout, extract(epoch FROM b.placed_at)::bigint
+             FROM bets b JOIN featured_races r ON r.id = b.race_id
+             WHERE b.account_id = $1 AND b.state <> 'open' ORDER BY r.starts_at DESC, b.id DESC LIMIT $2 OFFSET $3",
+        )
+        .bind(account)
+        .bind(MINE_PAGE)
+        .bind(skip)
+        .fetch_all(&self.db)
+        .await?;
+        let rows: Vec<BetRow> = rows.into_iter().chain(past).collect();
         let namer = self.namer(rows.iter().flat_map(|r| r.4.iter())).await?;
         let name = |key: &str| namer.name(key);
-        let bets: Vec<Value> = (rows.into_iter())
+        let mut bets: Vec<Value> = (rows.into_iter())
             .map(|(id, race, at, kind, picks, stake, coef, state, payout, placed)| {
                 let picks: Vec<Value> =
                     (picks.iter()).map(|k| json!({ "key": k, "name": name(k) })).collect();
@@ -708,7 +733,11 @@ impl Featured {
                 })
             })
             .collect();
-        Ok(json!({ "coins": coins, "bets": bets }))
+        let past = bets.split_off(open);
+        Ok(json!({
+            "coins": coins, "open": bets, "page": page, "pages": pages, "past": past,
+            "totals": { "bets": settled, "won": won, "staked": staked, "profit": profit },
+        }))
     }
 }
 
@@ -779,12 +808,14 @@ fn server(e: sqlx::Error) -> ApiError {
     ApiError::Server
 }
 
-/// `GET /bets`: your wallet and your last bets.
+/// `GET /bets?page=`: your wallet, your open bets and a page of the finished ones.
 pub async fn mine(
     State(app): State<AppState>,
     SignedIn(account): SignedIn,
+    Query(q): Query<PageQuery>,
 ) -> Result<Response, ApiError> {
-    let body = (app.auth.featured.bets_of(account.id, now()).await).map_err(server)?;
+    let page = q.page.unwrap_or(1);
+    let body = (app.auth.featured.bets_of(account.id, page, now()).await).map_err(server)?;
     Ok(reply(StatusCode::OK, body))
 }
 

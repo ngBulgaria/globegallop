@@ -1,9 +1,8 @@
 // airace.fun's page (M30 A): the featured race's schedule from the game server
 // (GET /featured, server/src/featured.rs): the next race with its countdown,
 // length, coins bet and line-up (lineup.js), Watch once its room is open (the game's own page on
-// this site, watching that race), the races of the next 24 hours, the last
-// results (M30 E: the last 24, each opening on its full order), and the bets
-// (bets.js). Which page of it all is open: pages.js.
+// this site, watching that race), the races of the next 24 hours, the horses
+// and the people who rode. The bets are in bets.js, the past races in past.js. Which page of it all is open: pages.js.
 
 import { api } from "/js/account.js";
 import { betOn, betsSchedule } from "/airace/bets.js";
@@ -62,18 +61,9 @@ async function loadNextOdds() {
   renderNext(nextRace());
 }
 
-let resultsShown = ""; // the results on the page, as the server sent them
-
-function item(text, className) {
-  const li = document.createElement("li");
-  li.textContent = text;
-  if (className) li.className = className;
-  return li;
-}
-
 function render() {
   $("offline").hidden = schedule !== null;
-  $("next").hidden = $("later").hidden = $("last").hidden = !schedule;
+  $("next").hidden = $("later").hidden = !schedule;
   if (!schedule) return;
   const next = nextRace();
   $("next").hidden = !next;
@@ -85,7 +75,6 @@ function render() {
   $("later").hidden = later.length === 0;
   renderStable();
   renderRiders();
-  renderResults();
 }
 
 function laterRace(r) {
@@ -161,46 +150,6 @@ function runnerRow(race, l, odds) {
   }
   tr.append(who, cell(`${l.wins}/${l.races}`), cell(`${l.top3}/${l.races}`), win);
   return tr;
-}
-
-/// The last races, latest first: when, how long, the first three; tapped,
-/// the whole order with times.
-function renderResults() {
-  const results = schedule.results;
-  $("last").hidden = results.length === 0;
-  $("last-none").hidden = results.length > 0;
-  // Unchanged: leave them, so what is opened stays open.
-  const key = JSON.stringify(results);
-  if (key === resultsShown) return;
-  resultsShown = key;
-  const opened = new Set([...$("results").querySelectorAll("details[open]")].map((d) => d.dataset.race));
-  $("results").replaceChildren(
-    ...results.map((race, i) => {
-      const details = document.createElement("details");
-      details.dataset.race = race.id;
-      details.open = i === 0 || opened.has(String(race.id));
-      const head = document.createElement("summary");
-      const when = document.createElement("b");
-      when.textContent = `${clock(race.starts_at_ms)} · ${race.laps * race.lap_km} km`;
-      const podium = document.createElement("span");
-      podium.textContent = race.lines.length
-        ? race.lines.slice(0, 3).map((l, k) => `${k + 1}. ${l.name ?? "A rider"}`).join("  ")
-        : "no finishers";
-      head.append(when, podium);
-      const order = document.createElement("ol");
-      order.className = "field";
-      order.append(
-        ...race.lines.map((l, k) => {
-          const time = l.finish != null ? ` · ${countdown(l.finish * 1000)}` : l.out ? " · left" : "";
-          return item(`${k + 1}. ${l.name ?? "A rider"}${time}`, l.bot ? "" : "person");
-        }),
-      );
-      details.append(head, order);
-      const li = document.createElement("li");
-      li.append(details);
-      return li;
-    }),
-  );
 }
 
 /// A table body of records: the cells of each row (text, or a link).

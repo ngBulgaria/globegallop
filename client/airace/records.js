@@ -37,8 +37,9 @@ let board = "bettors";
 let period = "week";
 
 const pct = (v) => `${Math.round(v * 100)}%`;
-const coins = (n) => `${n > 0 ? "+" : ""}${Math.round(n).toLocaleString()} 🪙`;
-const when = (ms) =>
+export const signedCoins = (n) => `${n > 0 ? "+" : ""}${Math.round(n).toLocaleString()} 🪙`;
+/// "Dec 21, 15:30".
+export const when = (ms) =>
   new Date(ms).toLocaleString([], { month: "short", day: "numeric", hour: "2-digit", minute: "2-digit" });
 
 /// The address of a horse's or a person's page.
@@ -95,7 +96,7 @@ function boardRow(r) {
   const tr = document.createElement("tr");
   const name = board === "horses" ? link(r.name, horseLink(r.number)) : link(r.name, personLink(r.name));
   const cells = board === "bettors"
-    ? [r.bets, `${r.won} (${pct(r.won / r.bets)})`, coins(r.profit)]
+    ? [r.bets, `${r.won} (${pct(r.won / r.bets)})`, signedCoins(r.profit)]
     : [r.races, r.wins, r.top3];
   const who = node("td");
   who.append(name);
@@ -129,7 +130,7 @@ async function route() {
 }
 
 /// Numbers side by side: [[label, value]].
-function tiles(list) {
+export function tiles(list) {
   const box = node("div", undefined, "tiles");
   for (const [label, value] of list) {
     const t = node("div", undefined, "tile");
@@ -194,20 +195,20 @@ function personPage(p) {
     const kinds = b.by_kind.map((k) => ({
       label: KINDS[k.kind] ?? k.kind,
       share: k.won / k.bets,
-      text: `${k.won} of ${k.bets} (${pct(k.won / k.bets)}) · ${coins(k.profit)}`,
+      text: `${k.won} of ${k.bets} (${pct(k.won / k.bets)}) · ${signedCoins(k.profit)}`,
     }));
-    const points = b.over_time.map((o) => ({ profit: o.profit, tip: `${when(o.at_ms)} · ${coins(o.profit)}` }));
+    const points = b.over_time.map((o) => ({ profit: o.profit, tip: `${when(o.at_ms)} · ${signedCoins(o.profit)}` }));
     const best = node("ol", undefined, "mybets");
     for (const w of b.best) {
       const li = node("li", undefined, "won");
       const what = node("span");
       const names = w.picks.map((n) => n ?? "A rider");
-      what.append(node("b", betText(w.kind, names)), node("small", `${when(w.starts_at_ms)} · ${coins(w.stake).replace("+", "")} at ${w.coefficient.toFixed(2)}`));
-      li.append(what, node("span", `won ${coins(w.payout).replace("+", "")}`, "result"));
+      what.append(node("b", betText(w.kind, names)), node("small", `${when(w.starts_at_ms)} · ${signedCoins(w.stake).replace("+", "")} at ${w.coefficient.toFixed(2)}`));
+      li.append(what, node("span", `won ${signedCoins(w.payout).replace("+", "")}`, "result"));
       best.append(li);
     }
     parts.push(section("Betting",
-      tiles([["bets", b.bets], ["won", `${b.won} (${pct(b.won / b.bets)})`], ["staked", b.staked.toLocaleString()], ["profit", coins(b.profit)]]),
+      tiles([["bets", b.bets], ["won", `${b.won} (${pct(b.won / b.bets)})`], ["staked", b.staked.toLocaleString()], ["profit", signedCoins(b.profit)]]),
       node("p", "Profit over time", "sublabel"),
       profitChart(points, `${p.name}'s profit, bet by bet`),
       node("p", "Bets that came in, by kind", "sublabel"),
@@ -225,7 +226,8 @@ const BET_TEXT = {
   exact: (n) => `${n.join(" – ")}, exactly`,
   h2h: (n) => `${n[0]} ahead of ${n[1]}`,
 };
-const betText = (kind, names) => BET_TEXT[kind]?.(names) ?? kind;
+/// A bet in words: "Ironhoof to win".
+export const betText = (kind, names) => BET_TEXT[kind]?.(names) ?? kind;
 
 addEventListener("hashchange", route);
 route();

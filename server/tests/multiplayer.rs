@@ -1247,8 +1247,8 @@ async fn a_bet_over_http_at_the_coefficient_shown() {
     assert_eq!(mine["coins"], 900);
     assert_eq!(
         (
-            mine["bets"][0]["stake"].clone(),
-            mine["bets"][0]["coefficient"].as_f64()
+            mine["open"][0]["stake"].clone(),
+            mine["open"][0]["coefficient"].as_f64()
         ),
         (100.into(), Some(win))
     );

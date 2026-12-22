@@ -292,7 +292,8 @@ async fn deleted_records_are_gone_for_good_and_the_coins_stay() {
         (&riders[0]["name"], &riders[0]["form"]),
         (&json!("R2"), &json!([2]))
     );
-    let lines = s["results"][0]["lines"].as_array().unwrap();
+    let past = f.past(1, None).await.unwrap();
+    let lines = past["races"][0]["lines"].as_array().unwrap();
     let names: Vec<&Value> = lines.iter().map(|l| &l["name"]).collect();
     assert_eq!(names[..2], [&Value::Null, &json!("R2")]);
     let (kept,): (i64,) = sqlx::query_as(
