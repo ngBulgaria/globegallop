@@ -192,7 +192,11 @@ function ride(seed, bytes) {
   } else {
     room.riding = true;
     startRace(game, key);
-    if (game.watching && !whoAmI()?.sits_out) showFlash("Race in progress: spectating. You can ride in the next one.", 4);
+    if (game.watching && !whoAmI()?.sits_out) {
+      showFlash(room.view?.featured_race !== undefined
+        ? "The race started before you were in its room: you watch this one."
+        : "Race in progress: spectating. You can ride in the next one.", 4);
+    }
   }
   room.seed = seed;
 }
