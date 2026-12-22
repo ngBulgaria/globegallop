@@ -5,6 +5,7 @@
 use std::collections::{BTreeSet, VecDeque};
 use std::net::IpAddr;
 
+use gallop_shared::protocol::RiderInfo;
 use gallop_shared::rider::{Input, Rider};
 use gallop_shared::tuning::WALK_SPEED;
 
@@ -79,6 +80,13 @@ impl Player {
         self.queue.clear();
         self.ack = 0;
         self.told.clear();
+    }
+
+    /// A snapshot with these names didn't reach the client: tell them again.
+    pub(super) fn not_told(&mut self, names: &[RiderInfo]) {
+        for info in names {
+            self.told.remove(&info.id);
+        }
     }
 
     /// The connection dropped at tick `now`.

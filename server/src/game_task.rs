@@ -18,7 +18,7 @@ use std::sync::atomic::AtomicU64;
 use std::time::{Duration, Instant};
 
 use gallop_shared::protocol::{
-    Mode, RoomAction, RoomWelcome, ServerMsg, SessionToken, WatchPick, Welcome,
+    Mode, RiderInfo, RoomAction, RoomWelcome, ServerMsg, SessionToken, WatchPick, Welcome,
 };
 use gallop_shared::rider::Input;
 use metrics::counter;
@@ -607,7 +607,7 @@ impl GameTask {
         }
         let featured = auth.featured.clone();
         while self.news.try_join_next().is_some() {} // those done
-        // Tried again for a few minutes, should the database be away.
+        // Tried again for an hour, should the database be away.
         self.news.spawn(async move {
             for id in started {
                 for tried in 1..=TRIES {
@@ -726,7 +726,8 @@ impl GameTask {
         );
     }
 
-    /// Sends a tick's snapshots (connections whose task is gone are dropped),
+    /// Sends a tick's snapshots (connections whose task is gone are dropped; a
+    /// slow one skips a snapshot, and the names in it are told again),
     /// saves progress off the game task, and logs riders whose player didn't
     /// come back.
     fn deliver(&mut self, out: TickOutput) {
@@ -741,11 +742,15 @@ impl GameTask {
         }
         let mut gone = Vec::new();
         for (id, snap) in out.snapshots {
-            if let Some(outbox) = self.outboxes.get(&id)
-                && let Err(mpsc::error::TrySendError::Closed(_)) =
-                    outbox.tx.try_send(ServerMsg::Snapshot(Box::new(snap)))
-            {
-                gone.push(id);
+            let Some(outbox) = self.outboxes.get(&id) else {
+                continue;
+            };
+            match outbox.tx.try_send(ServerMsg::Snapshot(Box::new(snap))) {
+                Ok(()) => {}
+                Err(mpsc::error::TrySendError::Full(msg)) => {
+                    self.game.not_told(id, skipped_names(&msg));
+                }
+                Err(mpsc::error::TrySendError::Closed(_)) => gone.push(id),
             }
         }
         for id in gone {
@@ -755,11 +760,15 @@ impl GameTask {
         }
         let mut gone = Vec::new();
         for (conn, snap) in out.spectators {
-            if let Some(tx) = self.spectators.get(&conn)
-                && let Err(mpsc::error::TrySendError::Closed(_)) =
-                    tx.try_send(ServerMsg::Snapshot(Box::new(snap)))
-            {
-                gone.push(conn);
+            let Some(tx) = self.spectators.get(&conn) else {
+                continue;
+            };
+            match tx.try_send(ServerMsg::Snapshot(Box::new(snap))) {
+                Ok(()) => {}
+                Err(mpsc::error::TrySendError::Full(msg)) => {
+                    self.game.spectator_not_told(conn, skipped_names(&msg));
+                }
+                Err(mpsc::error::TrySendError::Closed(_)) => gone.push(conn),
             }
         }
         for conn in gone {
@@ -791,9 +800,18 @@ impl GameTask {
     }
 }
 
+/// The names in a snapshot a slow connection didn't get.
+fn skipped_names(msg: &ServerMsg) -> &[RiderInfo] {
+    match msg {
+        ServerMsg::Snapshot(snap) => &snap.names,
+        _ => &[],
+    }
+}
+
 /// A featured race's start and results are written down in this many tries,
-/// this far apart.
-const TRIES: u32 = 12;
+/// this far apart: for an hour, less than it takes for a race still running
+/// to be void (`featured::RUNNING_MOST_S`).
+const TRIES: u32 = 240;
 const TRY_AGAIN: Duration = Duration::from_secs(15);
 /// A stopping server waits this long for them (docker-compose.yml's
 /// `stop_grace_period` leaves a minute after the races on). Without its
@@ -823,7 +841,18 @@ fn new_token() -> SessionToken {
 
 #[cfg(test)]
 mod tests {
+    use gallop_shared::tuning::{FEATURED_KM_MAX, RACE_LIMIT_PER_KM};
+
     use super::*;
+    use crate::featured::RUNNING_MOST_S;
+
+    /// The longest race's results have all their tries before it is void.
+    #[test]
+    fn results_are_tried_for_less_long_than_a_race_may_run() {
+        let longest = FEATURED_KM_MAX as f32 * RACE_LIMIT_PER_KM;
+        let tries = TRY_AGAIN.as_secs_f32() * TRIES as f32;
+        assert!(longest + tries < RUNNING_MOST_S as f32);
+    }
 
     #[tokio::test(start_paused = true)]
     async fn a_stopping_server_waits_for_results_but_not_for_ever() {

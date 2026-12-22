@@ -17,6 +17,7 @@
 //! race that is void. Every coin moved is a row in the ledger.
 
 use std::collections::BTreeMap;
+use std::sync::Arc;
 
 use axum::Json;
 use axum::extract::{Query, State};
@@ -35,6 +36,7 @@ use crate::api_error::{ApiError, reply};
 use crate::featured::{
     Featured, History, PageQuery, last_out, make_way, now, page_of, places, turn,
 };
+use crate::locks::lock;
 use crate::odds::{self, Kind, Outcome};
 use crate::race_run::ResultLine;
 use crate::request::SignedIn;
@@ -44,6 +46,12 @@ type Result<T, E = sqlx::Error> = std::result::Result<T, E>;
 
 /// Finished bets on one page of "My bets".
 const MINE_PAGE: i64 = 30;
+
+/// Odds and quotes are at most this old (seconds); a bet, a seat, a field or a
+/// result makes them new at once. A bet itself is always priced anew.
+const MARKET_S: i64 = 2;
+/// Races whose odds are kept at once, at most (the schedule has 48).
+const MARKETS_KEPT: usize = 100;
 
 /// The key of the horse with this number.
 pub(crate) fn horse_key(number: u32) -> String {
@@ -80,11 +88,64 @@ pub(crate) struct Runner {
 pub(crate) struct BetField {
     pub starts_at: i64,
     pub state: String,
-    /// Bets are taken (seats open or the field fixed, not started).
-    pub open: bool,
     /// Who rides: the fixed field, or before that the 12 the race would have
     /// now (the horses making way for the people seated so far are left out).
     pub runners: Vec<Runner>,
+}
+
+impl BetField {
+    /// Bets are taken (seats open or the field fixed, not started).
+    fn open(&self, now: i64) -> bool {
+        (self.state == "planned" || self.state == "fixed") && self.starts_at > now
+    }
+
+    /// The key of the runner `account` is, if they ride in it.
+    fn own(&self, account: i64) -> Option<String> {
+        let own = self.runners.iter().find(|r| r.account == Some(account));
+        own.map(|r| r.key.clone())
+    }
+
+    /// The places in the field of the runners a bet names, if it is one we
+    /// take from a bettor who rides as `own` (or not at all).
+    fn places_of(
+        &self,
+        kind: Kind,
+        picks: &[String],
+        own: Option<&String>,
+    ) -> Result<Vec<usize>, BetError> {
+        let at = |key: &String| self.runners.iter().position(|r| &r.key == key);
+        let index: Option<Vec<usize>> = picks.iter().map(at).collect();
+        let index = index.ok_or(BetError::Bad)?;
+        let twice = (1..index.len()).any(|k| index[..k].contains(&index[k]));
+        if index.len() != kind.picks() || twice {
+            return Err(BetError::Bad);
+        }
+        if let Some(own) = own
+            && (!matches!(kind, Kind::Win | Kind::Top3) || picks != [own.clone()])
+        {
+            return Err(BetError::OwnOnly);
+        }
+        Ok(index)
+    }
+}
+
+/// What the bets on a race stand at: everything its odds and quotes need, but
+/// who asks. Kept for [`MARKET_S`] and shared by all who ask meanwhile.
+pub(crate) struct Market {
+    field: BetField,
+    /// What the house owes on each outcome bet on: (kind, picks, coins).
+    owed: Vec<(String, Vec<String>, i64)>,
+    /// Coins bet and by how many, without bets given back.
+    total: i64,
+    bettors: i64,
+}
+
+impl Market {
+    fn owed(&self, kind: Kind, picks: &[String]) -> i64 {
+        (self.owed.iter())
+            .find(|(k, p, _)| k == kind.name() && p == picks)
+            .map_or(0, |o| o.2)
+    }
 }
 
 /// Why a bet isn't taken.
@@ -423,7 +484,6 @@ impl Featured {
         &self,
         conn: &mut PgConnection,
         race: i64,
-        now: i64,
         lock: bool,
     ) -> Result<Option<BetField>> {
         let row: Option<(i64, String, Option<String>)> = sqlx::query_as(if lock {
@@ -492,50 +552,49 @@ impl Featured {
             .chain(seats.iter().map(person));
         Ok(Some(BetField {
             starts_at,
-            open: (state == "planned" || state == "fixed") && starts_at > now,
             state,
             runners: runners.collect(),
         }))
     }
 
-    /// The coefficient (hundredths) for a bet of `kind` on `picks` in this
-    /// field, by `seat` (the bettor's seat in the race, if they ride in it).
-    async fn quote(
-        conn: &mut PgConnection,
-        history: &History,
-        race: i64,
-        field: &BetField,
-        kind: Kind,
-        picks: &[String],
-        seat: Option<i64>,
-    ) -> Result<u32, BetError> {
-        let at = |key: &String| field.runners.iter().position(|r| &r.key == key);
-        let index: Option<Vec<usize>> = picks.iter().map(at).collect();
-        let Some(index) = index else {
-            return Err(BetError::Bad);
-        };
-        let twice = (1..index.len()).any(|k| index[..k].contains(&index[k]));
-        if index.len() != kind.picks() || twice {
-            return Err(BetError::Bad);
-        }
-        if let Some(seat) = seat {
-            let own = [seat_key(seat)];
-            if !matches!(kind, Kind::Win | Kind::Top3) || picks != own {
-                return Err(BetError::OwnOnly);
+    /// The bets on `race` as they stand, at most [`MARKET_S`] old; `None`: no
+    /// such race.
+    async fn market(&self, race: i64, now: i64) -> Result<Arc<Option<Market>>> {
+        let kept = {
+            let mut markets = lock(&self.markets);
+            if markets.len() >= MARKETS_KEPT && !markets.contains_key(&race) {
+                markets.clear();
             }
-        }
-        let strengths = strengths(history, &field.runners);
-        let chance = odds::chance(kind, &strengths, &index);
-        let (owed,): (i64,) = sqlx::query_as(
-            "SELECT coalesce(sum(stake * coef_x100 / 100), 0)::bigint FROM bets
-             WHERE race_id = $1 AND kind = $2 AND picks = $3 AND state = 'open'",
+            markets.entry(race).or_default().clone()
+        };
+        kept.get(now, MARKET_S, self.read_market(race)).await
+    }
+
+    async fn read_market(&self, race: i64) -> Result<Option<Market>> {
+        let mut conn = self.db.acquire().await?;
+        let Some(field) = self.bet_field(&mut conn, race, false).await? else {
+            return Ok(None);
+        };
+        let owed = sqlx::query_as(
+            "SELECT kind, picks, sum(stake * coef_x100 / 100)::bigint FROM bets
+             WHERE race_id = $1 AND state = 'open' GROUP BY kind, picks",
         )
         .bind(race)
-        .bind(kind.name())
-        .bind(picks)
+        .fetch_all(&mut *conn)
+        .await?;
+        let (total, bettors) = sqlx::query_as(
+            "SELECT coalesce(sum(stake), 0)::bigint, count(DISTINCT account_id) FROM bets
+             WHERE race_id = $1 AND state <> 'refunded'",
+        )
+        .bind(race)
         .fetch_one(&mut *conn)
         .await?;
-        Ok(odds::coefficient(chance, owed))
+        Ok(Some(Market {
+            field,
+            owed,
+            total,
+            bettors,
+        }))
     }
 
     /// The seat `account` has in `race`, if any.
@@ -558,16 +617,14 @@ impl Featured {
         picks: &[String],
         now: i64,
     ) -> Result<u32, BetError> {
-        // Before a connection is taken: it may need one itself.
         let history = self.history(now).await?;
-        let mut conn = self.db.acquire().await?;
-        let field = self.bet_field(&mut conn, race, now, false).await?;
-        let field = field.filter(|f| f.open).ok_or(BetError::Closed)?;
-        let seat = match account {
-            Some(account) => Self::seat_in(&mut conn, race, account).await?,
-            None => None,
-        };
-        Self::quote(&mut conn, &history, race, &field, kind, picks, seat).await
+        let market = self.market(race, now).await?;
+        let market = (*market).as_ref().filter(|m| m.field.open(now));
+        let market = market.ok_or(BetError::Closed)?;
+        let own = account.and_then(|a| market.field.own(a));
+        let index = market.field.places_of(kind, picks, own.as_ref())?;
+        let chance = odds::chance(kind, &strengths(&history, &market.field.runners), &index);
+        Ok(odds::coefficient(chance, market.owed(kind, picks)))
     }
 
     /// Takes a bet of `stake` coins at the coefficient of now, unless that is
@@ -588,10 +645,21 @@ impl Featured {
         let history = self.history(now).await?;
         let mut tx = self.db.begin().await?;
         // The race first, then the wallet: the order settlements take them in.
-        let field = self.bet_field(&mut tx, race, now, true).await?;
-        let field = field.filter(|f| f.open).ok_or(BetError::Closed)?;
+        let field = self.bet_field(&mut tx, race, true).await?;
+        let field = field.filter(|f| f.open(now)).ok_or(BetError::Closed)?;
         let seat = Self::seat_in(&mut tx, race, account).await?;
-        let coef = Self::quote(&mut tx, &history, race, &field, kind, picks, seat).await?;
+        let index = field.places_of(kind, picks, seat.map(seat_key).as_ref())?;
+        let chance = odds::chance(kind, &strengths(&history, &field.runners), &index);
+        let (owed,): (i64,) = sqlx::query_as(
+            "SELECT coalesce(sum(stake * coef_x100 / 100), 0)::bigint FROM bets
+             WHERE race_id = $1 AND kind = $2 AND picks = $3 AND state = 'open'",
+        )
+        .bind(race)
+        .bind(kind.name())
+        .bind(picks)
+        .fetch_one(&mut *tx)
+        .await?;
+        let coef = odds::coefficient(chance, owed);
         if seen.is_some_and(|seen| seen > coef) {
             return Err(BetError::OddsChanged(coef));
         }
@@ -626,41 +694,19 @@ impl Featured {
     /// whether bets are taken, the bettor's own runner if they ride in it, and
     /// the coins bet on it so far with by how many (not what was given back).
     pub async fn odds(&self, race: i64, account: Option<i64>, now: i64) -> Result<Option<Value>> {
-        // Before a connection is taken: it may need one itself.
         let history = self.history(now).await?;
-        let mut conn = self.db.acquire().await?;
-        let Some(field) = self.bet_field(&mut conn, race, now, false).await? else {
+        let market = self.market(race, now).await?;
+        let Some(market) = &*market else {
             return Ok(None);
         };
+        let field = &market.field;
         let strengths = strengths(&history, &field.runners);
-        let owed: Vec<(String, String, i64)> = sqlx::query_as(
-            "SELECT kind, picks[1], sum(stake * coef_x100 / 100)::bigint FROM bets
-             WHERE race_id = $1 AND state = 'open' AND kind IN ('win', 'top3') GROUP BY kind, picks[1]",
-        )
-        .bind(race)
-        .fetch_all(&mut *conn)
-        .await?;
-        let owed_on = |kind: Kind, key: &str| {
-            (owed.iter())
-                .find(|(k, p, _)| k == kind.name() && p == key)
-                .map_or(0, |o| o.2)
-        };
-        let (total, bettors): (i64, i64) = sqlx::query_as(
-            "SELECT coalesce(sum(stake), 0)::bigint, count(DISTINCT account_id) FROM bets
-             WHERE race_id = $1 AND state <> 'refunded'",
-        )
-        .bind(race)
-        .fetch_one(&mut *conn)
-        .await?;
-        let own = match account {
-            Some(account) => Self::seat_in(&mut conn, race, account).await?,
-            None => None,
-        };
         let runners: Vec<Value> = (field.runners.iter().enumerate())
             .map(|(i, r)| {
                 let coef = |kind| {
                     let chance = odds::chance(kind, &strengths, &[i]);
-                    coefficient_json(odds::coefficient(chance, owed_on(kind, &r.key)))
+                    let owed = market.owed(kind, std::slice::from_ref(&r.key));
+                    coefficient_json(odds::coefficient(chance, owed))
                 };
                 json!({
                     "key": r.key, "name": r.name, "horse": r.horse, "person": r.account.is_some(),
@@ -672,11 +718,11 @@ impl Featured {
             "race": race,
             "starts_at_ms": field.starts_at * 1000,
             "state": field.state,
-            "open": field.open,
-            "own": own.map(seat_key),
+            "open": field.open(now),
+            "own": account.and_then(|a| field.own(a)),
             "margin": BET_MARGIN,
-            "total": total,
-            "bettors": bettors,
+            "total": market.total,
+            "bettors": market.bettors,
             "runners": runners,
         })))
     }

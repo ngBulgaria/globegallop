@@ -400,6 +400,39 @@ async fn bets_on_a_seat_given_up_a_rider_who_did_not_come_or_a_void_race_come_ba
 }
 
 #[tokio::test]
+async fn odds_are_shared_for_two_seconds_but_new_at_once_after_a_bet() {
+    let (f, race) = schedule().await;
+    let total = async |at: i64| -> i64 {
+        let odds = f.odds(race, None, at).await.unwrap().unwrap();
+        odds["total"].as_i64().unwrap()
+    };
+    let h3 = keys(&["h3"]);
+    let quote = async |at: i64| f.quote_bet(None, race, Kind::Win, &h3, at).await.unwrap();
+    assert_eq!((total(NOON).await, quote(NOON).await), (0, 1104));
+    bet(&f, 1, race, Kind::Win, &["h3"], 400).await;
+    assert_eq!((total(NOON).await, quote(NOON).await), (400, 586));
+    // Changed behind the server's back: the kept odds stay for 2 seconds.
+    sqlx::query("UPDATE bets SET stake = 100")
+        .execute(&f.db)
+        .await
+        .unwrap();
+    assert_eq!((total(NOON + 1).await, quote(NOON + 1).await), (400, 586));
+    assert_eq!(total(NOON + 2).await, 100);
+    assert!(quote(NOON + 2).await > 586);
+    // Kept or not, they close as the race starts.
+    assert_eq!(total(START - 1).await, 100);
+    let odds = f.odds(race, None, START).await.unwrap().unwrap();
+    assert_eq!(odds["open"], false);
+    let late = f.quote_bet(None, race, Kind::Win, &h3, START).await;
+    assert_eq!(late, Err(BetError::Closed));
+    // Made-up races don't pile up.
+    for id in 0..3 * MARKETS_KEPT as i64 {
+        assert!(f.odds(-id, None, NOON).await.unwrap().is_none());
+    }
+    assert!(lock(&f.markets).len() <= MARKETS_KEPT);
+}
+
+#[tokio::test]
 async fn the_odds_follow_the_records() {
     let (f, race) = schedule().await;
     f.due(FIXED).await.unwrap();

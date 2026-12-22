@@ -217,6 +217,13 @@ impl GameServer {
             .collect()
     }
 
+    /// A player's snapshot with these names didn't reach the client.
+    pub fn not_told(&mut self, id: u32, names: &[RiderInfo]) {
+        if let Some(p) = self.players.get_mut(&id) {
+            p.not_told(names);
+        }
+    }
+
     /// Sets or clears a player's display name; everyone is told again.
     fn set_name(&mut self, id: u32, name: Option<String>) {
         if self.names.get(&id) == name.as_ref() {
