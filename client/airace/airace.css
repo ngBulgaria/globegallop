@@ -237,8 +237,7 @@ h1 span { color: var(--accent); }
 .stable th { font-size: 11px; font-weight: 700; letter-spacing: 1px; text-transform: uppercase; opacity: 0.6; padding: 4px 6px; }
 .stable td { padding: 6px; border-top: 1px solid rgba(255, 255, 255, 0.08); white-space: nowrap; }
 .stable td:first-child { font-weight: 700; }
-.stable td:nth-child(n + 3) { font-variant-numeric: tabular-nums; }
-@media (max-width: 420px) { .stable th:nth-child(2), .stable td:nth-child(2) { display: none; } }
+.stable td:nth-child(n + 2) { font-variant-numeric: tabular-nums; }
 
 [hidden] { display: none !important; }
 
@@ -294,10 +293,13 @@ button.ride:disabled { opacity: 0.5; cursor: default; }
 .kinds button[aria-pressed="true"] { background: var(--accent); color: #2a1606; border-color: var(--accent); }
 .kinds button:disabled { opacity: 0.35; cursor: default; }
 /* Fixed columns: the table never gets wider than the page, and nothing moves
-   sideways when a form shows. */
-.oddsbook { table-layout: fixed; }
-.oddsbook th:nth-child(n + 2) { width: 60px; }
-.oddsbook td:nth-child(n + 2), .oddsbook th:nth-child(n + 2) { text-align: center; }
+   sideways when a form shows (the odds, and the Horses page's two lists). */
+.oddsbook, .roster { table-layout: fixed; }
+.oddsbook th:nth-child(n + 2), .roster th:nth-child(n + 2) { width: 60px; }
+.oddsbook td:nth-child(n + 2), .oddsbook th:nth-child(n + 2),
+.roster td:nth-child(n + 2), .roster th:nth-child(n + 2) { text-align: center; }
+.roster td:first-child { white-space: normal; overflow-wrap: anywhere; }
+.roster .runner { min-height: 32px; } /* under a name that is a link of its own */
 .runner {
   display: block;
   width: 100%;
@@ -317,9 +319,8 @@ button.ride:disabled { opacity: 0.5; cursor: default; }
 .runner .form { display: none; font-variant-numeric: tabular-nums; }
 .runner[aria-expanded="true"] .form { display: inline; }
 .runner[aria-expanded="true"] small::after { content: " ▴"; }
-@media (hover: hover) { .oddsbook tr:hover .form { display: inline; } }
+@media (hover: hover) { .oddsbook tr:hover .form, .roster tr:hover .form { display: inline; } }
 .oddsbook tr.person td { background: rgba(242, 165, 65, 0.12); }
-@media (max-width: 420px) { .oddsbook th:nth-child(2), .oddsbook td:nth-child(2) { display: table-cell; } }
 .coef {
   min-width: 58px;
   min-height: 36px;
@@ -446,4 +447,3 @@ button.ride:disabled { opacity: 0.5; cursor: default; }
 .chart .mark:hover circle:last-child { r: 6; }
 .stable a { color: var(--ink); text-decoration: underline; text-decoration-color: rgba(242, 165, 65, 0.6); text-underline-offset: 3px; }
 .stable td.meaning { white-space: normal; font-weight: 400; font-size: 13px; opacity: 0.7; }
-@media (max-width: 420px) { .lineup th:nth-child(2), .lineup td:nth-child(2) { display: table-cell; } }

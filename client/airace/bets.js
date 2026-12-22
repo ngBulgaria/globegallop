@@ -6,7 +6,7 @@
 
 import { api } from "/js/account.js";
 import { STRATEGIES } from "/airace/lineup.js";
-import { pageOf, pager } from "/airace/pages.js";
+import { formButton, pageOf, pager } from "/airace/pages.js";
 import { betText, signedCoins, tiles, when } from "/airace/records.js";
 
 const $ = (id) => document.getElementById(id);
@@ -43,7 +43,6 @@ let quoteFor = ""; // the slip it was quoted for
 let wallet = null;
 let mine = null; // GET /bets: { coins, open, past, page, pages, totals }
 let minePage = 1; // of the finished bets
-let formOpen = null; // the runner (key) whose form a tap opened in the odds table
 
 const coins = (n) => `${Math.round(n).toLocaleString()} 🪙`;
 const coef = (c) => (c == null ? "–" : c.toFixed(2));
@@ -304,30 +303,12 @@ function renderOdds() {
   );
 }
 
-/// A runner's name and strategy; their form (the last places) shows while the
-/// mouse is over the row, or once the name is tapped (M35 B, airace.css).
+/// A runner's name and strategy; their form on hover or a tap (formButton).
 function runnerCell(r, rec) {
   const td = document.createElement("td");
-  const b = document.createElement("button");
-  b.type = "button";
-  b.className = "runner";
-  b.setAttribute("aria-expanded", String(formOpen === r.key));
-  const name = document.createElement("b");
-  name.textContent = (r.person ? "🏇 " : "") + runnerName(r);
-  const sub = document.createElement("small");
-  sub.textContent = r.person ? "rider" : (STRATEGIES[rec?.strategy] ?? "");
-  const form = document.createElement("span");
-  form.className = "form";
-  form.textContent = rec?.form?.length ? ` · form ${rec.form.join("-")}` : " · first race";
-  sub.append(form);
-  b.append(name, sub);
-  b.addEventListener("click", () => {
-    formOpen = formOpen === r.key ? null : r.key;
-    for (const other of $("odds").querySelectorAll(".runner")) {
-      other.setAttribute("aria-expanded", String(other === b && formOpen === r.key));
-    }
-  });
-  td.append(b);
+  const strategy = r.person ? "rider" : (STRATEGIES[rec?.strategy] ?? "");
+  const form = rec?.form?.length ? ` · form ${rec.form.join("-")}` : " · first race";
+  td.append(formButton(`bet ${r.key}`, strategy, form, (r.person ? "🏇 " : "") + runnerName(r)));
   return td;
 }
 

@@ -4,7 +4,7 @@ import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 
 const dir = new URL("../../client/", import.meta.url);
-const { PAGES, pageOf, raceLink } = await import(new URL("airace/pages.js", dir));
+const { PAGES, formButton, pageOf, raceLink } = await import(new URL("airace/pages.js", dir));
 const html = readFileSync(new URL("airace/index.html", dir), "utf8");
 
 test("every page has its address; anything else is the front page", () => {
@@ -48,6 +48,41 @@ test("the top bar shows your coins, Race yourself is only in the next race, the 
   assert.equal([...html.matchAll(/data-race-yourself/g)].length, 1);
   const odds = html.slice(html.indexOf("oddsbook"), html.indexOf('id="odds"'));
   assert.deepEqual([...odds.matchAll(/<th>([^<]+)</g)].map((m) => m[1]), ["Runner", "Win", "Top 3"]);
+});
+
+test("the Horses page's lists have no Form column; a tap opens one form at a time, over both", () => {
+  const heads = (id) => {
+    const table = html.slice(html.lastIndexOf("<table", html.indexOf(`id="${id}"`)), html.indexOf(`id="${id}"`));
+    return [...table.matchAll(/<th>([^<]+)</g)].map((m) => m[1]);
+  };
+  assert.deepEqual(heads("horses"), ["Horse", "Won", "Top 3"]);
+  assert.deepEqual(heads("riders"), ["Rider", "Races", "Won", "Top 3"]);
+
+  // Enough of a page for formButton.
+  const made = [];
+  const element = (tag) => {
+    const e = { tag, dataset: {}, attributes: {}, children: [], append: (...c) => e.children.push(...c),
+      setAttribute: (k, v) => (e.attributes[k] = v), addEventListener: (_, f) => (e.click = f) };
+    made.push(e);
+    return e;
+  };
+  const before = globalThis.document;
+  globalThis.document = { createElement: element, querySelectorAll: () => made.filter((e) => e.className === "runner") };
+  try {
+    const [horse, person] = [formButton("horse 1", "closer", " · form 1-4"), formButton("person Ana", "form", " 1-7-9")];
+    assert.equal(horse.children[0].children[0].textContent, " · form 1-4");
+    const open = () => [horse, person].map((b) => b.attributes["aria-expanded"]);
+    assert.deepEqual(open(), ["false", "false"]);
+    horse.click();
+    assert.deepEqual(open(), ["true", "false"]);
+    person.click();
+    assert.deepEqual(open(), ["false", "true"]);
+    assert.equal(formButton("person Ana", "form", " 1-7-9").attributes["aria-expanded"], "true"); // drawn again: still open
+    person.click();
+    assert.deepEqual(open(), ["false", "false"]);
+  } finally {
+    globalThis.document = before;
+  }
 });
 
 test("the race is loaded only by the Watch page: no frame has an address of its own", () => {

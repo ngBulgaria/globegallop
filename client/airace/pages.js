@@ -84,3 +84,36 @@ export function pager(el, { page, pages }, go) {
   at.textContent = `Page ${page} of ${pages}`;
   el.replaceChildren(button("‹ Newer", page - 1), at, button("Older ›", page + 1));
 }
+
+let formOpen = null; // whose form a tap opened (`key` of formButton), one at a time
+
+/// The line `text` under a horse's or person's name (their name above it, with
+/// `name`) and their form `form` (the last places), which shows while the mouse
+/// is over the row, or once this is tapped until the next tap (M35 B,
+/// airace.css .runner). `key` tells it from every other on the pages.
+export function formButton(key, text, form, name) {
+  const b = document.createElement("button");
+  b.type = "button";
+  b.className = "runner";
+  b.dataset.form = key;
+  b.setAttribute("aria-expanded", String(formOpen === key));
+  if (name) {
+    const bold = document.createElement("b");
+    bold.textContent = name;
+    b.append(bold);
+  }
+  const line = document.createElement("small");
+  line.textContent = text;
+  const places = document.createElement("span");
+  places.className = "form";
+  places.textContent = form;
+  line.append(places);
+  b.append(line);
+  b.addEventListener("click", () => {
+    formOpen = formOpen === key ? null : key;
+    for (const other of document.querySelectorAll(".runner")) {
+      other.setAttribute("aria-expanded", String(other.dataset.form === formOpen));
+    }
+  });
+  return b;
+}
