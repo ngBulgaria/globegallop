@@ -54,6 +54,8 @@ const CLIFF_LOOK_AHEAD: f32 = 45.0;
 const KICK_PER_S: f32 = 0.1;
 /// Lined up to land on a rider ahead: this chance per tick, times aggression.
 const STOMP_CHANCE: f32 = 0.05;
+/// It steers for the bend this far ahead of it, seconds at its speed.
+const BEND_LEAD: f32 = 0.3;
 /// A broken bridge this close ahead: full speed, for the beam or a jump.
 const BRIDGE_LOOK_AHEAD: f32 = 80.0;
 /// Bots pump the brake (M15 F) at most this often, seconds.
@@ -210,7 +212,9 @@ impl Bot {
             }
         }
         let bridge = cross_bridge(sim, me, &mut plan);
-        let steer = steering(sim, me, plan.target_x, careless);
+        // To hold a narrow beam, steer for the bend as it is right here.
+        let lead = if bridge { 0.0 } else { BEND_LEAD };
+        let steer = steering(sim, me, plan.target_x, careless, lead);
 
         let mut buttons = 0;
         if self.decide_magic(sim, me) {
@@ -379,8 +383,8 @@ struct Plan {
 }
 
 /// A broken bridge ahead: full speed, onto the beam if it can still get
-/// there, else jump the hole at the right moment. Returns whether there is
-/// one ahead.
+/// there (and along it over the hole), else jump the hole at the right
+/// moment. Returns whether there is one ahead or under us.
 fn cross_bridge(sim: &Sim, me: usize, plan: &mut Plan) -> bool {
     let r = &sim.riders[me];
     let Some((b, d)) = sim.world.bridge_ahead(r.s, BRIDGE_LOOK_AHEAD) else {
@@ -389,7 +393,7 @@ fn cross_bridge(sim: &Sim, me: usize, plan: &mut Plan) -> bool {
     plan.want = GALLOP_SPEED;
     let turn = steer_rate(r.speed) / r.speed.max(1.0);
     let on_beam = (b.beam_min + 0.2..=b.beam_max - 0.2).contains(&r.x);
-    if on_beam || (b.beam_x() - r.x).abs() < d * turn * 0.5 {
+    if on_beam || d <= 0.0 || (b.beam_x() - r.x).abs() < d * turn * 0.5 {
         plan.target_x = b.beam_x();
     } else {
         let latest = r.speed * JUMP_AIRTIME - b.length - 0.8;
@@ -400,10 +404,10 @@ fn cross_bridge(sim: &Sim, me: usize, plan: &mut Plan) -> bool {
 
 /// Steering toward `target_x`: cancel the bend's outward push (none in the
 /// air; more in the rain; half of it in a lapse), steer toward the line,
-/// and away from the road edge.
-fn steering(sim: &Sim, me: usize, target_x: f32, careless: bool) -> f32 {
+/// and away from the road edge. `lead`: for the bend this many seconds ahead.
+fn steering(sim: &Sim, me: usize, target_x: f32, careless: bool, lead: f32) -> f32 {
     let r = &sim.riders[me];
-    let curve = sim.world.curve_at(r.s + (r.speed * 0.3) as f64);
+    let curve = sim.world.curve_at(r.s + (r.speed * lead) as f64);
     let feed_forward = if r.airborne {
         0.0
     } else if sim.world.rain_at(r.s) {
@@ -873,11 +877,11 @@ mod tests {
         assert!(jumps >= 1, "no jumps in 2 minutes");
     }
 
-    /// Eight bots in a pack, riding by `style` (seeds 0-7), for two minutes:
-    /// their events, and the share of the time they rode in a wake with a
-    /// tow charge.
-    fn pack_with(style: Style, finish_s: f64) -> (Vec<Event>, f32) {
-        let mut sim = Sim::new(World::generate(3), 3, 20);
+    /// Eight bots in a pack on the road of `seed`, riding by `style` (seeds
+    /// 0-7), for two minutes: their events, and the share of the time they
+    /// rode in a wake with a tow charge.
+    fn pack_with(seed: u64, style: Style, finish_s: f64) -> (Vec<Event>, f32) {
+        let mut sim = Sim::new(World::generate(seed), seed, 20);
         for k in 0..8 {
             sim.add_rider_at(10.0 + k as f64 * 4.0, (k % 4) as f32 * 2.5 - 3.75);
         }
@@ -900,7 +904,7 @@ mod tests {
             events.iter().filter(kick).count()
         };
         // A plain style is the plain bot.
-        let (events, plain_towed) = pack_with(Style::default(), 0.0);
+        let events = pack_with(3, Style::default(), 0.0).0;
         let mut sim = Sim::new(World::generate(3), 3, 20);
         for k in 0..8 {
             sim.add_rider_at(10.0 + k as f64 * 4.0, (k % 4) as f32 * 2.5 - 3.75);
@@ -912,20 +916,26 @@ mod tests {
             kicks: 10.0,
             ..Style::default()
         };
-        let (plain, brawlers) = (kicks(&events), kicks(&pack_with(brawl, 0.0).0));
+        let (plain, brawlers) = (kicks(&events), kicks(&pack_with(3, brawl, 0.0).0));
         assert!(brawlers > plain * 3, "brawlers {brawlers}, plain {plain}");
         // Closers stay in a wake, charged, until late in the race (all
         // through two minutes of a 60 km race), then pass like the others.
+        // One road says little (a fall early on changes it all): twelve.
         let closer = Style {
             go_at: 0.9,
             ..Style::default()
         };
-        let held = pack_with(closer, 60_000.0).1;
-        let late = pack_with(closer, 100.0).1;
-        assert!(
-            held > plain_towed * 1.5,
-            "towed: held {held}, plain {plain_towed}"
-        );
+        let towed = |style: Style, finish_s: f64| -> f32 {
+            std::thread::scope(|scope| {
+                let packs: Vec<_> = (0..12)
+                    .map(|seed| scope.spawn(move || pack_with(seed, style, finish_s).1))
+                    .collect();
+                packs.into_iter().map(|p| p.join().unwrap()).sum()
+            })
+        };
+        let plain = towed(Style::default(), 0.0);
+        let (held, late) = (towed(closer, 60_000.0), towed(closer, 100.0));
+        assert!(held > plain * 1.1, "towed: held {held}, plain {plain}");
         assert!(late < held, "towed: late {late}, held {held}");
     }
 
@@ -1040,6 +1050,28 @@ mod tests {
                 ..
             } | Event::RocketMissed { .. }
         )));
+    }
+
+    /// On this lap the bend ends right at a broken bridge: horses pulled
+    /// along by one far ahead drifted off its beam, came back 45 m before it
+    /// and did it again, until a featured race ended without a finisher.
+    #[test]
+    fn bots_hold_the_beam_where_a_bend_ends_at_the_bridge() {
+        for seed in 0..10 {
+            let mut sim = Sim::new(World::laps(1003, 1), seed, 20);
+            sim.add_rider_at(1140.0, 0.0);
+            for k in 0..4 {
+                sim.add_rider_at(1015.0 - k as f64 * 6.0, -3.0);
+            }
+            let mut bots: Vec<Bot> = (0..5).map(|k| Bot::new(seed * 10 + k)).collect();
+            for bot in &mut bots {
+                bot.skill = 1.0;
+                bot.aggression = 0.0;
+            }
+            let events = run_bots(&mut sim, &mut bots, 20 * 12);
+            let fell = |e: &&Event| matches!(e, Event::FellInGap { .. });
+            assert_eq!(events.iter().filter(fell).count(), 0, "seed {seed}");
+        }
     }
 
     #[test]

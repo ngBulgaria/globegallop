@@ -21,7 +21,7 @@ use crate::sim::{Event, Sim};
 use crate::world::World;
 
 /// The pinned fingerprint of [`replay`].
-const GOLDEN: u64 = 0x188d_6cf6_1d55_d6c2;
+const GOLDEN: u64 = 0x0f07_9bf8_0ed4_afe2;
 
 const SEED: u64 = 7;
 const RIDERS: usize = 12;
