@@ -398,7 +398,7 @@ impl RaceRun {
             });
             let Some(i) = followed else { continue };
             let first = p.told.is_empty();
-            let mut snap = view.snapshot(i, p.ack, &mut p.told, own.is_none());
+            let mut snap = view.snapshot(i, (p.ack, p.waiting), &mut p.told, own.is_none());
             if self.table_due || first {
                 snap.race = Some(self.view.clone());
             }

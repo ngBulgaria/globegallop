@@ -27,6 +27,8 @@ pub use tally::{Tally, UnseatLog};
 
 mod bots;
 mod handover;
+#[cfg(test)]
+mod line_tests;
 mod placement;
 mod player;
 mod sessions;

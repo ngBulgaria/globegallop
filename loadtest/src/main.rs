@@ -168,8 +168,10 @@ async fn client(k: u64, url: String, tick_rate: u32, end: Instant, totals: Arc<T
 
     // The reader shares our lateral position so steering can keep us on the road.
     let x_bits = Arc::new(AtomicU32::new(0));
+    // The last input the server used: after a hiccup ours go on from there.
+    let ack = Arc::new(AtomicU32::new(0));
     let reader = {
-        let (x_bits, totals) = (x_bits.clone(), totals.clone());
+        let (x_bits, ack, totals) = (x_bits.clone(), ack.clone(), totals.clone());
         let started = Instant::now();
         tokio::spawn(async move {
             while let Some(Ok(msg)) = rx.next().await {
@@ -181,6 +183,7 @@ async fn client(k: u64, url: String, tick_rate: u32, end: Instant, totals: Arc<T
                     Ok(ServerMsg::Snapshot(s)) => {
                         totals.snapshots.fetch_add(1, Relaxed);
                         x_bits.store(s.you.x.to_bits(), Relaxed);
+                        ack.store(s.ack_seq, Relaxed);
                     }
                     Ok(ServerMsg::Pong { client_time_ms, .. }) => {
                         let now_ms = started.elapsed().as_secs_f64() * 1000.0;
@@ -205,7 +208,7 @@ async fn client(k: u64, url: String, tick_rate: u32, end: Instant, totals: Arc<T
             totals.dropped.fetch_add(1, Relaxed);
             return;
         }
-        seq += 1;
+        seq = seq.max(ack.load(Relaxed)) + 1;
         wobble = (wobble + rng.range(-0.15, 0.15)).clamp(-0.6, 0.6);
         let x = f32::from_bits(x_bits.load(Relaxed));
         let input = Input {
