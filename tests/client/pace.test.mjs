@@ -1,7 +1,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 
-const { Pacer, drawEvery } = await import(new URL("../../client/js/pace.js", import.meta.url));
+const { Pacer, drawEvery, drawEveryStill } = await import(new URL("../../client/js/pace.js", import.meta.url));
 
 test("fast screens get every k-th refresh, never fewer than 60 a second", () => {
   assert.equal(drawEvery(60), 1);
@@ -69,4 +69,15 @@ test("a hidden tab's long gap is not a refresh", () => {
   p.refresh(12_000);
   assert.equal(p.every, 2);
   assert.equal(Math.round(p.hz), 120);
+});
+
+test("readings that waver round the edge don't change the pace", () => {
+  let every = 1;
+  const seen = [];
+  for (const hz of [175, 173.6, 174.9, 172.9, 176]) seen.push((every = drawEveryStill(hz, every)));
+  assert.deepEqual(seen, [3, 3, 3, 3, 3]);
+  // A real change of screen does, and every usual one is found at once.
+  assert.equal(drawEveryStill(60, 3), 1);
+  assert.equal(drawEveryStill(144, 3), 2);
+  for (const hz of [60, 75, 90, 119.9, 144, 165, 175, 240]) assert.equal(drawEveryStill(hz, 1), drawEvery(hz), `${hz}`);
 });

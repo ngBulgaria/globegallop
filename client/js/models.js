@@ -258,6 +258,8 @@ export function paint({ geo, height, parts }, colors = {}) {
   for (const [name, attribute] of Object.entries(geo.attributes)) out.setAttribute(name, attribute);
   out.setAttribute("color", new THREE.BufferAttribute(col, 3));
   out.setIndex(geo.index);
+  out.setDrawRange(geo.drawRange.start, geo.drawRange.count);
+  out.userData.shadow = geo.userData.shadow;
   return out;
 }
 const BOX_GEO = new THREE.BoxGeometry(1, 1, 1);
@@ -454,21 +456,60 @@ const PERSON = { shape: personShape, shapes: [], painted: new Map() };
 const COW = { shape: cowShape, shapes: [], painted: new Map() };
 
 /// `model` (HORSE, PERSON or COW) at detail `level` in the colours of `look`,
-/// remembered under `key`.
+/// remembered under `key`. The simplest shape comes with every finer one, for
+/// its shadow (`castSimply`): `drawRange` picks the one drawn.
 function geometryOf(model, level, look, key) {
   const name = `${level}:${key}`;
   let geo = model.painted.get(name);
   if (!geo) {
-    const shape = (model.shapes[level] ??= model.shape(DETAIL[level]));
-    geo = paint(shape, colorsOf(look));
+    geo = paint(shapeOf(model, level), colorsOf(look));
     model.painted.set(name, geo);
   }
   return geo;
 }
 
+/// `model`'s shape at detail `level`, built once, with the simplest one after it.
+function shapeOf(model, level) {
+  const last = DETAIL.length - 1;
+  if (model.shapes[level]) return model.shapes[level];
+  const own = model.shape(DETAIL[level]);
+  return (model.shapes[level] = level === last ? own : withShadow(own, shapeOf(model, last)));
+}
+
+/// Shape `own` followed by the shape `simple` in the same buffers: drawn as
+/// `own`, while `geo.userData.shadow` says where `simple`'s faces are.
+function withShadow(own, simple) {
+  const geo = new THREE.BufferGeometry();
+  for (const [name, a] of Object.entries(own.geo.attributes)) {
+    const b = simple.geo.attributes[name];
+    const array = new a.array.constructor(a.array.length + b.array.length);
+    array.set(a.array);
+    array.set(b.array, a.array.length);
+    geo.setAttribute(name, new THREE.BufferAttribute(array, a.itemSize, a.normalized));
+  }
+  const first = own.geo.attributes.position.count;
+  const [faces, simpler] = [own.geo.index.array, simple.geo.index.array];
+  geo.setIndex([...faces, ...Array.from(simpler, (i) => i + first)]);
+  geo.setDrawRange(0, faces.length);
+  geo.userData.shadow = { start: faces.length, count: simpler.length };
+  return { geo, height: [...own.height, ...simple.height], parts: [...own.parts, ...simple.parts] };
+}
+
 /// Builds every shape now: each takes longer than a frame has to spare.
 export function buildModels() {
-  for (const model of [HORSE, PERSON, COW]) DETAIL.forEach((d, i) => (model.shapes[i] ??= model.shape(d)));
+  for (const model of [HORSE, PERSON, COW]) DETAIL.forEach((_, i) => shapeOf(model, i));
+}
+
+/// Horses, riders and cattle cast their simplest shape's shadow (M33 C): in
+/// the soft shadow map it looks the same, for a fraction of the triangles.
+/// three.js calls these around drawing a mesh into the shadow map.
+function castSimply(_gl, _object, _camera, _shadowCamera, geometry) {
+  const { shadow } = geometry.userData;
+  if (shadow) geometry.setDrawRange(shadow.start, shadow.count);
+}
+function drawFully(_gl, _object, _camera, _shadowCamera, geometry) {
+  const { shadow } = geometry.userData;
+  if (shadow) geometry.setDrawRange(0, shadow.start);
 }
 
 /// The colours of a look by the names the shapes use: a pattern's parts in
@@ -512,6 +553,8 @@ function skinned(model, look, key, defs) {
   mesh.bind(new THREE.Skeleton(bones));
   mesh.boundingSphere = new THREE.Sphere(new THREE.Vector3(0, 1.3, 0), 3);
   mesh.rotation.order = "YXZ";
+  mesh.onBeforeShadow = castSimply;
+  mesh.onAfterShadow = drawFully;
   mesh.userData.rest = bones.map((b) => b.position.clone());
   mesh.userData.bones = bones;
   Object.assign(mesh.userData, { model, look, key, level: 0 });
@@ -568,7 +611,16 @@ const LEG_OFFSETS = [[0.25, 0.75, 0, 0.5], [0, 0.5, 0.5, 0], [0.3, 0.55, 0, 0.3]
 const DUTY = [0.62, 0.5, 0.42, 0.38];
 const SWING = [0.3, 0.42, 0.52, 0.62];
 const KNEE = [0.7, 1.1, 1.2, 1.4];
-const BOUNCE = [0.02, 0.05, 0.08, 0.1];
+// How high (m) the body hops, and how: at a canter and a gallop once a stride,
+// softly, slower gaits twice (M33 B; was twice at every gait and 8-10 cm, with a
+// sharp turn at the bottom: 13 a second at a gallop, which looked like trembling).
+const BOUNCE = [0.02, 0.04, 0.06, 0.07];
+
+/// How far up its hop (0-1) a horse is in gait `g` at `phase` (rad).
+export function hopOf(g, phase) {
+  return (1 - Math.cos(g >= 2 ? phase : phase * 2)) / 2;
+}
+
 const ROCK = [0, 0.01, 0.06, 0.05];
 const CROUCH = [0.05, 0.12, 0.3, 0.45];
 
@@ -584,7 +636,8 @@ export function poseHorse(mesh, o) {
   const rear = o.rear ?? 0;
   const s1 = Math.sin(o.phase);
   const body = bones[B.body];
-  body.position.y += Math.abs(s1) * BOUNCE[g] * (1 - tuck) + rear * 0.4;
+  const hop = hopOf(g, o.phase) * BOUNCE[g];
+  body.position.y += hop * (1 - tuck) + rear * 0.4;
   body.rotation.x = s1 * ROCK[g] * (1 - tuck) + rear * 0.75;
   bones[B.neck].rotation.x = -s1 * [0.04, 0.05, 0.12, 0.14][g] - (g >= 2 ? 0.12 : 0) + rear * 0.3;
   // The tail lifts and streams with speed, bounces with the stride and
@@ -605,7 +658,7 @@ export function poseHorse(mesh, o) {
   // wind of the gallop.
   const flutter = Math.sin(time * 7.3) * 0.6 + Math.sin(time * 12.1 + 1) * 0.4;
   bones[B.mane].quaternion.setFromAxisAngle(CREST_AXIS,
-    -(pace * 0.35 + Math.abs(s1) * BOUNCE[g] * 2 + flutter * (0.05 + 0.12 * pace) * (0.6 + 0.4 * gust)));
+    -(pace * 0.35 + hop * 2 + flutter * (0.05 + 0.12 * pace) * (0.6 + 0.4 * gust)));
 
   for (let k = 0; k < 4; k++) {
     const t = (((cycle + LEG_OFFSETS[g][k]) % 1) + 1) % 1;

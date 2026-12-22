@@ -2,7 +2,7 @@ import "./setup.mjs";
 import { test } from "node:test";
 import assert from "node:assert/strict";
 
-const { Parts, createHorse, createPerson, detailAt, lookFor, paint, posedOnFrame, setDetail } = await import(new URL("../../client/js/models.js", import.meta.url));
+const { Parts, createCow, createHorse, createPerson, detailAt, lookFor, paint, posedOnFrame, setDetail } = await import(new URL("../../client/js/models.js", import.meta.url));
 
 test("horses share one shape and differ in colours only", () => {
   const a = createHorse(lookFor(1)).geometry;
@@ -34,7 +34,7 @@ test("horses and riders get simpler with distance, on the same bones", () => {
   for (const mesh of [createHorse(lookFor(1)), createPerson(lookFor(1))]) {
     const triangles = (d) => {
       setDetail(mesh, d);
-      return mesh.geometry.index.count / 3;
+      return Math.min(mesh.geometry.drawRange.count, mesh.geometry.index.count) / 3;
     };
     const [near, middle, far] = [10, 40, 100].map(triangles);
     assert.ok(middle < near * 0.5 && far < near * 0.3, `${near} ${middle} ${far}`);
@@ -69,4 +69,32 @@ test("cattle near the camera are posed every frame, far ones every other, half t
   assert.deepEqual(posed(2), [0, 2, 4]);
   // Every far head still moves on every second frame.
   for (let k = 0; k < 6; k++) assert.equal(posedOnFrame(k, 41, 7) !== posedOnFrame(k, 41, 8), true);
+});
+
+test("up close a horse, a rider and a cow cast their simplest shape's shadow and are drawn in full again after", () => {
+  for (const mesh of [createHorse(lookFor(1)), createPerson(lookFor(1)), createCow(1)]) {
+    setDetail(mesh, 100);
+    const simplest = mesh.geometry;
+    for (const d of [10, 40]) {
+      setDetail(mesh, d);
+      const geo = mesh.geometry;
+      const full = { ...geo.drawRange };
+      mesh.onBeforeShadow(null, mesh, null, null, geo);
+      assert.equal(geo.drawRange.count, simplest.index.count);
+      assert.equal(geo.drawRange.start + geo.drawRange.count, geo.index.count);
+      // The same faces: every corner where the simplest shape has it, on the same bone.
+      for (let i = 0; i < simplest.index.count; i += 7) {
+        const [a, b] = [geo.index.getX(geo.drawRange.start + i), simplest.index.getX(i)];
+        for (const name of ["position", "skinIndex", "skinWeight", "color"]) {
+          assert.equal(geo.attributes[name].getX(a), simplest.attributes[name].getX(b), name);
+        }
+      }
+      mesh.onAfterShadow(null, mesh, null, null, geo);
+      assert.deepEqual({ ...geo.drawRange }, full);
+      assert.equal(full.start, 0);
+    }
+    // The simplest one casts itself.
+    mesh.onBeforeShadow(null, mesh, null, null, simplest);
+    assert.equal(simplest.drawRange.start, 0);
+  }
 });

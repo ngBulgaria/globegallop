@@ -15,10 +15,19 @@ const MEASURE = 1000; // ms of refreshes for each reading
 const REFRESH_PART = 0.2; // the gap this far up the sorted gaps is one refresh
 const LONG_GAP = 100; // ms: a longer gap is a hitch or a hidden tab, not a refresh
 const TOLERANCE = 0.1; // a 119.9 Hz reading is still a 120 Hz screen
+const UNSURE = 0.02; // a reading this close (share) to another k doesn't change it
 
 /// On every how many refreshes a screen of `hz` gets a picture (1: all).
 export function drawEvery(hz) {
   return Math.max(1, Math.floor(hz / 60 + TOLERANCE));
+}
+
+/// The same for a new reading of `hz` while every `was`-th gets one: a
+/// 175 Hz screen reads just over or under where 3 becomes 2, and would jump
+/// between 58 and 87 pictures a second (M33 D).
+export function drawEveryStill(hz, was) {
+  const near = [hz * (1 - UNSURE), hz * (1 + UNSURE)].some((h) => drawEvery(h) === was);
+  return near ? was : drawEvery(hz);
 }
 
 export class Pacer {
@@ -50,7 +59,7 @@ export class Pacer {
     if (this.sum < MEASURE) return;
     this.gaps.sort((a, b) => a - b);
     this.hz = 1000 / this.gaps[Math.floor(this.gaps.length * REFRESH_PART)];
-    this.every = drawEvery(this.hz);
+    this.every = drawEveryStill(this.hz, this.every);
     this.gaps = [];
     this.sum = 0;
   }
