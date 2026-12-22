@@ -2,12 +2,13 @@
 // profit and of horses and riders by wins (this week, this month, all time),
 // and a page for every horse and for every person shown on airace.fun, with
 // charts (charts.js). A page has its own address, #horse=3 or #person=Name,
-// so links and the back button work; the front page shows again without one.
+// so links and the back button work (pages.js shows it).
 // From the server: /records/board, /records/horse, /records/person
 // (server/src/records.rs).
 
 import { api } from "/js/account.js";
 import { STRATEGIES } from "/airace/bets.js";
+import { pageOf } from "/airace/pages.js";
 import { ordinal, placesChart, profitChart, shareBars } from "/airace/charts.js";
 
 const $ = (id) => document.getElementById(id);
@@ -107,16 +108,11 @@ function boardRow(r) {
 
 let routed = 0; // pages asked for, so a slow answer for an old one is dropped
 
-/// The page the address asks for, or the front page.
+/// Fills in the record page, if the address asks for one.
 async function route() {
   const mine = ++routed;
-  const hash = decodeURIComponent(location.hash.slice(1));
-  const [kind, value] = hash.split(/=(.*)/s);
-  const open = (kind === "horse" || kind === "person") && value;
-  document.body.classList.toggle("record-open", Boolean(open));
-  $("record").hidden = !open;
-  if (!open) return;
-  scrollTo(0, 0);
+  const { page, kind, value } = pageOf(location.hash);
+  if (page !== "record") return;
   $("record-body").replaceChildren(node("p", "Loading…", "note"));
   $("record-title").textContent = value;
   $("record-sub").textContent = "";

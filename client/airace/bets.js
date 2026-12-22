@@ -350,6 +350,7 @@ const KIND_TEXT = {
 
 function renderMine() {
   $("mybets").hidden = !signedIn;
+  $("mybets-out").hidden = signedIn;
   $("mybets-none").hidden = mine.length > 0;
   $("mybets-list").replaceChildren(
     ...mine.map((b) => {

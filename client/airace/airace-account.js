@@ -8,6 +8,7 @@
 import { api } from "/js/account.js";
 import { askOtherSite, siteName } from "/js/handoff.js";
 import { betsAccount, betsDeleted } from "/airace/bets.js";
+import { raceLink } from "/airace/pages.js";
 import { personLink } from "/airace/records.js";
 
 const $ = (id) => document.getElementById(id);
@@ -43,6 +44,10 @@ function message(text, good = false) {
 function render() {
   const signedIn = Boolean(state?.signed_in);
   $("account").hidden = !state || (!state.enabled && !signedIn);
+  $("acct-none").hidden = !$("account").hidden;
+  // The menu: your name, and Race yourself with this sign-in (M32 A).
+  $("menu-account").textContent = signedIn ? state.name || "Your account" : "Sign in";
+  $("race-yourself").href = raceLink(otherSite, signedIn);
   $("acct-out").hidden = signedIn;
   $("acct-in").hidden = !signedIn;
   $("acct-handoff").hidden = !otherSite;

@@ -16,6 +16,74 @@ body {
   color: var(--ink);
 }
 
+/* The menu (M32 A): a bar on top; on narrow screens its pages are buttons along
+   the bottom, in reach of a thumb. */
+body.site { display: block; }
+body.site main { margin: 0 auto; }
+.top {
+  position: sticky;
+  top: 0;
+  z-index: 2;
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 10px max(16px, env(safe-area-inset-right)) 10px max(16px, env(safe-area-inset-left));
+  background: rgba(18, 11, 5, 0.94);
+  border-bottom: 1px solid rgba(255, 255, 255, 0.12);
+}
+.brand { color: var(--ink); font-size: 24px; font-weight: 800; letter-spacing: -0.5px; text-decoration: none; }
+.brand span { color: var(--accent); }
+.menu { display: flex; gap: 6px; margin: 0 auto; }
+.menu a, .sign {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  min-height: 44px;
+  box-sizing: border-box;
+  padding: 8px 12px;
+  border-radius: 12px;
+  border: 1px solid rgba(255, 255, 255, 0.16);
+  background: rgba(255, 255, 255, 0.06);
+  color: var(--ink);
+  font-size: 15px;
+  font-weight: 700;
+  text-decoration: none;
+  white-space: nowrap;
+}
+.menu a:hover, .sign:hover { background: rgba(255, 255, 255, 0.14); }
+.menu a[aria-current], .sign[aria-current] { background: var(--accent); border-color: var(--accent); color: #2a1606; }
+.menu .short { display: none; }
+.sign { min-width: 0; }
+#menu-account { max-width: 9em; overflow: hidden; text-overflow: ellipsis; }
+.top .ride { white-space: nowrap; }
+main section { scroll-margin-top: 80px; }
+main h2 { margin: 0 0 16px; font-size: 30px; }
+@media (max-width: 1080px) {
+  .top { justify-content: flex-end; }
+  .brand { margin-right: auto; }
+  .menu {
+    position: fixed;
+    inset: auto 0 0;
+    gap: 2px;
+    margin: 0;
+    padding: 6px 6px calc(6px + env(safe-area-inset-bottom));
+    background: rgba(18, 11, 5, 0.96);
+    border-top: 1px solid rgba(255, 255, 255, 0.12);
+  }
+  .menu a { flex: 1 1 0; min-width: 0; min-height: 52px; flex-direction: column; justify-content: center; gap: 2px; padding: 4px 0; border: 0; background: none; font-size: 11px; }
+  .menu .icon { font-size: 20px; line-height: 1; }
+  .menu .long { display: none; }
+  .menu .short { display: inline; }
+  body.site main { padding-bottom: calc(96px + env(safe-area-inset-bottom)); }
+}
+@media (max-width: 480px) {
+  .top { gap: 6px; padding-left: 10px; padding-right: 10px; }
+  .brand { font-size: 19px; }
+  .top .ride, .sign { padding: 8px 10px; font-size: 14px; }
+  .sign .icon { display: none; }
+  #menu-account { max-width: 5.5em; }
+}
+
 main {
   box-sizing: border-box;
   width: 100%;
@@ -292,8 +360,7 @@ button.ride:disabled { opacity: 0.5; cursor: default; }
 }
 .tv-box iframe { position: absolute; inset: 0; width: 100%; height: 100%; border: 0; }
 
-/* Records and leaderboards (M30 E2). A record page shows alone. */
-body.record-open main > :not(#record) { display: none !important; }
+/* Records and leaderboards (M30 E2). */
 .record { text-align: left; }
 .record h2 { margin: 6px 0 0; font-size: 30px; }
 .record .back { color: var(--accent); text-decoration: none; font-weight: 700; }

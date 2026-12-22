@@ -3,9 +3,10 @@
 // length and field, Watch live once its room is open (the game's own page on
 // this site, watching that race), the races of the next 24 hours, the last
 // results (M30 E: the last 24, each opening on its full order), and the bets
-// (bets.js).
+// (bets.js). Which page of it all is open: pages.js.
 
 import { betsSchedule, STRATEGIES } from "/airace/bets.js";
+import { setupPages } from "/airace/pages.js";
 import { horseLink, link, personLink } from "/airace/records.js";
 
 const $ = (id) => document.getElementById(id);
@@ -97,6 +98,7 @@ function render() {
 function renderResults() {
   const results = schedule.results;
   $("last").hidden = results.length === 0;
+  $("last-none").hidden = results.length > 0;
   // Unchanged: leave them, so what is opened stays open.
   const key = JSON.stringify(results);
   if (key === resultsShown) return;
@@ -211,6 +213,7 @@ function tick() {
   $("next-in").textContent = left > 0 ? `in ${countdown(left)}` : live?.racing ? "on now" : "starting";
 }
 
+setupPages();
 load();
 // Nobody looks at a hidden page: it asks again when it shows.
 setInterval(() => {

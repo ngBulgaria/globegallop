@@ -114,10 +114,20 @@ export class Account {
   /// Brings the sign-in over from the other site (it asks there first).
   fromOtherSite() {
     if (!canSave()) {
+      this.handoffNext = true;
       this.needConsent();
       return;
     }
     askOtherSite(this.otherSite);
+  }
+
+  /// Cookies were accepted or refused, asked because of signing in: on with
+  /// what was wanted (the other site's account, or the email form).
+  consented(yes) {
+    const handoff = yes && this.handoffNext;
+    this.handoffNext = false;
+    if (handoff) this.fromOtherSite();
+    else this.showForm(yes);
   }
 
   /// Shown on airace.fun or no longer; taking it back gives up a seat in an
