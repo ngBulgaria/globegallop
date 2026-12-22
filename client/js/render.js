@@ -295,6 +295,7 @@ export class Renderer {
     this.quality.setLevels(steps.length);
     const step = steps[this.quality.level];
     this.setLook(LOOKS[step.level]);
+    this.glowing = this.look.glow && step.glow;
     const ratio = ratios[step.ratio];
     this.ratio = ratio;
     this.gl.setPixelRatio(ratio);
@@ -507,7 +508,7 @@ export class Renderer {
     this.blobs.instanceMatrix.needsUpdate = true;
 
     this.gl.render(this.scene, camera);
-    if (this.look.glow) this.glow.apply(this.gl);
+    if (this.glowing) this.glow.apply(this.gl);
     this.drawOverlay(view, frameDt, now);
   }
 

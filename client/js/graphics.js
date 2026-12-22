@@ -4,7 +4,7 @@
 //
 // The Graphics setting is "auto" (the default), "high", "medium" or "low".
 // Auto starts touch screens at Medium and the rest at High, and when frames
-// are slow it gives up a little sharpness first, then levels, then the rest
+// are slow it gives up the glow and a little sharpness first, then levels, then the rest
 // of the sharpness (quality.js decides when; `ladder` is the order). A chosen
 // level stays put: only the sharpness moves, as before levels existed.
 
@@ -60,22 +60,24 @@ export function startLevel(setting, touch) {
   return touch ? MEDIUM : HIGH;
 }
 
-/// The steps automatic quality goes down, best first: [{ level, ratio }]
+/// The steps automatic quality goes down, best first: [{ level, ratio, glow }]
 /// with `ratio` an index into the screen's sharpness steps (`ratios` of
-/// them, quality.js ratiosFor). Auto: the start level at full sharpness and
-/// one step less, then each lower level at that sharpness, then Low with
+/// them, quality.js ratiosFor) and `glow` whether a level that glows still
+/// does. Auto: the start level in full, then without its glow (seven passes
+/// over the whole picture, M33 C) and one step less sharp, both at once so the
+/// step is sure to be felt (quality.js takes back one that isn't), then each lower level at that sharpness, then Low with
 /// the rest. A chosen level: only its sharpness steps.
 export function ladder(setting, touch, ratios) {
   const start = startLevel(setting, touch);
   const steps = [];
   if (setting !== "auto") {
-    for (let r = 0; r < ratios; r++) steps.push({ level: start, ratio: r });
+    for (let r = 0; r < ratios; r++) steps.push({ level: start, ratio: r, glow: true });
     return steps;
   }
   const second = Math.min(1, ratios - 1);
-  steps.push({ level: start, ratio: 0 });
-  if (second > 0) steps.push({ level: start, ratio: second });
-  for (let level = start - 1; level >= LOW; level--) steps.push({ level, ratio: second });
-  for (let r = second + 1; r < ratios; r++) steps.push({ level: LOW, ratio: r });
+  steps.push({ level: start, ratio: 0, glow: true });
+  if (second > 0 || LOOKS[start].glow) steps.push({ level: start, ratio: second, glow: false });
+  for (let level = start - 1; level >= LOW; level--) steps.push({ level, ratio: second, glow: false });
+  for (let r = second + 1; r < ratios; r++) steps.push({ level: LOW, ratio: r, glow: false });
   return steps;
 }

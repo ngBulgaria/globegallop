@@ -21,8 +21,10 @@ test("every level draws something; Low draws least", () => {
   assert.deepEqual(GRAPHICS, ["auto", "high", "medium", "low"]);
 });
 
-test("Auto gives up a little sharpness, then levels, then the rest of the sharpness", () => {
-  assert.deepEqual(ladder("auto", false, 4), [
+const plain = (steps) => steps.map(({ level, ratio }) => ({ level, ratio }));
+
+test("Auto gives up the glow and a little sharpness, then levels, then the rest of the sharpness", () => {
+  assert.deepEqual(plain(ladder("auto", false, 4)), [
     { level: HIGH, ratio: 0 }, { level: HIGH, ratio: 1 }, { level: MEDIUM, ratio: 1 }, { level: LOW, ratio: 1 },
     { level: LOW, ratio: 2 }, { level: LOW, ratio: 3 },
   ]);
@@ -30,12 +32,19 @@ test("Auto gives up a little sharpness, then levels, then the rest of the sharpn
 });
 
 test("Auto on a screen with one sharpness only steps through levels", () => {
-  assert.deepEqual(ladder("auto", false, 1), [{ level: HIGH, ratio: 0 }, { level: MEDIUM, ratio: 0 }, { level: LOW, ratio: 0 }]);
+  const steps = ladder("auto", false, 1);
+  assert.deepEqual(plain(steps), [{ level: HIGH, ratio: 0 }, { level: HIGH, ratio: 0 }, { level: MEDIUM, ratio: 0 }, { level: LOW, ratio: 0 }]);
+  assert.deepEqual(steps.map((s) => s.glow), [true, false, false, false]);
+});
+
+test("only Auto turns the glow off, from its first step down", () => {
+  assert.deepEqual(ladder("auto", false, 4).map((s) => s.glow), [true, false, false, false, false, false]);
+  assert.ok(ladder("high", false, 4).every((s) => s.glow));
 });
 
 test("a chosen level only ever changes sharpness", () => {
   const steps = ladder("medium", false, 3);
-  assert.deepEqual(steps, [{ level: MEDIUM, ratio: 0 }, { level: MEDIUM, ratio: 1 }, { level: MEDIUM, ratio: 2 }]);
+  assert.deepEqual(plain(steps), [{ level: MEDIUM, ratio: 0 }, { level: MEDIUM, ratio: 1 }, { level: MEDIUM, ratio: 2 }]);
 });
 
 test("Low casts no real shadows, High casts the most, sharper and wider", () => {
