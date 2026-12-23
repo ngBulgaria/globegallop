@@ -1,8 +1,9 @@
 //! Riding with others: herds and herd mates, luck for the back, gaps, the pull toward riders
-//! ahead and the slipstream (wake).
+//! ahead, the slipstream (wake) and the room between solid horses.
 
 use super::Sim;
 use crate::by_road::ByRoad;
+use crate::contact::{Body, Room, room_among};
 use crate::herds::{Herd, herds};
 use crate::rider::Surroundings;
 use crate::tuning::*;
@@ -86,7 +87,7 @@ impl Sim {
         )
     }
 
-    /// Pull and slipstream for rider `i` (see [`Surroundings`]).
+    /// Pull, slipstream and room for rider `i` (see [`Surroundings`]).
     pub fn surroundings(&self, i: usize) -> Surroundings {
         self.surroundings_by(&self.by_road(), i)
     }
@@ -96,7 +97,30 @@ impl Sim {
         Surroundings {
             pull: self.pull_by(by, i),
             wake: self.wake_by(by, i),
+            room: self.room_by(by, i),
         }
+    }
+
+    /// The room the horses around leave rider `i` (M42, see
+    /// [`crate::contact`]): only riding ones count, and only for a riding one.
+    fn room_by(&self, by: &ByRoad, i: usize) -> Room {
+        let me = &self.riders[i];
+        if !me.is_grounded_rider() {
+            return Room::default();
+        }
+        let near = by.within(me.s, -BESIDE_LENGTH, HOLD_LOOK).iter();
+        let others = near.filter(|&&j| j != i).map(|&j| &self.riders[j]);
+        room_among(
+            me.id,
+            me.speed,
+            self.dt,
+            others.filter(|o| o.is_grounded_rider()).map(|o| Body {
+                id: o.id,
+                ahead: signed_delta(me.s, o.s),
+                aside: o.x - me.x,
+                speed: o.speed,
+            }),
+        )
     }
 
     /// Speed multiplier for rider `i`: none within [`PULL_START`] of the

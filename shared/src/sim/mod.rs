@@ -1,6 +1,6 @@
 //! The whole game state and its fixed-tick update ([`Sim::step`]), split by job:
 //! - `kicks.rs`: kick aim and targets, unseats with points, bounty and the kick boost;
-//! - `pack.rs`: herds, luck for the back, gaps, pull and the slipstream (wake);
+//! - `pack.rs`: herds, luck for the back, gaps, pull, the slipstream (wake), solid horses;
 //! - `magic.rs`: spell standing, orbs, lassos, vines;
 //! - `hazards.rs`: falling trees and rockfall;
 //! - `spawn.rs`: spawn points, joining behind a herd, a fresh horse after a fall;
@@ -188,8 +188,8 @@ impl Sim {
         //    (nobody ahead in range: it flies straight on).
         let lasso_at = self.lasso_aims(inputs);
 
-        // 1. Where kicks pressed this tick would go, pull and slipstream, all
-        //    from positions before anyone moves.
+        // 1. Where kicks pressed this tick would go, pull, slipstream and the
+        //    room between the horses, all from positions before anyone moves.
         let aims = self.kick_aims(inputs, claims);
         let by_road = self.by_road();
         let around: Vec<Surroundings> = (0..self.riders.len())

@@ -8,6 +8,7 @@
 
 use serde::{Deserialize, Serialize};
 
+use crate::contact::Room;
 use crate::magic::Spell;
 use crate::tuning::*;
 use crate::world::{ROAD_EDGE, World, signed_delta};
@@ -112,6 +113,10 @@ pub struct Surroundings {
     /// (dead centre behind them; see `Sim::wake`). Quantized in the sim
     /// itself, so prediction steps with exactly the server's number.
     pub wake: u8,
+    /// The room the horses around leave us (M42). Not sent: the client works
+    /// it out for every tick it predicts, from the riders it knows.
+    #[serde(skip)]
+    pub room: Room,
 }
 
 impl Surroundings {
@@ -128,7 +133,11 @@ impl Surroundings {
 
 impl Default for Surroundings {
     fn default() -> Self {
-        Self { pull: 1.0, wake: 0 }
+        Self {
+            pull: 1.0,
+            wake: 0,
+            room: Room::default(),
+        }
     }
 }
 
@@ -731,12 +740,21 @@ impl Rider {
             } else {
                 DECELERATION
             };
+            let before = self.speed;
             self.speed = if self.speed < target {
                 let acceleration = ACCELERATION * (1.0 + WAKE_ACCELERATION * wake);
                 (self.speed + acceleration * dt).min(target)
             } else {
                 (self.speed - slowing * dt).max(target)
             };
+            // The horse ahead in our line: no faster than there is room for.
+            let room = &around.room;
+            if self.speed > room.speed {
+                let held = (before - HOLD_DECELERATION * dt)
+                    .max(room.speed)
+                    .min(room.wall);
+                self.speed = self.speed.min(held).max(0.0);
+            }
             self.gait = Gait::for_speed(self.speed);
         }
 
@@ -758,7 +776,13 @@ impl Rider {
         // going the way it was turning.
         let asked = steering * steer_rate(self.speed) - drift;
         self.side_speed += (asked - self.side_speed) * (steer_response(self.speed) * dt).min(1.0);
-        self.x += self.side_speed * dt;
+        let over = self.side_speed * dt;
+        // Not into the horse beside us.
+        let room = over.clamp(-around.room.left, around.room.right);
+        if room != over {
+            self.side_speed = room / dt;
+        }
+        self.x += room;
         if self.x.abs() > FIELD_HALF_WIDTH {
             self.x = self.x.clamp(-FIELD_HALF_WIDTH, FIELD_HALF_WIDTH);
             self.side_speed = 0.0;
@@ -946,7 +970,17 @@ mod tests {
     use crate::world::Segment;
 
     const DT: f32 = 1.0 / 20.0;
-    const NONE: Surroundings = Surroundings { pull: 1.0, wake: 0 };
+    const NONE: Surroundings = Surroundings {
+        pull: 1.0,
+        wake: 0,
+        room: FREE,
+    };
+    const FREE: Room = Room {
+        speed: f32::INFINITY,
+        wall: f32::INFINITY,
+        left: f32::INFINITY,
+        right: f32::INFINITY,
+    };
 
     fn straight_world(segments: usize) -> World {
         World::from_segments(vec![
@@ -1357,6 +1391,7 @@ mod tests {
         Surroundings {
             pull: 1.0,
             wake: (strength * 255.0).round() as u8,
+            ..NONE
         }
     }
 
@@ -1686,7 +1721,7 @@ mod tests {
     #[test]
     fn pull_raises_the_target_speed() {
         let w = straight_world(4000);
-        let pulled = Surroundings { pull: 1.2, wake: 0 };
+        let pulled = Surroundings { pull: 1.2, ..NONE };
         let mut r = Rider::new(1, 0.0, 0.0);
         r.hold_pace(TROT_SPEED);
         run_with(&mut r, Input::default(), &pulled, &w, 5.0);

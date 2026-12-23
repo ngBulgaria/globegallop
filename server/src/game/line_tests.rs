@@ -1,5 +1,6 @@
 //! Whole rides over made-up lines, the real server and the real client code:
-//! what the player sees of their own horse (M38).
+//! what the player sees of their own horse (M38), alone and right behind
+//! another one they can't ride through (M42).
 
 use std::collections::VecDeque;
 
@@ -8,6 +9,8 @@ use gallop_shared::net::NetClient;
 use gallop_shared::protocol::ClientMsg;
 use gallop_shared::rng::Rng;
 use gallop_shared::sim::Event;
+use gallop_shared::tuning::{HORSE_LENGTH, HORSE_WIDTH};
+use gallop_shared::world::signed_delta;
 
 /// A line (ms): how long a message takes, how much longer at most, how often
 /// it stops and for how long at most; and how often the page itself does.
@@ -62,6 +65,71 @@ struct Seen {
     nudged: u32,
     /// Ticks without an input in time.
     late: u32,
+    /// The most the server put the horse back at once, metres.
+    back: f64,
+    /// Seconds at the tail of the horse ahead.
+    behind: f64,
+}
+
+/// Another player the first one keeps running into: a little ahead, swinging
+/// from side to side and braking now and then, with a perfect line.
+struct Leader {
+    id: u32,
+    seq: u32,
+    rng: Rng,
+    lane: f32,
+    lane_until: u64,
+    brake_from: u64,
+}
+
+impl Leader {
+    fn new(g: &mut GameServer, seed: u64) -> Self {
+        Self {
+            id: join(g),
+            seq: 0,
+            rng: Rng::new(seed ^ 0x1EAD),
+            lane: 0.0,
+            lane_until: 0,
+            brake_from: 100,
+        }
+    }
+
+    /// Before each of the server's ticks. Left behind or lost: 15 m ahead of
+    /// rider `me` again.
+    fn ride(&mut self, g: &mut GameServer, me: u32) {
+        let tick = g.sim.tick;
+        let at = |g: &GameServer, id: u32| g.sim.rider(id).unwrap().clone();
+        let (r, mine) = (at(g, self.id), at(g, me));
+        let ahead = signed_delta(mine.s, r.s);
+        if mine.is_mounted() && (!r.is_mounted() || !(-8.0..60.0).contains(&ahead)) {
+            let i = g.sim.index_of(self.id).unwrap();
+            g.sim.riders[i].respawn(mine.s + 15.0, mine.x);
+            g.sim.riders[i].set_pace(mine.speed);
+        }
+        if tick >= self.lane_until {
+            self.lane = self.rng.range(-3.5, 3.5);
+            self.lane_until = tick + self.rng.range(20.0, 60.0) as u64;
+        }
+        if tick >= self.brake_from + 12 {
+            self.brake_from = tick + self.rng.range(60.0, 160.0) as u64;
+        }
+        let brake = tick >= self.brake_from && (tick - self.brake_from).is_multiple_of(3);
+        let input = Input {
+            steer: keys_toward(self.lane - r.x),
+            buttons: if brake { Input::BRAKE } else { 0 },
+        };
+        self.seq += 1;
+        queue(g, self.id, self.seq, input);
+    }
+}
+
+/// The arrow keys: full steering toward a line this far to the side.
+fn keys_toward(off: f32) -> i8 {
+    if off.abs() < 0.4 {
+        0
+    } else {
+        127 * off.signum() as i8
+    }
 }
 
 /// Only the server knows of a slip in the mud and of a respawn: the page hears
@@ -70,11 +138,14 @@ struct Seen {
 /// over), which isn't judged.
 const SETTLES_MS: f64 = 2100.0;
 
-/// Rides alone for `secs` seconds, swinging from side to side with the keys.
-fn ride(line: &Line, seed: u64, secs: f64, seen: &mut Seen) {
+/// Rides for `secs` seconds with the keys: alone, swinging from side to side,
+/// or `behind` another player, most of the time right in their line and now
+/// and then out to pass.
+fn ride(line: &Line, seed: u64, secs: f64, behind: bool, seen: &mut Seen) {
     const FRAME: f64 = 1000.0 / 60.0;
     let mut g = game(0);
     let id = join(&mut g);
+    let mut leader = behind.then(|| Leader::new(&mut g, seed));
     let mut client = NetClient::new(&g.welcome(id));
     let mut rng = Rng::new(seed);
     let (mut up, mut down) = (Way::new(seed * 2, line), Way::new(seed * 2 + 1, line));
@@ -99,6 +170,9 @@ fn ride(line: &Line, seed: u64, secs: f64, seen: &mut Seen) {
                     g.queue_input(id, seq, input, target);
                 }
             }
+            if let Some(leader) = &mut leader {
+                leader.ride(&mut g, id);
+            }
             let snap = snapshot_for(&tick(&mut g), id).clone();
             seen.late += u32::from(snap.waiting < 0);
             to_client.push_back((down.arrives(next_tick, line), snap));
@@ -115,6 +189,9 @@ fn ride(line: &Line, seed: u64, secs: f64, seen: &mut Seen) {
             let me = client.me();
             let riding = before.is_mounted() && me.is_mounted() && now > 5000.0;
             seen.nudged += u32::from(riding && (me.x - before.x).abs() > 0.2);
+            if riding && now > judged_from {
+                seen.back = seen.back.max(before.s - me.s);
+            }
         }
         if client.take_skipped() {
             due = 0.0;
@@ -127,12 +204,20 @@ fn ride(line: &Line, seed: u64, secs: f64, seen: &mut Seen) {
                 lane = rng.range(-3.5, 3.5);
                 lane_until = now + rng.range(1000.0, 3000.0) as f64;
             }
-            let off = lane - client.me().x;
-            let steer = if off.abs() < 0.4 {
-                0
-            } else {
-                127 * off.signum() as i8
-            };
+            let me = client.me();
+            let ahead = leader.as_ref().and_then(|l| {
+                let view = client.view(now, 0.0);
+                view.into_iter().find(|r| r.id == l.id)
+            });
+            let want = ahead.map_or(lane, |r| {
+                let gap = signed_delta(me.s, r.s);
+                if gap > 0.0 && gap < HORSE_LENGTH + 0.5 && (r.x - me.x).abs() < HORSE_WIDTH {
+                    seen.behind += 0.05;
+                }
+                // One in three times out beside them.
+                if lane > 1.2 { r.x - 1.8 } else { r.x }
+            });
+            let steer = keys_toward(want - me.x);
             let msg = client.step(Input { steer, buttons: 0 }, now);
             to_server.push_back((up.arrives(now, line), msg));
         }
@@ -163,10 +248,62 @@ fn ride(line: &Line, seed: u64, secs: f64, seen: &mut Seen) {
 fn rides(line: Line) -> Seen {
     let mut seen = Seen::default();
     for seed in 1..=4 {
-        ride(&line, seed, 90.0, &mut seen);
+        ride(&line, seed, 90.0, false, &mut seen);
     }
     println!("{seen:?}");
     seen
+}
+
+fn rides_behind(line: Line) -> Seen {
+    let mut seen = Seen::default();
+    for seed in 1..=8 {
+        ride(&line, seed, 90.0, true, &mut seen);
+    }
+    println!("behind another: {seen:?}");
+    seen
+}
+
+/// Behind another horse the picture hardly ever slows down for no reason:
+/// over 12 minutes each never, once and 3 times. (With a page that doesn't know
+/// it can't ride through, 3 times a minute on the two bad lines.)
+#[test]
+fn behind_another_horse_on_a_steady_line() {
+    let seen = rides_behind(Line {
+        delay: 15.0,
+        jitter: 3.0,
+        hiccup_every: 1e9,
+        hiccup: 0.0,
+        page_stops_every: 1e9,
+    });
+    assert!(seen.behind > 60.0, "{seen:?}");
+    assert_eq!(seen.slowed, 0);
+    assert!(seen.back < 0.2, "{seen:?}");
+}
+
+#[test]
+fn behind_another_horse_on_a_phone() {
+    let seen = rides_behind(Line {
+        delay: 40.0,
+        jitter: 35.0,
+        hiccup_every: 8_000.0,
+        hiccup: 300.0,
+        page_stops_every: 1e9,
+    });
+    assert!(seen.behind > 60.0, "{seen:?}");
+    assert!((seen.slowed as f64) < 0.35 * seen.minutes, "{seen:?}");
+}
+
+#[test]
+fn behind_another_horse_far_from_the_server() {
+    let seen = rides_behind(Line {
+        delay: 100.0,
+        jitter: 20.0,
+        hiccup_every: 1e9,
+        hiccup: 0.0,
+        page_stops_every: 1e9,
+    });
+    assert!(seen.behind > 60.0, "{seen:?}");
+    assert!((seen.slowed as f64) < 0.35 * seen.minutes, "{seen:?}");
 }
 
 #[test]

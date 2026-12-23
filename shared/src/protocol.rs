@@ -27,7 +27,7 @@ pub use crate::watch::WatchPick;
 
 /// Bump whenever any message type changes in an incompatible way.
 /// The server answers a mismatching client with [`ServerMsg::UpdateRequired`].
-pub const PROTOCOL_VERSION: u32 = 34;
+pub const PROTOCOL_VERSION: u32 = 35;
 
 /// Players receive riders, orbs and spell objects within this distance
 /// (metres along the road).
@@ -464,6 +464,7 @@ mod tests {
             around: Surroundings {
                 pull: 1.1,
                 wake: 200,
+                ..Default::default()
             },
             you,
             // Whole centimetres and not kicking: the kick side (unused
