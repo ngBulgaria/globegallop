@@ -272,6 +272,15 @@ pub fn steer_response(speed: f32) -> f32 {
     STEER_RESPONSE_SLOW + (STEER_RESPONSE_GALLOP - STEER_RESPONSE_SLOW) * gallop
 }
 
+/// What is left of the target speed (0.9..1) at `speed` while moving
+/// sideways at `side_speed`: hard turns cost some.
+pub fn turn_factor(speed: f32, side_speed: f32) -> f32 {
+    let share = side_speed.abs() / steer_rate(speed);
+    let hard = ((share - TURN_FREE) / (1.0 - TURN_FREE)).clamp(0.0, 1.0);
+    let gallop = (speed / GALLOP_SPEED).min(1.0);
+    1.0 - TURN_COST * hard * hard * gallop * gallop
+}
+
 /// How far to the side full steering surely gets a rider at `speed` within
 /// the next `ahead` metres, the turn building up first.
 pub fn steer_reach(speed: f32, ahead: f32) -> f32 {
@@ -693,8 +702,8 @@ impl Rider {
 
         // Speed eases toward full speed less the brake (pulled toward the
         // riders ahead, boosted by the slipstream and its slingshot, Wind
-        // Gallop and a good cliff landing, slowed by mud, capped on grass, a
-        // walk while stumbling). In the air it holds until landing.
+        // Gallop and a good cliff landing, slowed by hard turns and mud, capped
+        // on grass, a walk while stumbling). In the air it holds until landing.
         if !self.airborne {
             let mut target = self.pace() * around.pull;
             target *= 1.0 + SLIPSTREAM_BOOST * wake;
@@ -707,6 +716,7 @@ impl Rider {
             if self.boost > 0.0 {
                 target *= 1.0 + self.boost_power;
             }
+            target *= turn_factor(self.speed, self.side_speed);
             if in_mud {
                 target *= MUD_SPEED_FACTOR;
             }
@@ -1398,7 +1408,10 @@ mod tests {
             assert!(r.side_speed > before && r.side_speed < full);
             before = r.side_speed;
         }
-        assert!(r.side_speed > full * 0.95, "all of it in 0.4 s");
+        assert!(
+            r.side_speed > steer_rate(r.speed) * 0.95,
+            "all of it in 0.4 s"
+        );
         // Let go: it straightens up, without swinging back.
         let rest = r.settles_at(DT);
         for _ in 0..20 {
@@ -1407,7 +1420,7 @@ mod tests {
             assert!(r.x >= x);
         }
         assert!(r.side_speed < 0.01 * full);
-        assert!((r.x - rest).abs() < 0.01, "{} where {rest} was said", r.x);
+        assert!((r.x - rest).abs() < 0.03, "{} where {rest} was said", r.x);
         // Slowly it turns more nimbly: a greater share of its turn at once.
         let mut slow = Rider::new(1, 100.0, 0.0);
         slow.speed = TROT_SPEED;
@@ -1429,13 +1442,62 @@ mod tests {
         };
         for ticks in [1, 2, 4, 8] {
             let far = full * DT * ticks as f32;
-            assert!((ride(ticks) - far).abs() < 0.02, "{ticks} ticks");
+            // (A little less for a long one, which slows it down.)
+            let short = far - ride(ticks);
+            assert!((-0.01..far * 0.05).contains(&short), "{ticks} ticks");
         }
         // Dodging from dead centre of a rock (1.1 m) takes a quarter of a
         // second, one tick more than a horse that turned at once.
         let mut r = at_a_gallop(0.0);
         run(&mut r, key(1), &w, 0.25);
         assert!(r.x > 1.1, "{}", r.x);
+    }
+
+    #[test]
+    fn a_hard_turn_costs_speed_a_small_one_and_a_held_bend_nothing() {
+        let full = steer_rate(GALLOP_SPEED);
+        let left = |side: f32| turn_factor(GALLOP_SPEED, side);
+        assert_eq!((left(0.0), left(full * TURN_FREE)), (1.0, 1.0));
+        assert!((left(full) - (1.0 - TURN_COST)).abs() < 1e-6);
+        assert_eq!(left(-full), left(full));
+        assert!(left(full * 0.7) > 1.0 - TURN_COST * 0.3, "it grows late");
+        assert!(turn_factor(TROT_SPEED, steer_rate(TROT_SPEED)) > 0.98);
+        let boosted = GALLOP_SPEED * 1.4;
+        let most = turn_factor(boosted, steer_rate(boosted));
+        assert!(most > 1.0 - TURN_COST - 1e-6, "never more");
+
+        // Pressing for so many ticks: the slowest it gets, and how long
+        // until it is back at full speed.
+        let w = straight_world(4000);
+        let turn = |held: usize| {
+            let mut r = at_a_gallop(0.0);
+            let (mut slowest, mut back) = (GALLOP_SPEED, 0.0);
+            for t in 0..40 {
+                r.step(&key((t < held) as i8), 1.0, &NONE, &w, DT);
+                slowest = slowest.min(r.speed);
+                if r.speed < GALLOP_SPEED {
+                    back = (t + 1 - held.min(t + 1)) as f32 * DT;
+                }
+            }
+            (GALLOP_SPEED - slowest, back)
+        };
+        assert!(turn(1).0 < 0.05, "a tap: {:?}", turn(1));
+        assert!(turn(2).0 < 0.6, "a longer one: {:?}", turn(2));
+        let (lost, back) = turn(8);
+        assert!((1.5..2.5).contains(&lost), "a swerve: {lost} m/s");
+        assert!(back <= 0.7, "back after {back} s");
+
+        // The tightest bend held at full speed, dry: as fast as straight on.
+        let curve = 1.0 / 80.0;
+        let bend = World::from_segments(vec![Segment { curve, height: 0.0 }; 400]);
+        let push = GALLOP_SPEED * GALLOP_SPEED * curve * CURVE_DRIFT;
+        let hold = Input {
+            steer: Input::quantize_steer(push / full),
+            ..Default::default()
+        };
+        let mut r = at_a_gallop(0.0);
+        run(&mut r, hold, &bend, 5.0);
+        assert!(r.x.abs() < 0.5 && r.speed == GALLOP_SPEED, "{}", r.speed);
     }
 
     #[test]
@@ -1526,7 +1588,7 @@ mod tests {
                 seen.push_back((r.x, r.side_speed));
                 widest = widest.max(r.x.abs());
                 assert!(
-                    r.on_road() && r.speed == GALLOP_SPEED,
+                    r.on_road() && r.speed > GALLOP_SPEED * (1.0 - TURN_COST),
                     "seed {seed}: off the road at {:.0} m",
                     r.s
                 );

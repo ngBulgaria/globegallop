@@ -62,6 +62,13 @@ pub const STEER_PER_SPEED: f32 = 0.15;
 /// more steering than before, and a tap still moves it just as far.
 pub const STEER_RESPONSE_SLOW: f32 = 14.0;
 pub const STEER_RESPONSE_GALLOP: f32 = 8.0;
+/// A hard turn costs speed (M41 C): the target speed drops by up to
+/// `TURN_COST` at a gallop (less when slower, with the square of the speed),
+/// for moving sideways faster than the `TURN_FREE` share of what full
+/// steering gives. The movement counts, not the button: holding a bend and
+/// small taps are free.
+pub const TURN_COST: f32 = 0.10;
+pub const TURN_FREE: f32 = 0.4;
 
 // ---- Falling, running back, respawning ---------------------------------------
 

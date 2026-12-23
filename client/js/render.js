@@ -316,6 +316,7 @@ export class Renderer {
   clearMoment() {
     this.lassos.clear();
     this.anim = new Map(); // rider id -> animation state
+    this.frozenFor = 0; // s of the game gone by while the picture was held (hit-stop)
     this.overlay.particles = [];
     this.dust.clear();
     this.prints.clear();
@@ -564,7 +565,10 @@ export class Renderer {
   /// frameDt: seconds since the last frame (0 while paused).
   draw(view, frameDt) {
     // Hit-stop: keep the last picture on screen for a moment.
-    if (performance.now() < (this.frozenUntil ?? 0) && !this.stale) return;
+    if (performance.now() < (this.frozenUntil ?? 0) && !this.stale) {
+      this.frozenFor += frameDt;
+      return;
+    }
     this.stale = false;
     const { track, camera } = this;
     const me = view.me;
@@ -572,7 +576,10 @@ export class Renderer {
     this.playerId = view.watching ? null : me.id;
     this.bounty = view.bounty;
     this.frameNo++;
-    this.animate(view.riders, frameDt, view.steer ?? null);
+    // The riders went on meanwhile: over one frame's time that would look like
+    // a leap sideways, and twist them.
+    this.animate(view.riders, frameDt + this.frozenFor, view.steer ?? null);
+    this.frozenFor = 0;
     const now = performance.now() / 1000;
     this.fovKick = Math.max(0, (this.fovKick ?? 0) - frameDt);
     this.wide = ease(this.wide ?? 0, me.mounted ? speedWiden(me.speed, this.world.topSpeed) : 0, SPEED_FOV_RATE, frameDt);

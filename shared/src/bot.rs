@@ -786,15 +786,16 @@ mod tests {
 
     #[test]
     fn lone_bot_rides_five_minutes_and_hardly_ever_falls_off() {
-        let mut fell = 0;
-        for seed in 0..5 {
+        // Five minutes on each of 48 roads: four hours in all, as a few falls
+        // can come together.
+        let ride = |seed: u64| -> (usize, usize) {
             let mut sim = Sim::new(World::generate(seed), seed, 20);
             sim.add_rider_at(10.0, 0.0);
             let mut bot = Bot::new(seed);
             bot.skill = 1.0; // the strongest fall about once an hour, mostly to cattle
             let mut bots = [bot];
             let events = run_bots(&mut sim, &mut bots, 20 * 300);
-            fell += events
+            let fell = events
                 .iter()
                 .filter(|e| {
                     matches!(
@@ -817,7 +818,7 @@ mod tests {
                 .filter(|e| matches!(e, Event::SpeedPad { .. }))
                 .count();
             assert!(pads >= 3, "seed {seed}: {pads} pads");
-            // Every cliff it reached, it flew off, and off ramps besides.
+            // Every cliff it reached, it flew off (and off ramps besides).
             let launches = events
                 .iter()
                 .filter(|e| matches!(e, Event::Launched { .. }))
@@ -825,17 +826,28 @@ mod tests {
             let odo = sim.riders[0].odometer as f32;
             let passed = sim.world.cliffs_near(10.0, odo).len();
             assert!(
-                launches > passed,
+                launches >= passed,
                 "seed {seed}: {launches} launches, {passed} cliffs"
             );
             assert!(
                 sim.riders[0].odometer > 300.0 * 12.0,
                 "seed {seed}: too slow"
             );
-        }
+            (fell, launches - passed)
+        };
+        let (fell, ramps) = std::thread::scope(|scope| {
+            let ride = &ride;
+            let some: Vec<_> = (0..4)
+                .map(|k| scope.spawn(move || (0..12).map(|n| ride(k + n * 4)).collect::<Vec<_>>()))
+                .collect();
+            some.into_iter()
+                .flat_map(|t| t.join().unwrap())
+                .fold((0, 0), |a, b| (a.0 + b.0, a.1 + b.1))
+        });
         // Over rocks, mud, fallen trees, rockfalls, rain and broken
         // bridges, and past stampedes.
-        assert!(fell <= 1, "{fell} falls in 25 minutes");
+        assert!(fell <= 8, "{fell} falls in four hours");
+        assert!(ramps >= 48, "{ramps} flights off ramps");
     }
 
     #[test]
