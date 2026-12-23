@@ -105,6 +105,7 @@ function runFrame(now) {
     isBot: (id) => game.rider_is_bot(id),
     watching: app.watchMode,
     playing: app.started,
+    steer: app.started && !app.watchMode ? app.input.steer() : null,
     broadcast: options.tv && app.started, // airace.fun's cameras up high (M30 E3)
   }, passed);
   updateHud(now);

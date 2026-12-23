@@ -520,6 +520,14 @@ export class Track {
     return p.curves[i];
   }
 
+  /// The same, blended to the next segment's as the bend's push is in the
+  /// game (World::curve_at): no steps every 5 m.
+  smoothCurve(s) {
+    const t = s / this.segLen - Math.floor(s / this.segLen);
+    const a = this.curveAt(s);
+    return a + (this.curveAt(s + this.segLen) - a) * t;
+  }
+
   /// Road slope (rise per metre) at s, blended from one 5 m segment's to the
   /// next's between their middles (M24 C): for tilting what stands on the
   /// road, which would otherwise jump at every segment.

@@ -33,8 +33,9 @@ import {
   LOOKS, SHADOWS_ALL, SHADOWS_RIDERS, ladder, looksToReady, simplerFrom, snapToTexels, startLevel,
 } from "./graphics.js";
 import {
-  Director, LEAN_RATE, SETTLE_RATE, SIDE_RATE, SPEED_FOV, SPEED_FOV_RATE, bendLean, ease, speedWiden,
+  Director, LEAN_RATE, LOOK_RATE, SETTLE_RATE, SIDE_RATE, SPEED_FOV, SPEED_FOV_RATE, bendLean, ease, rideLean, speedWiden,
 } from "./camera.js";
+import * as turning from "./turning.js";
 import {
   WIND_CALM, WIND_RAIN, swaying, tuftGeometry, tuftMaterial, tuftMesh, waterMaterial, wetted, wind,
 } from "./nature.js";
@@ -182,6 +183,7 @@ export class Renderer {
     this.downfall = new Downfall(this.scene); // rain, snow and leaves (M39 D)
     this.auras = new Auras(this.scene); // bubbles and bolts round riders (M39 D)
     this.lassos = new Lassos(this.scene);
+    this.calm = matchMedia("(prefers-reduced-motion: reduce)"); // no roll from your own steering
     this.prints = new Prints(this.scene); // of hooves, in snow, sand and mud (M39 E)
     this.birds = new Birds(this.scene, m.life.birds);
     this.glow = new Glow(); // bloom and vignette on High (M26 F)
@@ -557,7 +559,8 @@ export class Renderer {
   /// are there), entities ([{ kind, s, x, ttl }]), nameOf (id -> display
   /// name), isBot (id -> bool: bots ride in grey), watching (me is a rider we
   /// follow, not the player: no player outfit), playing (false: behind the
-  /// menu) }, interpolated.
+  /// menu), steer (-1 to 1, what the player presses now; null: nobody does) },
+  /// interpolated.
   /// frameDt: seconds since the last frame (0 while paused).
   draw(view, frameDt) {
     // Hit-stop: keep the last picture on screen for a moment.
@@ -569,7 +572,7 @@ export class Renderer {
     this.playerId = view.watching ? null : me.id;
     this.bounty = view.bounty;
     this.frameNo++;
-    this.animate(view.riders, frameDt);
+    this.animate(view.riders, frameDt, view.steer ?? null);
     const now = performance.now() / 1000;
     this.fovKick = Math.max(0, (this.fovKick ?? 0) - frameDt);
     this.wide = ease(this.wide ?? 0, me.mounted ? speedWiden(me.speed, this.world.topSpeed) : 0, SPEED_FOV_RATE, frameDt);
@@ -657,19 +660,22 @@ export class Renderer {
     this.shake = Math.max(0, this.shake - frameDt);
     const jolt = this.shake / SHAKE_TIME;
     const side = me.x * CAMERA_FOLLOW;
-    const lean = bendLean(track.curveAt(camU + CAMERA_BACK), me.mounted ? me.speed : 0);
+    const steering = this.calm.matches ? 0 : this.anim.get(me.id)?.turn ?? 0;
+    const lean = rideLean(track.curveAt(camU + CAMERA_BACK), me.mounted ? me.speed : 0, steering, this.world.topSpeed);
     if (this.camY === null) {
       this.camX = side;
+      this.lookX = me.x * 0.9;
       this.lean = lean;
     } else {
       this.camX = ease(this.camX, side, SIDE_RATE, frameDt);
+      this.lookX = ease(this.lookX, me.x * 0.9, LOOK_RATE, frameDt);
       this.lean = ease(this.lean, lean, LEAN_RATE, frameDt);
     }
     const P = track.place(camU, this.camX, 0, this.p);
     const origin = { x: P.x, z: P.z };
     const camTarget = track.smoothHeight(camU) + CAMERA_HEIGHT + me.height * CAMERA_JUMP_FOLLOW;
     const meU = camU + CAMERA_BACK;
-    const T = track.place(meU + LOOK_AHEAD, me.x * 0.9, 0, this.lookAt);
+    const T = track.place(meU + LOOK_AHEAD, this.lookX, 0, this.lookAt);
     const lookTarget = track.smoothHeight(meU + LOOK_AHEAD) + LOOK_HEIGHT + me.height * 0.5;
     const k = 1 - Math.exp(-CAMERA_SMOOTH * frameDt);
     if (this.camY === null) {
@@ -750,11 +756,14 @@ export class Renderer {
     this.gatherNear(camU);
     const lift = me.height > 0 ? me.height : this.rampLift(me.s, me.x);
     const lean = bendLean(track.curveAt(me.s), me.speed);
+    // The head goes where the leaning horse takes it (M41 A).
+    const tilt = this.leanOf(me.id);
+    const x = me.x + Math.sin(tilt) * shot.up;
     this.lean = shot.cut ? lean : ease(this.lean ?? lean, lean, LEAN_RATE, frameDt);
-    const P = track.place(camU, me.x, 0, this.p);
+    const P = track.place(camU, x, 0, this.p);
     const origin = { x: P.x, z: P.z };
-    this.camY = track.smoothHeight(camU) + shot.up + lift;
-    const T = track.place(me.s + shot.ahead, me.x, 0, this.lookAt);
+    this.camY = track.smoothHeight(camU) + shot.up * Math.cos(tilt) + lift;
+    const T = track.place(me.s + shot.ahead, x, 0, this.lookAt);
     this.lookY = track.smoothHeight(me.s + shot.ahead) + LOOK_HEIGHT + lift * 0.5;
     camera.position.set(0, this.camY, 0);
     camera.lookAt(T.x - origin.x, this.lookY, T.z - origin.z);
@@ -809,6 +818,11 @@ export class Renderer {
     obj.position.set(p.x, p.y, p.z);
     obj.rotation.set(up > 0.05 ? 0 : Math.atan(this.track.smoothSlope(s)), -p.th + yaw, roll);
     return p;
+  }
+
+  /// How far rider `id`'s horse leans now (rad, positive: right).
+  leanOf(id) {
+    return this.anim.get(id)?.lean ?? 0;
   }
 
   /// A soft shadow on the road at s, x: rx across, rz along.
@@ -925,15 +939,19 @@ export class Renderer {
             : Math.max(0, 1 - (r.kickTime - world.kickWindup) / (world.kickDuration - world.kickWindup));
         // Riding up a ramp (too slowly to fly off it, or just before the lip).
         const lift = r.height > 0 ? r.height : this.rampLift(r.s, r.x);
-        this.placeObject(entry.horse, r.s, r.x, lift, a.yaw, -(a.lean + wobble) * 0.12);
-        if (fx & FX_SHIELD) this.placeObject(this.auras.shield(), r.s, r.x, lift + BUBBLE_UP, a.yaw);
+        this.placeObject(entry.horse, r.s, r.x, lift, a.yaw, -(a.lean + wobble * 0.12));
+        if (fx & FX_SHIELD) {
+          const x = r.x + Math.sin(a.lean) * BUBBLE_UP;
+          this.placeObject(this.auras.shield(), r.s, x, lift + BUBBLE_UP, a.yaw, -a.lean);
+        }
         if (fx & FX_THUNDER) {
           const { mesh, yaw } = this.auras.sparks(r.id);
-          this.placeObject(mesh, r.s, r.x, lift, yaw);
+          this.placeObject(mesh, r.s, r.x + Math.sin(a.lean) * BUBBLE_UP, lift, yaw);
         }
         poseHorse(entry.horse, {
           phase: a.phase, gait: r.gait, speed: r.speed, tuck: Math.min(1, r.height * 4), kick: kickAmount,
-          kickSide: r.kickSide, horseKick: (fx & FX_THUNDER_KICK) !== 0, time: now + r.id, wind: wind.strength.value,
+          kickSide: r.kickSide, horseKick: (fx & FX_THUNDER_KICK) !== 0, turn: a.turn,
+          time: now + r.id, wind: wind.strength.value,
           riderless: view.broadcast && r.id === this.eyesOf, // we look through their eyes
         });
         entry.person.visible = false;
@@ -944,7 +962,8 @@ export class Renderer {
         const rear = a.downFor < HORSE_REAR_TIME ? Math.sin((a.downFor / HORSE_REAR_TIME) * Math.PI) : 0;
         // Fell through a broken bridge: horse and rider are in the river.
         const sunk = this.inHole(r.s, r.x) ? 0.4 - WATER_DOWN : 0;
-        this.placeObject(entry.horse, r.horseS, r.horseX, sunk);
+        // Straightening up from the turn it was in.
+        this.placeObject(entry.horse, r.horseS, r.horseX, sunk, a.yaw, -a.lean);
         poseHorse(entry.horse, {
           phase: a.horsePhase, gait: gaitForSpeed(r.horseSpeed), speed: r.horseSpeed, rear, riderless: true,
           time: now + r.id, wind: wind.strength.value,
@@ -1293,11 +1312,12 @@ export class Renderer {
 
   /// Per-rider gait phase, lean, heading and loose-horse phase, driven by
   /// movement.
-  animate(riders, frameDt) {
+  /// `steer`: what the player presses now (null: nobody plays).
+  animate(riders, frameDt, steer) {
     for (const r of riders) {
       let a = this.anim.get(r.id);
       if (!a) {
-        a = { phase: Math.random() * 6, horsePhase: 0, lean: 0, yaw: 0, s: r.s, x: r.x, horseS: r.horseS,
+        a = { phase: Math.random() * 6, horsePhase: 0, lean: 0, yaw: 0, turn: 0, s: r.s, x: r.x, horseS: r.horseS,
           mounted: r.mounted, downFor: r.mounted ? 0 : HORSE_REAR_TIME, spin: 0 };
         this.anim.set(r.id, a);
       }
@@ -1309,11 +1329,14 @@ export class Renderer {
           const stride = r.mounted ? STRIDE_BY_GAIT[r.gait] : RUN_STRIDE;
           if (r.mounted || r.running) a.phase += (Math.abs(ds) / stride) * Math.PI * 2;
           const vx = (r.x - a.x) / frameDt;
-          const lean = r.mounted ? Math.max(-1, Math.min(1, vx / 5)) : 0;
-          const yaw = r.mounted ? -Math.atan2(vx, Math.max(3, r.speed)) * 0.8 : 0;
-          const follow = Math.min(1, frameDt * 8);
-          a.lean += (lean - a.lean) * follow;
-          a.yaw += (Math.max(-0.5, Math.min(0.5, yaw)) - a.yaw) * follow;
+          // It leans into its turn, points where it goes, and its neck and
+          // rider go first: yours in the very frame you press (M41 A).
+          const curve = r.mounted && r.height === 0 ? this.track.smoothCurve(r.s) : 0;
+          const pressed = steer !== null && r.id === this.playerId ? steer : turning.steeringOf(vx, r.speed, curve);
+          const turn = r.mounted ? turning.lookFor(pressed, r.speed, curve) : 0;
+          a.turn = ease(a.turn, turn, turning.turnRate(a.turn, turn), frameDt);
+          a.lean = ease(a.lean, r.mounted ? turning.leanFor(vx, r.speed, curve) : 0, turning.LEAN_RATE, frameDt);
+          a.yaw = ease(a.yaw, r.mounted ? turning.yawFor(vx, r.speed) : 0, turning.YAW_RATE, frameDt);
         }
         if (!r.mounted && Math.abs(dHorse) < 30) a.horsePhase += (Math.abs(dHorse) / 2.6) * Math.PI * 2;
         if (r.mounted) a.horsePhase = a.phase;

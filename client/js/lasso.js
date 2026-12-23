@@ -105,8 +105,8 @@ export class Lassos {
   }
 
   /// Draws the lassos among `entities`, thrown by `riders`; `dt`: seconds of
-  /// the game since the last frame. `world` (the renderer) has at, placeObject
-  /// and blob. Where one ends (a catch, a miss or a shield) it is pulled back.
+  /// the game since the last frame. `world` (the renderer) has at, placeObject,
+  /// blob and leanOf. Where one ends (a catch, a miss or a shield) it is pulled back.
   draw(entities, riders, dt, world) {
     this.time += dt;
     const flying = new Set();
@@ -133,8 +133,9 @@ export class Lassos {
   /// One lasso, thrown by `rider` (undefined: out of view, its rope comes from
   /// behind), `back` (0-1) of the way back to the hand.
   place(l, rider, back, world) {
+    const aside = rider && HAND_SIDE + Math.sin(world.leanOf(rider.id)) * HAND_UP;
     const hand = rider
-      ? { s: rider.s, x: rider.x + HAND_SIDE, up: rider.mounted ? rider.height + HAND_UP : FALLEN_UP }
+      ? { s: rider.s, x: rider.x + aside, up: rider.mounted ? rider.height + HAND_UP : FALLEN_UP }
       : { s: l.drawnS - UNSEEN, x: l.x, up: LOOP_UP };
     const s = lerp(l.drawnS, hand.s, back);
     const x = lerp(l.x, hand.x, back);

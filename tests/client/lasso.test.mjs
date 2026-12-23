@@ -25,6 +25,7 @@ function scene() {
       return p;
     },
     blob() { this.shadows++; },
+    leanOf: () => 0,
   };
   const rider = { id: 7, s: 10, x: 1, height: 0, mounted: true };
   const flying = (s) => [{ id: 1, kind: LASSO, s, x: 2, owner: 7 }, { id: 2, kind: 0, s: 5, x: 0, owner: 7 }];

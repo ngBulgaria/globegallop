@@ -8,8 +8,15 @@
 export const LEAN_SCALE = 0.08;
 export const LEAN_MAX = 0.05;
 export const LEAN_RATE = 3; // 1/s: how fast the lean follows the bend
-/// Sideways the camera follows the player at this rate (1/s; 0.2 s behind).
-export const SIDE_RATE = 5;
+/// Your own steering adds at most this much (rad, 1.5°, at a gallop), and
+/// together they never lean more than LEAN_ALL (4°): enough to feel the turn,
+/// not to get sick from it (M41 A).
+export const STEER_LEAN = 0.026;
+export const LEAN_ALL = 0.07;
+/// Sideways the camera follows the player at this rate (1/s; 0.25 s behind;
+/// M41 A: was 5), and where it looks at this one (was at once).
+export const SIDE_RATE = 4;
+export const LOOK_RATE = 8;
 /// At top speed the view is SPEED_FOV degrees wider (from half of top speed,
 /// eased), changing at SPEED_FOV_RATE 1/s (M37: was 3, more of a rush now).
 export const SPEED_FOV = 6.5;
@@ -20,6 +27,13 @@ const G = 9.81;
 /// positive: turning right) at `speed` m/s.
 export function bendLean(curve, speed) {
   return Math.max(-LEAN_MAX, Math.min(LEAN_MAX, ((curve * speed * speed) / G) * LEAN_SCALE));
+}
+
+/// The camera's roll with the player's own steering in it (`steering` -1 to 1)
+/// at `speed` with a top speed of `top`.
+export function rideLean(curve, speed, steering, top) {
+  const lean = bendLean(curve, speed) + STEER_LEAN * steering * Math.min(1, speed / top);
+  return Math.max(-LEAN_ALL, Math.min(LEAN_ALL, lean));
 }
 
 /// 0-1: how much wider the view is at `speed` with a top speed of `top`.
