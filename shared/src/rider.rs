@@ -215,6 +215,9 @@ pub struct Rider {
     pub brake_level: f32,
     /// Seconds the brake level still holds before creeping back.
     pub brake_hold: f32,
+    /// Sideways speed, m/s (positive: right): builds up and settles (M41 B,
+    /// see [`steer_response`]).
+    pub side_speed: f32,
 }
 
 /// Bits of [`Rider::effects`].
@@ -260,6 +263,19 @@ pub struct StepOutcome {
 /// Sideways steering speed at full lock, m/s.
 pub fn steer_rate(speed: f32) -> f32 {
     STEER_BASE + STEER_PER_SPEED * speed
+}
+
+/// How fast the sideways speed follows what steering and the bend ask for
+/// at `speed`, 1/s: a slow horse turns more nimbly.
+pub fn steer_response(speed: f32) -> f32 {
+    let gallop = (speed / GALLOP_SPEED).min(1.0);
+    STEER_RESPONSE_SLOW + (STEER_RESPONSE_GALLOP - STEER_RESPONSE_SLOW) * gallop
+}
+
+/// How far to the side full steering surely gets a rider at `speed` within
+/// the next `ahead` metres, the turn building up first.
+pub fn steer_reach(speed: f32, ahead: f32) -> f32 {
+    steer_rate(speed) * (ahead / speed.max(1.0) - 1.0 / steer_response(speed)).max(0.0)
 }
 
 /// The boost for a good landing after `flight` seconds in the air off a
@@ -316,6 +332,7 @@ impl Rider {
             slingshot: 0.0,
             brake_level: 0.0,
             brake_hold: 0.0,
+            side_speed: 0.0,
         }
     }
 
@@ -451,6 +468,13 @@ impl Rider {
         self.x.abs() > ROAD_EDGE + OFFROAD_FALL_MARGIN
     }
 
+    /// The sideways position it settles at when steering lets go now
+    /// (against a bend: holds it), in ticks of `dt` seconds.
+    pub fn settles_at(&self, dt: f32) -> f32 {
+        let slide = 1.0 / steer_response(self.speed) - dt;
+        self.x + self.side_speed * slide.max(0.0)
+    }
+
     /// Height above the road (jumping or flying off a cliff), metres.
     pub fn height(&self) -> f32 {
         self.lift
@@ -531,6 +555,7 @@ impl Rider {
         self.stumble = 0.0;
         self.brake_level = 0.0;
         self.brake_hold = 0.0;
+        self.side_speed = 0.0;
     }
 
     /// Puts the rider back on a fresh horse at `s`, `x`, trotting. Keeps the
@@ -546,8 +571,10 @@ impl Rider {
         self.held = held;
     }
 
-    /// Moves a mounted rider (and horse) to `s`, `x`, keeping everything else.
+    /// Moves a mounted rider (and horse) to `s`, `x`, riding straight there,
+    /// keeping everything else.
     pub fn teleport(&mut self, s: f64, x: f32) {
+        self.side_speed = 0.0;
         self.s = s;
         self.x = x;
         self.horse_s = s;
@@ -717,8 +744,15 @@ impl Rider {
             }
         };
         let was_safe = !self.past_fall_line();
-        self.x = (self.x + (steering * steer_rate(self.speed) - drift) * dt)
-            .clamp(-FIELD_HALF_WIDTH, FIELD_HALF_WIDTH);
+        // It takes the horse a moment (M41 B), in the air too: a jump keeps
+        // going the way it was turning.
+        let asked = steering * steer_rate(self.speed) - drift;
+        self.side_speed += (asked - self.side_speed) * (steer_response(self.speed) * dt).min(1.0);
+        self.x += self.side_speed * dt;
+        if self.x.abs() > FIELD_HALF_WIDTH {
+            self.x = self.x.clamp(-FIELD_HALF_WIDTH, FIELD_HALF_WIDTH);
+            self.side_speed = 0.0;
+        }
 
         let (from, from_x) = (self.s, self.x);
         self.advance(self.speed * dt);
@@ -1336,31 +1370,169 @@ mod tests {
         assert!((alone.speed - ACCELERATION).abs() < 1e-3);
     }
 
+    /// Holding a key to one side (-1 or 1), or none (0).
+    fn key(side: i8) -> Input {
+        Input {
+            steer: side * 127,
+            ..Default::default()
+        }
+    }
+
+    fn at_a_gallop(x: f32) -> Rider {
+        let mut r = Rider::new(1, 100.0, x);
+        r.speed = GALLOP_SPEED;
+        r
+    }
+
     #[test]
-    fn every_bend_can_be_held_at_full_gallop_rain_included() {
-        // The sideways sum of `Rider::step`, steering for the middle of the
-        // road as hard as it takes, over the lap tracks of many seeds.
-        let v = GALLOP_SPEED;
-        for seed in 1..=100u64 {
-            let w = World::laps(seed * 7919, 1);
-            let (mut s, mut x, mut wet) = (0.0f64, 0.0f32, false);
-            while s < 3000.0 {
-                let (push, grip) = if w.rain_at(s) {
-                    wet = true;
-                    (RAIN_DRIFT, RAIN_GRIP)
-                } else {
-                    (1.0, 1.0)
-                };
-                let push = v * v * w.curve_at(s) * CURVE_DRIFT * push;
-                let grip = steer_rate(v) * grip;
-                x += (((push - x / DT) / grip).clamp(-1.0, 1.0) * grip - push) * DT;
-                assert!(
-                    x.abs() < crate::world::ROAD_HALF_WIDTH,
-                    "seed {seed}: off the road at {s:.0} m (rain so far: {wet})"
-                );
-                s += (v * DT) as f64;
+    fn a_turn_builds_up_and_settles() {
+        let w = straight_world(4000);
+        let mut r = at_a_gallop(0.0);
+        let full = steer_rate(GALLOP_SPEED);
+        r.step(&key(1), 1.0, &NONE, &w, DT);
+        assert!(r.x > 0.1, "it answers in the tick of the press: {}", r.x);
+        assert!(r.side_speed < full * 0.5, "but not all at once");
+        let mut before = r.side_speed;
+        for _ in 0..7 {
+            r.step(&key(1), 1.0, &NONE, &w, DT);
+            assert!(r.side_speed > before && r.side_speed < full);
+            before = r.side_speed;
+        }
+        assert!(r.side_speed > full * 0.95, "all of it in 0.4 s");
+        // Let go: it straightens up, without swinging back.
+        let rest = r.settles_at(DT);
+        for _ in 0..20 {
+            let x = r.x;
+            r.step(&key(0), 1.0, &NONE, &w, DT);
+            assert!(r.x >= x);
+        }
+        assert!(r.side_speed < 0.01 * full);
+        assert!((r.x - rest).abs() < 0.01, "{} where {rest} was said", r.x);
+        // Slowly it turns more nimbly: a greater share of its turn at once.
+        let mut slow = Rider::new(1, 100.0, 0.0);
+        slow.speed = TROT_SPEED;
+        slow.hold_pace(TROT_SPEED);
+        slow.step(&key(1), 1.0, &NONE, &w, DT);
+        assert!(slow.side_speed > 0.55 * steer_rate(TROT_SPEED));
+    }
+
+    #[test]
+    fn a_tap_moves_it_as_far_as_its_length_and_a_hold_goes_on() {
+        let w = straight_world(4000);
+        let full = steer_rate(GALLOP_SPEED);
+        let ride = |held: usize| {
+            let mut r = at_a_gallop(0.0);
+            for t in 0..40 {
+                r.step(&key((t < held) as i8), 1.0, &NONE, &w, DT);
+            }
+            r.x
+        };
+        for ticks in [1, 2, 4, 8] {
+            let far = full * DT * ticks as f32;
+            assert!((ride(ticks) - far).abs() < 0.02, "{ticks} ticks");
+        }
+        // Dodging from dead centre of a rock (1.1 m) takes a quarter of a
+        // second, one tick more than a horse that turned at once.
+        let mut r = at_a_gallop(0.0);
+        run(&mut r, key(1), &w, 0.25);
+        assert!(r.x > 1.1, "{}", r.x);
+    }
+
+    #[test]
+    fn steer_reach_never_promises_too_much() {
+        let w = straight_world(4000);
+        for speed in [WALK_SPEED, TROT_SPEED, CANTER_SPEED, GALLOP_SPEED] {
+            let mut r = Rider::new(1, 100.0, 0.0);
+            r.speed = speed;
+            r.hold_pace(speed);
+            for _ in 0..12 {
+                r.step(&key(1), 1.0, &NONE, &w, DT);
+                let reach = steer_reach(speed, (r.s - 100.0) as f32);
+                assert!(r.x >= reach - 1e-3, "{speed} m/s: {} < {reach}", r.x);
+                assert!(r.x < reach + 0.6);
             }
         }
+    }
+
+    #[test]
+    fn a_jump_keeps_going_the_way_it_was_turning() {
+        let w = straight_world(4000);
+        let mut r = at_a_gallop(0.0);
+        run(&mut r, key(1), &w, 0.5);
+        let turning = r.side_speed;
+        r.step(&press(Input::JUMP), 1.0, &NONE, &w, DT);
+        assert!(r.airborne && r.side_speed > turning * 0.5);
+        // Then the weak steering of the air is all there is.
+        let mut held = at_a_gallop(0.0);
+        held.step(&press(Input::JUMP), 1.0, &NONE, &w, DT);
+        run(&mut held, key(1), &w, JUMP_AIRTIME - 0.1);
+        assert!(held.airborne);
+        assert!(held.side_speed <= steer_rate(GALLOP_SPEED) * AIR_STEER);
+    }
+
+    #[test]
+    fn a_fall_a_fresh_horse_a_move_and_the_field_edge_end_a_turn() {
+        let w = straight_world(4000);
+        let mut turning = at_a_gallop(0.0);
+        run(&mut turning, key(1), &w, 0.5);
+        assert!(turning.side_speed > 6.0);
+        let mut fell = turning.clone();
+        fell.knock_off();
+        assert_eq!(fell.side_speed, 0.0);
+        run(&mut fell, key(1), &w, 2.0);
+        assert_eq!(fell.side_speed, 0.0, "running back to the horse");
+        let mut fresh = turning.clone();
+        fresh.respawn(0.0, 0.0);
+        let mut moved = turning.clone();
+        moved.teleport(0.0, 0.0);
+        assert_eq!((fresh.side_speed, moved.side_speed), (0.0, 0.0));
+        let mut out = Rider::new(1, 100.0, FIELD_HALF_WIDTH - 0.1);
+        out.speed = WALK_SPEED;
+        run(&mut out, key(1), &w, 1.0);
+        assert_eq!((out.x, out.side_speed), (FIELD_HALF_WIDTH, 0.0));
+    }
+
+    #[test]
+    fn every_bend_can_be_held_at_full_gallop_rain_included() {
+        // The real rules over the bends and the rain of many lap tracks
+        // (without what lies on them), ridden like a person: two keys, and
+        // seeing where the horse is 0.2 s late.
+        let mut widest = 0.0f32;
+        for seed in 1..=100u64 {
+            let track = World::laps(seed * 7919, 1);
+            let at = |i: usize| i as f64 * 5.0;
+            let segments = (0..600).map(|i| Segment {
+                curve: track.curve_at(at(i)),
+                height: 0.0,
+            });
+            let wet = (0..600).filter(|&i| track.rain_at(at(i) + 2.5));
+            let rain = wet.map(|i| crate::hazards::Rain {
+                s: at(i),
+                length: 5.0,
+            });
+            let w =
+                World::from_segments(segments.collect()).with_hazards(crate::hazards::Hazards {
+                    rain: rain.collect(),
+                    ..Default::default()
+                });
+            let mut r = Rider::new(1, 0.0, 0.0);
+            r.speed = GALLOP_SPEED;
+            let mut seen = std::collections::VecDeque::from([(0.0, 0.0); 4]);
+            while r.s < 2990.0 {
+                let (x, side) = seen.pop_front().unwrap();
+                let aim: f32 = x + side * 0.35;
+                let side = if aim.abs() < 0.9 { 0.0 } else { -aim.signum() };
+                r.step(&key(side as i8), 1.0, &NONE, &w, DT);
+                seen.push_back((r.x, r.side_speed));
+                widest = widest.max(r.x.abs());
+                assert!(
+                    r.on_road() && r.speed == GALLOP_SPEED,
+                    "seed {seed}: off the road at {:.0} m",
+                    r.s
+                );
+            }
+        }
+        assert!(widest > 1.0 && widest < 5.5, "swung {widest} m wide");
     }
 
     #[test]

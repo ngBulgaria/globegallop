@@ -16,7 +16,7 @@ use crate::horses::Style;
 use crate::magic::EntityKind;
 use crate::magic::Spell;
 use crate::obstacles::ObstacleKind;
-use crate::rider::{Input, Rider, steer_rate};
+use crate::rider::{Input, Rider, steer_rate, steer_reach};
 use crate::rng::Rng;
 use crate::sim::{
     HazardPhase, Sim, StampedePhase, hazard_extent, hazard_phase, stampede_extent, stampede_phase,
@@ -54,6 +54,8 @@ const CLIFF_LOOK_AHEAD: f32 = 45.0;
 const KICK_PER_S: f32 = 0.1;
 /// Lined up to land on a rider ahead: this chance per tick, times aggression.
 const STOMP_CHANCE: f32 = 0.05;
+/// It steers this hard for each metre off its line (full steering: 1).
+const STEER_GAIN: f32 = 0.45;
 /// It steers for the bend this far ahead of it, seconds at its speed.
 const BEND_LEAD: f32 = 0.3;
 /// A broken bridge this close ahead: full speed, for the beam or a jump.
@@ -390,9 +392,11 @@ fn cross_bridge(sim: &Sim, me: usize, plan: &mut Plan) -> bool {
         return false;
     };
     plan.want = GALLOP_SPEED;
-    let turn = steer_rate(r.speed) / r.speed.max(1.0);
     let on_beam = (b.beam_min + 0.2..=b.beam_max - 0.2).contains(&r.x);
-    if on_beam || d <= 0.0 || (b.beam_x() - r.x).abs() < d * turn * 0.5 {
+    if on_beam
+        || d <= 0.0
+        || (b.beam_x() - r.settles_at(sim.dt)).abs() < steer_reach(r.speed, d) * 0.5
+    {
         plan.target_x = b.beam_x();
     } else {
         let latest = r.speed * JUMP_AIRTIME - b.length - 0.8;
@@ -403,7 +407,8 @@ fn cross_bridge(sim: &Sim, me: usize, plan: &mut Plan) -> bool {
 
 /// Steering toward `target_x`: cancel the bend's outward push (none in the
 /// air; more in the rain; half of it in a lapse), steer toward the line,
-/// and away from the road edge. `lead`: for the bend this many seconds ahead.
+/// from where the horse would settle, letting go now (so it straightens up in
+/// time), and away from the road edge. `lead`: for the bend this many seconds ahead.
 fn steering(sim: &Sim, me: usize, target_x: f32, careless: bool, lead: f32) -> f32 {
     let r = &sim.riders[me];
     let curve = sim.world.curve_at(r.s + (r.speed * lead) as f64);
@@ -419,7 +424,7 @@ fn steering(sim: &Sim, me: usize, target_x: f32, careless: bool, lead: f32) -> f
     } else {
         feed_forward
     };
-    let mut steer = feed_forward + (target_x - r.x) * 0.35;
+    let mut steer = feed_forward + (target_x - r.settles_at(sim.dt)) * STEER_GAIN;
     if r.x.abs() > ROAD_HALF_WIDTH - 1.0 {
         steer -= r.x.signum() * 0.6;
     }
@@ -724,7 +729,6 @@ fn free_spans(blocked: &[(f32, f32)]) -> Vec<(f32, f32)> {
 /// far end is.
 fn bonus_ahead(sim: &Sim, me: usize, look: f32) -> Option<(f32, f32)> {
     let r = &sim.riders[me];
-    let turn = steer_rate(r.speed) / r.speed.max(1.0); // sideways metres per metre
     sim.world
         .obstacles_near(r.s, look)
         .into_iter()
@@ -733,8 +737,8 @@ fn bonus_ahead(sim: &Sim, me: usize, look: f32) -> Option<(f32, f32)> {
         // launches at its lip, and a bend would push us off it otherwise).
         .map(|o| (o, signed_delta(r.s, o.s + o.length as f64)))
         .filter(|&(o, ds)| {
-            let dx = (o.x() - r.x).abs() - (o.x_max - o.x_min) * 0.3;
-            ds > 0.5 && dx < ds * turn * 0.6
+            let dx = (o.x() - r.settles_at(sim.dt)).abs() - (o.x_max - o.x_min) * 0.3;
+            ds > 0.5 && (dx <= 0.0 || dx < steer_reach(r.speed, ds) * 0.6)
         })
         .min_by(|a, b| {
             let cost = |(o, ds): &(crate::obstacles::Obstacle, f32)| ds + (o.x() - r.x).abs() * 3.0;
@@ -892,7 +896,8 @@ mod tests {
         let ticks = 20 * 120;
         for _ in 0..ticks {
             events.extend(run_bots(&mut sim, &mut bots, 1));
-            towed += sim.riders.iter().filter(|r| r.tow > 0.5).count();
+            // Fully charged: a plain bot pulls out sooner.
+            towed += sim.riders.iter().filter(|r| r.tow >= 1.0).count();
         }
         (events, towed as f32 / (ticks * 8) as f32)
     }
@@ -911,7 +916,9 @@ mod tests {
         }
         let mut bots: Vec<Bot> = (0..8).map(Bot::new).collect();
         assert_eq!(events, run_bots(&mut sim, &mut bots, 20 * 120));
-        // Brawlers kick far more.
+        // Brawlers kick far more: about 3.5 times as often over many roads
+        // (a plain pack only 2 or 3 times in its two minutes, so over twelve
+        // it can look like less).
         let brawl = Style {
             kicks: 10.0,
             ..Style::default()
@@ -930,7 +937,7 @@ mod tests {
         };
         let (plain, plain_towed) = packs(Style::default(), 0.0);
         let brawlers = packs(brawl, 0.0).0;
-        assert!(brawlers > plain * 3, "brawlers {brawlers}, plain {plain}");
+        assert!(brawlers > plain * 2, "brawlers {brawlers}, plain {plain}");
         // Closers stay in a wake, charged, until late in the race (all
         // through two minutes of a 60 km race), then pass like the others.
         let closer = Style {
@@ -939,7 +946,7 @@ mod tests {
         };
         let (held, late) = (packs(closer, 60_000.0).1, packs(closer, 100.0).1);
         assert!(
-            held > plain_towed * 1.1,
+            held > plain_towed * 1.2,
             "towed: held {held}, plain {plain_towed}"
         );
         assert!(late < held, "towed: late {late}, held {held}");

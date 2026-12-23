@@ -55,6 +55,13 @@ pub const FIELD_HALF_WIDTH: f32 = ROAD_HALF_WIDTH + 8.0;
 /// Sideways steering speed at full lock is `STEER_BASE + STEER_PER_SPEED * speed`.
 pub const STEER_BASE: f32 = 3.0;
 pub const STEER_PER_SPEED: f32 = 0.15;
+/// A horse has weight (M41 B, a player: turning felt like sliding; was at
+/// once): its sideways speed goes this share of the way to what steering and
+/// the bend ask for per second, less at a gallop than standing still (in
+/// between, evenly). Steering against a bend is one ask, so bends need no
+/// more steering than before, and a tap still moves it just as far.
+pub const STEER_RESPONSE_SLOW: f32 = 14.0;
+pub const STEER_RESPONSE_GALLOP: f32 = 8.0;
 
 // ---- Falling, running back, respawning ---------------------------------------
 

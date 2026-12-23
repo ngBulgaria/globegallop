@@ -23,12 +23,14 @@ const YAW_MAX = 0.6;
 /// How fast the picture follows (1/s): first the horse's neck and the rider
 /// (TURN; back again more gently, SETTLE, or they'd twitch with every tap),
 /// then the horse's heading and its lean.
+/// The game itself lets a turn build up (M41 B), so those two only smooth
+/// its ticks.
 export const TURN_RATE = 20;
 export const SETTLE_RATE = 8;
 /// With nobody steering they still look this much of the way into a bend.
 const BEND_LOOK = 0.6;
-export const YAW_RATE = 10;
-export const LEAN_RATE = 8;
+export const YAW_RATE = 20;
+export const LEAN_RATE = 16;
 
 const clamp = (v, most) => Math.max(-most, Math.min(most, v));
 

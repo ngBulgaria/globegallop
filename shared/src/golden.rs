@@ -18,11 +18,11 @@
 //! rides ([`RIDING`]): a recording made under another one is not shown.
 
 /// The pinned fingerprint of `replay`.
-const GOLDEN: u64 = 0xdfa4_6804_251e_5166;
+const GOLDEN: u64 = 0x4793_aefc_aaa1_de34;
 /// The pinned fingerprint of `race_replay`.
-const GOLDEN_RACE: u64 = 0x7068_9314_491a_c07e;
+const GOLDEN_RACE: u64 = 0xf4b9_2c92_eed1_7064;
 /// The pinned fingerprint of `featured_race`.
-const GOLDEN_FEATURED: u64 = 0x7084_05d1_eedf_8aa6;
+const GOLDEN_FEATURED: u64 = 0x561c_abf3_d89a_423c;
 
 /// How this game rides: any change to it changes this number.
 pub const RIDING: u64 = GOLDEN ^ GOLDEN_RACE.rotate_left(21) ^ GOLDEN_FEATURED.rotate_left(42);

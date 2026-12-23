@@ -104,6 +104,21 @@ test("a press shows in the first frame, the body follows, at any frame rate", ()
     return v;
   };
   assert.ok(after(turning.TURN_RATE, 1 / 60, 60) > 0.25, "neck and rider");
-  assert.ok(after(turning.LEAN_RATE, 0.15, 60) > 0.65, "the body within 0.15 s");
   close(after(turning.LEAN_RATE, 0.5, 30), after(turning.LEAN_RATE, 0.5, 120), "30 or 120 fps");
+});
+
+test("the body leans into a press as the game builds up the turn (M41 B)", () => {
+  const rules = readFileSync(new URL("../../shared/src/tuning.rs", import.meta.url), "utf8");
+  const gallop = Number(/const STEER_RESPONSE_GALLOP: f32 = ([\d.]+);/.exec(rules)[1]);
+  let [vx, lean, yaw] = [0, 0, 0];
+  const at = {};
+  for (let frame = 1; frame <= 30; frame++) {
+    if (frame % 3 === 1) vx += (FULL - vx) * gallop * 0.05; // a tick every third frame at 60 fps
+    lean = ease(lean, leanFor(vx, TOP, 0), turning.LEAN_RATE, 1 / 60);
+    yaw = ease(yaw, yawFor(vx, TOP), turning.YAW_RATE, 1 / 60);
+    at[frame] = lean / leanFor(FULL, TOP, 0);
+  }
+  assert.ok(at[3] > 0.1 && at[3] < 0.5, `a start within the first tick: ${at[3]}`);
+  assert.ok(at[15] > 0.7, `most of it in a quarter of a second: ${at[15]}`);
+  assert.ok(at[30] > 0.97 && yaw / yawFor(FULL, TOP) > 0.97, "all of it in half a second");
 });
