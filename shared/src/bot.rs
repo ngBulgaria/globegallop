@@ -30,9 +30,9 @@ use crate::tuning::{
 };
 use crate::world::{ROAD_HALF_WIDTH, signed_delta};
 
-/// Bots fire a held rocket at a rider at most this far ahead (metres): the
-/// closer, the likelier the hit.
-const BOT_ROCKET_RANGE: f32 = 30.0;
+/// Bots throw a held lasso at a rider at most this far ahead (metres), well
+/// short of its range: they aren't out to pull everyone down from afar.
+const BOT_LASSO_RANGE: f32 = 30.0;
 
 /// Bots tuck in exactly behind a rider up to `BOT_DRAFT_LOOK` ahead (in
 /// their line, where the wake is strongest) and pull out `PASS_GAP` metres
@@ -314,8 +314,8 @@ impl Bot {
 
     /// Casts the held spell when it helps: Shield with a rider close
     /// alongside, Thunder with a rider close by, Wind when far behind, Vine
-    /// with a rider close behind in our line, Rocket with a rider ahead
-    /// within [`BOT_ROCKET_RANGE`]. Anything held for
+    /// with a rider close behind in our line, Lasso with a rider ahead
+    /// within [`BOT_LASSO_RANGE`]. Anything held for
     /// [`BOT_HOLD_AT_MOST`] is cast anyway (weak bots soon, at random).
     fn decide_magic(&mut self, sim: &Sim, me: usize) -> bool {
         let r = &sim.riders[me];
@@ -338,10 +338,9 @@ impl Bot {
             Spell::Thunder => !r.thunder && near(8.0, -8.0, 4.0),
             Spell::Wind => sim.gaps(me).0.is_some_and(|ahead| ahead > 60.0),
             Spell::Vine => near(-3.0, -25.0, 2.5),
-            // Closer is likelier to hit.
-            Spell::Rocket => sim
-                .rocket_target(me)
-                .is_some_and(|(_, d)| d <= BOT_ROCKET_RANGE),
+            Spell::Lasso => sim
+                .lasso_target(me)
+                .is_some_and(|(_, d)| d <= BOT_LASSO_RANGE),
         };
         let chance = (self.at(BOT_CAST_CHANCE) * self.style.cast).min(1.0);
         let cast = (useful && self.rng.chance(chance)) || self.held_for > self.at(BOT_HOLD_AT_MOST);
@@ -1049,13 +1048,13 @@ mod tests {
                 .count();
             assert!(casts >= 1, "nobody cast {spell:?}");
         }
-        // Their rockets got somewhere: a hit or a miss.
+        // Their lassos got somewhere: a catch or a miss.
         assert!(events.iter().any(|e| matches!(
             e,
             Event::Unseat {
-                how: UnseatHow::Rocket,
+                how: UnseatHow::Lasso,
                 ..
-            } | Event::RocketMissed { .. }
+            } | Event::LassoMissed { .. }
         )));
     }
 

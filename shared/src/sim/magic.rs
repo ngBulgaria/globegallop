@@ -1,21 +1,21 @@
-//! Magic in the sim: spell standing, orbs picked up, Fire Rockets flying and hitting, vines.
+//! Magic in the sim: spell standing, orbs picked up, lassos flying and catching, vines.
 
 use super::{Event, Sim, UnseatHow};
-use crate::magic::{Entity, EntityKind, Spell, Standing, pick_spell, rocket_chance, rocket_target};
+use crate::magic::{Entity, EntityKind, Spell, Standing, lasso_chance, lasso_target, pick_spell};
 use crate::rider::Input;
 use crate::tuning::*;
 use crate::world::{passed, signed_delta};
 
-/// Where a Fire Rocket is headed: at a rider (`None`: nobody was ahead in
-/// range, so it flies straight on and hits nothing).
+/// Where a lasso is headed: at a rider (`None`: nobody was ahead in
+/// range, so it flies straight on and catches nothing).
 #[derive(Debug, Clone, Copy)]
 pub(super) struct Flight {
     pub(super) target: Option<u32>,
     pub(super) miss: f32,
 }
 
-/// Mixed into a rider's roll for their rocket's hit and miss side.
-const ROCKET_SALT: u64 = 0x0F1E_5EED_2C4E;
+/// Mixed into a rider's roll for their lasso's catch and miss side.
+const LASSO_SALT: u64 = 0x0F1E_5EED_2C4E;
 
 impl Sim {
     /// How rider `i`'s situation weighs the spell they get: the top streak
@@ -42,10 +42,10 @@ impl Sim {
         !self.orb_timers.contains_key(&id)
     }
 
-    /// The rider (index) a Fire Rocket from rider `i` would go at now, and
+    /// The rider (index) a lasso from rider `i` would go at now, and
     /// how far ahead: the nearest mounted rider on the ground ahead within
-    /// [`ROCKET_RANGE`] (see [`rocket_target`]).
-    pub fn rocket_target(&self, i: usize) -> Option<(usize, f32)> {
+    /// [`LASSO_RANGE`] (see [`lasso_target`]).
+    pub fn lasso_target(&self, i: usize) -> Option<(usize, f32)> {
         let me = &self.riders[i];
         let targets = self
             .riders
@@ -53,47 +53,50 @@ impl Sim {
             .enumerate()
             .filter(|&(j, o)| j != i && o.is_grounded_rider())
             .map(|(j, o)| (j as u32, o.s));
-        rocket_target(me.s, targets).map(|(j, d)| (j as usize, d))
+        lasso_target(me.s, targets).map(|(j, d)| (j as usize, d))
     }
 
-    /// Rider `i` fires a rocket at `aim` (rider `j`, `distance` metres
-    /// ahead): hit or miss is rolled now (by the distance, see
-    /// [`rocket_chance`]); a miss flies past to a random side. With nobody
-    /// to aim at it flies straight on.
-    pub(super) fn fire_rocket(&mut self, i: usize, aim: Option<(usize, f32)>) {
+    /// Rider `i` throws a lasso at `aim` (rider `j`, `distance` metres
+    /// ahead): catch or miss is rolled now (by the distance, see
+    /// [`lasso_chance`]); a miss flies past to a random side. With nobody
+    /// to aim at it flies straight on, as far as a lasso reaches.
+    pub(super) fn throw_lasso(&mut self, i: usize, aim: Option<(usize, f32)>) {
         let r = &self.riders[i];
-        let mut roll = self.roll(r.id, ROCKET_SALT);
-        let hit = aim.is_some_and(|(_, distance)| roll.next_f32() < rocket_chance(distance));
+        let mut roll = self.roll(r.id, LASSO_SALT);
+        let hit = aim.is_some_and(|(_, distance)| roll.next_f32() < lasso_chance(distance));
         let side = if roll.chance(0.5) { 1.0 } else { -1.0 };
         let id = self.next_entity_id;
         self.next_entity_id = self.next_entity_id.wrapping_add(1);
         self.entities.push(Entity {
             id,
-            kind: EntityKind::Rocket,
+            kind: EntityKind::Lasso,
             s: r.s,
             x: r.x,
-            ttl: ROCKET_TTL,
+            ttl: match aim {
+                Some(_) => LASSO_TTL,
+                None => LASSO_RANGE / LASSO_SPEED,
+            },
             owner: r.id,
         });
-        let miss = if hit { 0.0 } else { side * ROCKET_MISS_OFFSET };
+        let miss = if hit { 0.0 } else { side * LASSO_MISS_OFFSET };
         let target = aim.map(|(j, _)| self.riders[j].id);
-        self.rockets.insert(id, Flight { target, miss });
+        self.lassos.insert(id, Flight { target, miss });
     }
 
-    /// Rockets fly on, homing on their target (or the spot beside it, for a
-    /// miss). Reaching it, a hit knocks the target off (a shield stops it)
-    /// unless they are in the air or already down by then. A rocket fired
+    /// Lassos fly on, homing on their target (or the spot beside it, for a
+    /// miss). Reaching it, a catch pulls the target off (a shield stops it)
+    /// unless they are in the air or already down by then. A lasso thrown
     /// with nobody ahead flies straight on until it is spent.
-    pub(super) fn step_rockets(&mut self, events: &mut Vec<Event>) {
-        let step = ROCKET_SPEED * self.dt;
+    pub(super) fn step_lassos(&mut self, events: &mut Vec<Event>) {
+        let step = LASSO_SPEED * self.dt;
         let mut arrived = Vec::new();
         let mut gone = Vec::new();
         for e in self.entities.iter_mut() {
-            if e.kind != EntityKind::Rocket {
+            if e.kind != EntityKind::Lasso {
                 continue;
             }
             e.ttl -= self.dt;
-            let Some(f) = self.rockets.get(&e.id).copied() else {
+            let Some(f) = self.lassos.get(&e.id).copied() else {
                 gone.push(e.id);
                 continue;
             };
@@ -119,7 +122,7 @@ impl Sim {
                 e.s += step as f64;
                 if e.ttl <= 0.0 {
                     gone.push(e.id);
-                    events.push(Event::RocketMissed {
+                    events.push(Event::LassoMissed {
                         rider: target,
                         by: e.owner,
                     });
@@ -127,18 +130,18 @@ impl Sim {
             }
         }
         self.entities
-            .retain(|e| e.kind != EntityKind::Rocket || !gone.contains(&e.id));
+            .retain(|e| e.kind != EntityKind::Lasso || !gone.contains(&e.id));
         for id in gone {
-            self.rockets.remove(&id);
+            self.lassos.remove(&id);
         }
         for (owner, target, miss) in arrived {
             let j = self.index_of(target);
             let i = self.index_of(owner);
             match (i, j) {
                 (Some(i), Some(j)) if miss == 0.0 && self.riders[j].is_grounded_rider() => {
-                    self.unseat(i, j, UnseatHow::Rocket, false, events);
+                    self.unseat(i, j, UnseatHow::Lasso, false, events);
                 }
-                _ => events.push(Event::RocketMissed {
+                _ => events.push(Event::LassoMissed {
                     rider: target,
                     by: owner,
                 }),
@@ -222,15 +225,15 @@ impl Sim {
         self.orb_timers.keys().copied()
     }
 
-    /// Phase 0: for each rider casting a held Fire Rocket this tick, whom it
-    /// goes at and how far ahead (`None`: nobody in range, or no rocket),
+    /// Phase 0: for each rider casting a held lasso this tick, whom it
+    /// goes at and how far ahead (`None`: nobody in range, or no lasso),
     /// from positions before anyone moves.
-    pub(super) fn rocket_aims(&self, inputs: &[Input]) -> Vec<Option<(usize, f32)>> {
+    pub(super) fn lasso_aims(&self, inputs: &[Input]) -> Vec<Option<(usize, f32)>> {
         (0..self.riders.len())
             .map(|i| {
                 let r = &self.riders[i];
-                if inputs[i].pressed(Input::MAGIC) && r.held == Some(Spell::Rocket) {
-                    self.rocket_target(i)
+                if inputs[i].pressed(Input::MAGIC) && r.held == Some(Spell::Lasso) {
+                    self.lasso_target(i)
                 } else {
                     None
                 }
@@ -255,11 +258,11 @@ impl Sim {
         }
     }
 
-    /// Phase 7: riders who cast a Fire Rocket fire it at the rider aimed at
+    /// Phase 7: riders who cast a lasso throw it at the rider aimed at
     /// in phase 0 (or at nobody: straight on).
-    pub(super) fn fire_rockets(&mut self, casters: &[usize], rocket_at: &[Option<(usize, f32)>]) {
+    pub(super) fn throw_lassos(&mut self, casters: &[usize], lasso_at: &[Option<(usize, f32)>]) {
         for &i in casters {
-            self.fire_rocket(i, rocket_at[i]);
+            self.throw_lasso(i, lasso_at[i]);
         }
     }
 }

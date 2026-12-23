@@ -15,7 +15,8 @@ import { Dust } from "./dust.js";
 import { Downfall } from "./downfall.js";
 import { Birds, dropLife, lifeMaterials, lifeMeshes, smokeScale } from "./life.js";
 import { IN_MUD, IN_SAND, IN_SNOW, Prints } from "./prints.js";
-import { Auras, BUBBLE_UP, burst, explode, trail } from "./effects.js";
+import { Auras, BUBBLE_UP, burst } from "./effects.js";
+import { Lassos } from "./lasso.js";
 import { Glow } from "./glow.js";
 import { BillboardArt } from "./billboards.js";
 import { MeshBuilder, OBJECTS, RAMP } from "./scenery.js";
@@ -77,7 +78,6 @@ const BOULDER_FROM = 9; // m beyond the road edge, on the site's side
 // Entity kinds and phases, as Game.entities() gives them.
 const ENTITY_TREE = 1;
 const ENTITY_BOULDER = 2;
-const ENTITY_ROCKET = 3;
 const ENTITY_STAMPEDE = 4;
 // Herds of cattle (M23): only drawn once they charge, out of nowhere (user,
 // 2026-12-12); rows along the road and the room each head takes across;
@@ -88,11 +88,6 @@ const HERD_COL_GAP = 2.1;
 const HERD_ENTER = 1.2;
 const HERD_FROM = 14;
 const PHASE_GONE = 2;
-/// Fire Rocket flight speed (m/s), as `ROCKET_SPEED` in shared/src/tuning.rs:
-/// rockets are moved on by it between the 20 Hz updates.
-const ROCKET_SPEED = 60;
-const ROCKET_UP = 1.6; // m above the road
-const SMOKE_EVERY = 0.03; // s between trail puffs
 const PHASE_FALLING = 0;
 const PHASE_DOWN = 1;
 const MAX_SHADOWS = 256;
@@ -186,6 +181,7 @@ export class Renderer {
     this.dust = new Dust(this.scene); // hoof dust, smoke and fire, 3D (M26 E, M39 D)
     this.downfall = new Downfall(this.scene); // rain, snow and leaves (M39 D)
     this.auras = new Auras(this.scene); // bubbles and bolts round riders (M39 D)
+    this.lassos = new Lassos(this.scene);
     this.prints = new Prints(this.scene); // of hooves, in snow, sand and mud (M39 E)
     this.birds = new Birds(this.scene, m.life.birds);
     this.glow = new Glow(); // bloom and vignette on High (M26 F)
@@ -231,20 +227,18 @@ export class Renderer {
     addEventListener("resize", () => this.resize());
   }
 
-  /// Readies what first shows up in the middle of a ride (a vine, a Fire
-  /// Rocket, a shield; rain and snow are always in the scene): the browser
+  /// Readies what first shows up in the middle of a ride (a vine, a
+  /// lasso, a shield; rain and snow are always in the scene): the browser
   /// prepares a material when it is first drawn, which would hold up that
   /// frame. They stay in the scene, hidden, so `compile` finds them for other
   /// levels too. The horses' shapes, the river and the grass tufts too.
   warmUp() {
     buildModels();
     const vine = this.addVine();
-    const rocket = rocketMesh().mesh;
-    this.scene.add(rocket);
     this.auras.warmUp();
+    this.lassos.warmUp();
     this.compile([this.look]);
     vine.visible = false;
-    rocket.visible = false;
   }
 
   /// Has the browser build the shaders of everything in the scene (and of a
@@ -318,9 +312,7 @@ export class Renderer {
 
   /// Nothing left of the moment before: we are somewhere else.
   clearMoment() {
-    // Rockets still flying just go: no explosion there.
-    for (const { mesh } of this.rockets?.values() ?? []) this.scene.remove(mesh);
-    this.rockets?.clear();
+    this.lassos.clear();
     this.anim = new Map(); // rider id -> animation state
     this.overlay.particles = [];
     this.dust.clear();
@@ -622,7 +614,7 @@ export class Renderer {
     this.drawVines(view.entities ?? []);
     this.drawHazards(view.entities ?? []);
     this.drawStampedes(view.entities ?? [], now);
-    this.drawRockets(view.entities ?? [], now);
+    this.lassos.draw(view.entities ?? [], view.riders, frameDt, this);
     this.blobs.count = this.blobCount;
     this.blobs.instanceMatrix.needsUpdate = true;
 
@@ -1000,38 +992,6 @@ export class Renderer {
     });
   }
 
-  /// Fire Rockets in flight: a small rocket with a flickering flame and a
-  /// smoke trail, moved on between updates; a fireball where one ends.
-  drawRockets(entities, now) {
-    this.rockets ??= new Map(); // id -> { mesh, flame, s, x, at (when s last changed), smokeAt }
-    const seen = new Set();
-    for (const e of entities) {
-      if (e.kind !== ENTITY_ROCKET) continue;
-      seen.add(e.id);
-      let r = this.rockets.get(e.id);
-      if (!r) {
-        r = { ...rocketMesh(), s: e.s, x: e.x, at: now, smokeAt: 0 };
-        this.scene.add(r.mesh);
-        this.rockets.set(e.id, r);
-      }
-      if (e.s !== r.s) Object.assign(r, { s: e.s, x: e.x, at: now });
-      const s = r.s + ROCKET_SPEED * Math.min(now - r.at, 0.06);
-      this.placeObject(r.mesh, s, r.x, ROCKET_UP);
-      r.flame.scale.set(1, 1, 0.8 + Math.random() * 0.6);
-      r.drawnS = s;
-      if (now - r.smokeAt > SMOKE_EVERY) {
-        r.smokeAt = now;
-        trail(this.dust, this.origin, this.at(s - 0.4, r.x, ROCKET_UP));
-      }
-    }
-    for (const [id, r] of this.rockets) {
-      if (seen.has(id)) continue;
-      explode(this.dust, this.origin, this.at(r.drawnS ?? r.s, r.x, ROCKET_UP), this.look.dust);
-      this.scene.remove(r.mesh);
-      this.rockets.delete(id);
-    }
-  }
-
   /// One more vine to draw (each fades on its own, so has its material).
   addVine() {
     const vine = new THREE.Mesh(this.vineGeometry, new THREE.MeshLambertMaterial({ vertexColors: true, transparent: true }));
@@ -1204,7 +1164,7 @@ export class Renderer {
   drawHerd(spot, e, herd, now) {
     const side = Math.sign(spot.x) || 1;
     const edge = this.track.edge;
-    // Moved on between updates at the herd's speed (like rockets).
+    // Moved on between updates at the herd's speed (like lassos).
     if (e.s !== herd.lastS) Object.assign(herd, { lastS: e.s, at: now });
     const front = e.s - this.herdSpeed * Math.min(now - herd.at, 0.1);
     const elapsed = this.herdRun + this.herdLeave + this.herdRearm - e.ttl;
@@ -1562,48 +1522,6 @@ function glowTexture() {
   const t = new THREE.CanvasTexture(c);
   t.colorSpace = THREE.SRGBColorSpace;
   return t;
-}
-
-/// Shared parts of the Fire Rocket model (made on first use).
-let rocketParts = null;
-
-/// A Fire Rocket: red body, pale nose pointing ahead (-z, like the horse's
-/// head), four fins and a flame behind. Returns { mesh, flame }.
-function rocketMesh() {
-  if (!rocketParts) {
-    const along = new THREE.Matrix4().makeRotationX(Math.PI / 2);
-    const body = new THREE.CylinderGeometry(0.08, 0.08, 0.6, 10).applyMatrix4(along);
-    const nose = new THREE.ConeGeometry(0.08, 0.2, 10).applyMatrix4(new THREE.Matrix4().makeRotationX(-Math.PI / 2))
-      .translate(0, 0, -0.4);
-    const fin = new THREE.BoxGeometry(0.02, 0.16, 0.16).translate(0, 0.1, 0.24);
-    // Tip backward (+z); its base sits at the tail once placed.
-    const flame = new THREE.ConeGeometry(0.08, 0.45, 8).applyMatrix4(along);
-    rocketParts = {
-      body,
-      nose,
-      fin,
-      flame,
-      red: new THREE.MeshLambertMaterial({ color: 0xc8321e }),
-      pale: new THREE.MeshLambertMaterial({ color: 0xf0e6d2 }),
-      fire: new THREE.MeshBasicMaterial({ color: 0xffa62b, transparent: true, opacity: 0.9 }),
-    };
-  }
-  const p = rocketParts;
-  const mesh = new THREE.Group();
-  mesh.add(new THREE.Mesh(p.body, p.red), new THREE.Mesh(p.nose, p.pale));
-  for (let k = 0; k < 4; k++) {
-    const fin = new THREE.Mesh(p.fin, p.pale);
-    fin.rotation.z = (k * Math.PI) / 2;
-    mesh.add(fin);
-  }
-  // The flame flickers by stretching its holder, which sits at the tail.
-  const flameHolder = new THREE.Group();
-  flameHolder.position.z = 0.3;
-  const flame = new THREE.Mesh(p.flame, p.fire);
-  flame.position.z = 0.225;
-  flameHolder.add(flame);
-  mesh.add(flameHolder);
-  return { mesh, flame: flameHolder };
 }
 
 /// A tangle of vines lying across the road: a dark patch, arching loops

@@ -627,8 +627,8 @@ impl Rider {
                 Spell::Shield => self.shield = SHIELD_TIME,
                 Spell::Thunder => self.thunder = true,
                 Spell::Wind => self.wind = WIND_TIME,
-                // The sim drops the vine and fires the rocket.
-                Spell::Vine | Spell::Rocket => {}
+                // The sim drops the vine and throws the lasso.
+                Spell::Vine | Spell::Lasso => {}
             }
             outcome.cast = Some(spell);
         }

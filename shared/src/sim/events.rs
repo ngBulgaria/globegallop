@@ -12,8 +12,8 @@ pub enum UnseatHow {
     Kick,
     /// Came down from a jump on top of them.
     Landing,
-    /// Hit by their Fire Rocket.
-    Rocket,
+    /// Pulled off by their lasso.
+    Lasso,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -107,9 +107,9 @@ pub enum Event {
     FellInGap {
         rider: u32,
     },
-    /// `by`'s Fire Rocket missed `rider` (rolled a miss, or they were in
+    /// `by`'s lasso missed `rider` (rolled a miss, or they were in
     /// the air or already down when it got there).
-    RocketMissed {
+    LassoMissed {
         rider: u32,
         by: u32,
     },
@@ -138,7 +138,7 @@ impl Event {
             Event::Trampled { rider, by }
             | Event::ShieldBlocked { rider, by }
             | Event::ShieldBroken { rider, by }
-            | Event::RocketMissed { rider, by }
+            | Event::LassoMissed { rider, by }
             | Event::Stumbled { rider, by } => rider == id || by == id,
         }
     }

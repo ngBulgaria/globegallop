@@ -1,7 +1,7 @@
 //! The whole game state and its fixed-tick update ([`Sim::step`]), split by job:
 //! - `kicks.rs`: kick aim and targets, unseats with points, bounty and the kick boost;
 //! - `pack.rs`: herds, luck for the back, gaps, pull and the slipstream (wake);
-//! - `magic.rs`: spell standing, orbs, Fire Rockets, vines;
+//! - `magic.rs`: spell standing, orbs, lassos, vines;
 //! - `hazards.rs`: falling trees and rockfall;
 //! - `spawn.rs`: spawn points, joining behind a herd, a fresh horse after a fall;
 //! - `events.rs`: what a tick reports.
@@ -57,9 +57,9 @@ pub struct Sim {
     /// horse comes behind that herd even after it rode on more than a herd
     /// gap away (5 s at full speed is 110 m).
     herd_mates: BTreeMap<u32, Option<u32>>,
-    /// Rockets in flight (by entity id): whom they go at and how far to
+    /// Lassos in flight (by entity id): whom they go at and how far to
     /// the side they pass (0: a hit).
-    rockets: BTreeMap<u32, Flight>,
+    lassos: BTreeMap<u32, Flight>,
     /// Race rules (M19): half the pull, and a fresh horse after a fall
     /// comes where you fell rather than behind your herd.
     race: bool,
@@ -75,8 +75,8 @@ struct Moved {
     landings: Vec<usize>,
     /// Cast a vine (dropped behind them).
     vines: Vec<usize>,
-    /// Cast a Fire Rocket (fired at the rider aimed at in phase 0).
-    rockets: Vec<usize>,
+    /// Cast a lasso (thrown at the rider aimed at in phase 0).
+    lassos: Vec<usize>,
 }
 
 /// The rider that rider `i` claims their kick went at (see
@@ -100,7 +100,7 @@ impl Sim {
             next_id: 1,
             next_entity_id: 1,
             herd_mates: BTreeMap::new(),
-            rockets: BTreeMap::new(),
+            lassos: BTreeMap::new(),
             race: false,
         }
     }
@@ -184,9 +184,9 @@ impl Sim {
         let mut events = Vec::new();
         self.note_herd_mates();
 
-        // 0. Whom a Fire Rocket cast this tick goes at is decided now
+        // 0. Whom a lasso cast this tick goes at is decided now
         //    (nobody ahead in range: it flies straight on).
-        let rocket_at = self.rocket_aims(inputs);
+        let lasso_at = self.lasso_aims(inputs);
 
         // 1. Where kicks pressed this tick would go, pull and slipstream, all
         //    from positions before anyone moves.
@@ -212,8 +212,8 @@ impl Sim {
         self.step_vines(&before, &mut events);
         self.step_hazards(&before, &mut events);
         self.drop_vines(&moved.vines);
-        self.fire_rockets(&moved.rockets, &rocket_at);
-        self.step_rockets(&mut events);
+        self.throw_lassos(&moved.lassos, &lasso_at);
+        self.step_lassos(&mut events);
         self.step_orbs(&before, &mut events);
 
         // 8. Too long off the horse: a fresh horse behind your herd (in a
@@ -248,7 +248,7 @@ impl Sim {
             }
             match o.cast {
                 Some(Spell::Vine) => moved.vines.push(i),
-                Some(Spell::Rocket) => moved.rockets.push(i),
+                Some(Spell::Lasso) => moved.lassos.push(i),
                 _ => {}
             }
         }

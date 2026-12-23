@@ -358,15 +358,18 @@ const SOUNDS = {
     a.noise(out, t, { type: "lowpass", freq: 800, gain: 0.5, dur: 0.25 });
   },
   boost: (a, out, t) => a.chime(out, t, [880, 1320], 0.16, 0.08),
-  // Fire Rocket: a hissing launch, then a bang where it ends.
-  rocket: (a, out, t) => {
-    a.noise(out, t, { type: "highpass", freq: 1200, freqEnd: 3200, gain: 0.32, attack: 0.02, dur: 0.6 });
-    a.tone(out, t, { type: "sawtooth", freq: 180, freqEnd: 420, gain: 0.08, dur: 0.5 });
+  // Lasso: swung round twice and let go; a rope pulled tight where it
+  // catches somebody, a swish past where it misses.
+  lasso: (a, out, t) => {
+    a.noise(out, t, { freq: 500, freqEnd: 1100, q: 1.4, gain: 0.25, attack: 0.05, dur: 0.16 });
+    a.noise(out, t + 0.15, { freq: 600, freqEnd: 1300, q: 1.4, gain: 0.3, attack: 0.05, dur: 0.16 });
+    a.noise(out, t + 0.3, { freq: 900, freqEnd: 2800, q: 1, gain: 0.35, attack: 0.03, dur: 0.45 });
   },
-  boom: (a, out, t) => {
-    a.noise(out, t, { type: "lowpass", freq: 1400, freqEnd: 160, gain: 0.7, attack: 0.005, dur: 0.6 });
-    a.tone(out, t, { freq: 110, freqEnd: 36, gain: 0.6, dur: 0.4 });
+  snap: (a, out, t) => {
+    a.noise(out, t, { type: "highpass", freq: 2400, gain: 0.5, dur: 0.05 });
+    a.tone(out, t, { type: "triangle", freq: 320, freqEnd: 110, gain: 0.35, dur: 0.2 });
   },
+  swish: (a, out, t) => a.noise(out, t, { freq: 2200, freqEnd: 700, q: 1.2, gain: 0.3, attack: 0.04, dur: 0.3 }),
   pad: (a, out, t) => {
     a.noise(out, t, { freq: 500, freqEnd: 3000, q: 1.2, gain: 0.3, attack: 0.02, dur: 0.35 });
     a.tone(out, t, { freq: 440, freqEnd: 880, gain: 0.15, dur: 0.25 });

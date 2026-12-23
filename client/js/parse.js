@@ -39,7 +39,7 @@ export function parseOrbs(arr) {
 }
 
 /// Spell objects and hazards on the road, from Game.entities() ([kind (0
-/// vine, 1 tree, 2 boulder, 3 rocket, 4 stampede), s, x, ttl, owner, phase
+/// vine, 1 tree, 2 boulder, 3 lasso, 4 stampede), s, x, ttl, owner, phase
 /// (0 falling, 1 down, 2 gone; a stampede: 0 running, 1 leaving, 2 gone),
 /// id]).
 export function parseEntities(arr) {

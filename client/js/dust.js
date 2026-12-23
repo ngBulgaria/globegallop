@@ -1,4 +1,4 @@
-// Soft 3D particles: hoof dust (M26 E), landings, smoke and explosions
+// Soft 3D particles: hoof dust (M26 E), landings and hits
 // (effects.js, M39 D), drawn by the graphics chip: one points mesh with a
 // ring of slots. A puff is written once into its slot (where,
 // how fast, when, how big, what colour); the shader moves, grows and fades

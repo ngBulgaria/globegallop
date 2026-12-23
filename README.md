@@ -11,7 +11,7 @@ offline mode with bots.
 - Ride beside another rider and kick them off. Knock-offs build your streak, and a rider on a long
   streak carries a bounty for whoever unseats them.
 - Ride right behind someone to catch their slipstream, then pull out to slingshot past.
-- Grab glowing orbs for a spell: Shield, Thunder Kick, Wind Gallop, Vine or Fire Rocket.
+- Grab glowing orbs for a spell: Shield, Thunder Kick, Wind Gallop, Vine or Lasso.
 - Watch the road: rocks, mud, falling trees, rockfall, rain, broken bridges, cliffs, and
   stampeding cattle that come out of nowhere.
 - Race your friends: create a race with your own laps and bots, share the code, ready up, go.

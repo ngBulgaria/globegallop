@@ -271,7 +271,7 @@ pub const ORB_RADIUS: f32 = 1.0;
 /// A taken orb comes back after this many seconds.
 pub const ORB_RESPAWN_MIN: f32 = 5.0;
 pub const ORB_RESPAWN_MAX: f32 = 8.0;
-/// Spell weights `[shield, thunder, wind, vine, rocket]` for an ordinary rider…
+/// Spell weights `[shield, thunder, wind, vine, lasso]` for an ordinary rider…
 pub const SPELL_WEIGHTS: [u32; 5] = [3, 3, 2, 2, 2];
 /// …for the leader (top streak in view, at least `LEADER_MIN_STREAK`)…
 pub const SPELL_WEIGHTS_LEADER: [u32; 5] = [3, 1, 1, 3, 1];
@@ -282,19 +282,20 @@ pub const FAR_BEHIND: f32 = 150.0;
 /// Leaders are judged among riders within this distance.
 pub const LEADER_RADIUS: f32 = 200.0;
 
-/// Fire Rocket (Dec 2026): cast at the nearest rider ahead within this
-/// many metres (nobody there: it stays held)…
-pub const ROCKET_RANGE: f32 = 40.0;
-/// …hitting for sure point blank, and with this chance at the full range
-/// (rolled at launch from the distance)…
-pub const ROCKET_MIN_CHANCE: f32 = 0.8;
-/// …flying at this speed (m/s), homing on the target; a miss passes this
-/// far to its side. Gone after `ROCKET_TTL` seconds whatever happens.
-pub const ROCKET_SPEED: f32 = 60.0;
-pub const ROCKET_MISS_OFFSET: f32 = 2.5;
-pub const ROCKET_TTL: f32 = 2.5;
+/// Lasso (Dec 2026; was a Fire Rocket with 40 m): thrown at the nearest rider
+/// ahead within this many metres (nobody there: it catches nothing)…
+pub const LASSO_RANGE: f32 = 150.0;
+/// …catching for sure point blank, and with this chance at the full range
+/// (rolled at the throw from the distance)…
+pub const LASSO_MIN_CHANCE: f32 = 0.8;
+/// …flying at this speed (m/s; render.js has it too), homing on the target; a
+/// miss passes this far to its side. Gone after `LASSO_TTL` seconds whatever
+/// happens: enough for the full range to a rider with every boost.
+pub const LASSO_SPEED: f32 = 90.0;
+pub const LASSO_MISS_OFFSET: f32 = 2.5;
+pub const LASSO_TTL: f32 = 4.0;
 
-/// Shield: blocks one kick, landing, vine or rocket, or runs out after this long.
+/// Shield: blocks one kick, landing, vine or lasso, or runs out after this long.
 pub const SHIELD_TIME: f32 = 6.0;
 /// Thunder Kick (the horse kicks) multiplies the kick's sideways reach by
 /// this; the reach along stays [`SIDE_KICK_BEHIND`] / [`SIDE_KICK_AHEAD`] (beside only, Dec 2026).

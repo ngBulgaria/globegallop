@@ -899,35 +899,30 @@ fn cast(sim: &mut Sim) -> Vec<Event> {
     sim.step(&inputs)
 }
 
-/// Rider 0 casts a held Fire Rocket at rider 1, `ahead` metres ahead
+/// Rider 0 casts a held lasso at rider 1, `ahead` metres ahead
 /// (both trotting; rider 1 presses `theirs` on that tick); the events
-/// over the next 0.75 s (it lands well within that).
-fn rocket_at(seed: u64, ahead: f64, setup: impl Fn(&mut Sim)) -> (Sim, Vec<Event>) {
-    rocket_with(seed, ahead, setup, trot())
+/// over the next 2.5 s (it gets there well within that).
+fn lasso_at(seed: u64, ahead: f64, setup: impl Fn(&mut Sim)) -> (Sim, Vec<Event>) {
+    lasso_with(seed, ahead, setup, trot())
 }
 
-fn rocket_with(
-    seed: u64,
-    ahead: f64,
-    setup: impl Fn(&mut Sim),
-    theirs: Input,
-) -> (Sim, Vec<Event>) {
+fn lasso_with(seed: u64, ahead: f64, setup: impl Fn(&mut Sim), theirs: Input) -> (Sim, Vec<Event>) {
     let mut sim = straight_sim();
     sim.seed = seed;
     pair(&mut sim, (100.0, 0.0), (100.0 + ahead, 1.0));
-    sim.riders[0].held = Some(Spell::Rocket);
+    sim.riders[0].held = Some(Spell::Lasso);
     setup(&mut sim);
     let mut events = sim.step(&[with(Input::MAGIC, 0), theirs]);
-    events.extend(trot_for(&mut sim, 15));
+    events.extend(trot_for(&mut sim, 50));
     (sim, events)
 }
 
-fn rocket_hits(events: &[Event]) -> bool {
+fn lasso_hits(events: &[Event]) -> bool {
     events.iter().any(|e| {
         matches!(
             e,
             Event::Unseat {
-                how: UnseatHow::Rocket,
+                how: UnseatHow::Lasso,
                 ..
             }
         )
@@ -935,56 +930,90 @@ fn rocket_hits(events: &[Event]) -> bool {
 }
 
 #[test]
-fn a_rocket_hits_the_rider_ahead_more_often_the_closer_they_are() {
+fn a_lasso_hits_the_rider_ahead_more_often_the_closer_they_are() {
     let rate = |ahead: f64| {
         let hits = (0..300)
             .filter(|&seed| {
-                let (sim, events) = rocket_at(seed, ahead, |_| {});
-                let hit = rocket_hits(&events);
+                let (sim, events) = lasso_at(seed, ahead, |_| {});
+                let hit = lasso_hits(&events);
                 let missed = events
                     .iter()
-                    .any(|e| matches!(e, Event::RocketMissed { .. }));
+                    .any(|e| matches!(e, Event::LassoMissed { .. }));
                 assert!(hit != missed, "one or the other");
-                assert!(sim.entities.is_empty(), "the rocket is gone");
+                assert!(sim.entities.is_empty(), "the lasso is gone");
                 hit
             })
             .count();
         hits as f32 / 300.0
     };
-    // 98.75% at 5 m, 80% at 39.9 m.
-    let (near, far) = (rate(5.0), rate(39.9));
+    // 99% at 5 m, 80% at 149.9 m.
+    let (near, far) = (rate(5.0), rate(149.9));
     assert!(near > 0.95, "{near}");
     assert!((0.72..0.88).contains(&far), "{far}");
     // A hit scores like a kick.
     let (sim, events) = (0..20)
-        .map(|seed| rocket_at(seed, 5.0, |_| {}))
-        .find(|(_, e)| rocket_hits(e))
+        .map(|seed| lasso_at(seed, 5.0, |_| {}))
+        .find(|(_, e)| lasso_hits(e))
         .unwrap();
     assert!(sim.riders[0].streak >= UNSEAT_POINTS);
     assert!(events.contains(&Event::SpellCast {
         rider: sim.riders[0].id,
-        spell: Spell::Rocket
+        spell: Spell::Lasso
     }));
 }
 
 #[test]
-fn a_rocket_with_nobody_ahead_in_range_flies_on_and_hits_nothing() {
+fn a_lasso_catches_a_rider_at_full_range_who_rides_as_fast_as_they_can() {
+    let caught = (0..20)
+        .filter(|&seed| {
+            let mut sim = straight_sim();
+            sim.seed = seed;
+            pair(&mut sim, (100.0, 0.0), (249.0, 1.0));
+            sim.riders[0].held = Some(Spell::Lasso);
+            sim.riders[1].set_pace(GALLOP_SPEED * (1.0 + WIND_BOOST));
+            sim.riders[1].wind = WIND_TIME;
+            let gallop = Input::default();
+            let mut events = sim.step(&[with(Input::MAGIC, 0), gallop]);
+            for _ in 0..(LASSO_TTL * 20.0) as usize {
+                events.extend(sim.step(&[trot(), gallop]));
+            }
+            lasso_hits(&events)
+        })
+        .count();
+    // 80% of them: it gets there before it is spent.
+    assert!((12..20).contains(&caught), "{caught} of 20");
+}
+
+#[test]
+fn a_lasso_with_nobody_ahead_in_range_flies_on_and_catches_nothing() {
     // Rider 1 out of range ahead, then behind.
-    for ahead in [45.0, -10.0] {
-        let (mut sim, events) = rocket_at(1, ahead, |_| {});
+    for ahead in [155.0, -10.0] {
+        let mut sim = straight_sim();
+        pair(&mut sim, (100.0, 0.0), (100.0 + ahead, 1.0));
+        sim.riders[0].held = Some(Spell::Lasso);
+        let events = cast(&mut sim);
         assert_eq!(sim.riders[0].held, None, "cast all the same");
         assert!(events.contains(&Event::SpellCast {
             rider: sim.riders[0].id,
-            spell: Spell::Rocket
+            spell: Spell::Lasso
         }));
-        assert_eq!(sim.entities.len(), 1, "still flying");
-        let events = trot_for(&mut sim, 60);
+        assert_eq!(sim.entities.len(), 1, "flying");
+        // As far as a lasso reaches, not farther.
+        let mut reached = 0.0;
+        let mut events = Vec::new();
+        for _ in 0..60 {
+            events.extend(trot_for(&mut sim, 1));
+            for e in &sim.entities {
+                reached = e.s - 100.0;
+            }
+        }
+        assert!((140.0..=151.0).contains(&reached), "{reached}");
         assert!(sim.entities.is_empty(), "spent");
-        assert!(!rocket_hits(&events));
+        assert!(!lasso_hits(&events));
         assert!(
             !events
                 .iter()
-                .any(|e| matches!(e, Event::RocketMissed { .. })),
+                .any(|e| matches!(e, Event::LassoMissed { .. })),
             "nobody to miss"
         );
         assert!(sim.riders[1].is_mounted());
@@ -992,11 +1021,11 @@ fn a_rocket_with_nobody_ahead_in_range_flies_on_and_hits_nothing() {
 }
 
 #[test]
-fn a_shield_stops_a_rocket_and_a_jump_dodges_it() {
+fn a_shield_stops_a_lasso_and_a_jump_dodges_it() {
     // Seed 0 rolls a hit at 5 m (checked without a shield first).
-    assert!(rocket_hits(&rocket_at(0, 5.0, |_| {}).1));
-    let (sim, events) = rocket_at(0, 5.0, |sim| sim.riders[1].shield = SHIELD_TIME);
-    assert!(!rocket_hits(&events));
+    assert!(lasso_hits(&lasso_at(0, 5.0, |_| {}).1));
+    let (sim, events) = lasso_at(0, 5.0, |sim| sim.riders[1].shield = SHIELD_TIME);
+    assert!(!lasso_hits(&events));
     assert!(
         events
             .iter()
@@ -1004,12 +1033,12 @@ fn a_shield_stops_a_rocket_and_a_jump_dodges_it() {
     );
     assert!(sim.riders[1].is_mounted());
     // Jumping as it is fired: in the air when it gets there.
-    let (sim, events) = rocket_with(0, 5.0, |_| {}, with(Input::JUMP, 0));
-    assert!(!rocket_hits(&events));
+    let (sim, events) = lasso_with(0, 5.0, |_| {}, with(Input::JUMP, 0));
+    assert!(!lasso_hits(&events));
     assert!(
         events
             .iter()
-            .any(|e| matches!(e, Event::RocketMissed { .. }))
+            .any(|e| matches!(e, Event::LassoMissed { .. }))
     );
     assert!(sim.riders[1].is_mounted());
 }

@@ -12,7 +12,7 @@ use super::Player;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, serde::Serialize, serde::Deserialize)]
 pub struct Tally {
-    /// Players knocked off (kick, Fire Rocket, landing on them). Bots don't
+    /// Players knocked off (kick, lasso, landing on them). Bots don't
     /// count, nor the same player again within [`UNSEAT_REPEAT_S`].
     pub unseats: u32,
     /// Times off the horse, whatever the cause (bots' kicks too).
@@ -160,7 +160,7 @@ mod tests {
             &mut g,
             &[
                 unseat(a, b, UnseatHow::Kick),
-                unseat(a, c, UnseatHow::Rocket),
+                unseat(a, c, UnseatHow::Lasso),
                 unseat(a, d, UnseatHow::Landing),
                 unseat(a, bot, UnseatHow::Kick),
             ],

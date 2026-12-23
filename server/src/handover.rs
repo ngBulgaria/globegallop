@@ -245,7 +245,7 @@ mod tests {
         // Fields it doesn't know are skipped; ones it misses get their default.
         let json = format!(
             r#"{{"written_at":{},"world_seed":1,"from_the_future":true,
-                "road":{{"tick":5,"riders":[{{"id":3,"s":10.0,"new_field":[1,2]}}]}}}}"#,
+                "road":{{"tick":5,"riders":[{{"id":3,"s":10.0,"held":"Rocket","new_field":[1,2]}}]}}}}"#,
             now_s()
         );
         let path = temp_file("other_version.json");
@@ -254,6 +254,8 @@ mod tests {
         assert_eq!(taken.road.tick, 5);
         assert_eq!(taken.road.riders[0].id, 3);
         assert_eq!(taken.road.riders[0].player, None);
+        // The lasso was a rocket before protocol v32.
+        assert_eq!(taken.road.riders[0].held, Some(Spell::Lasso));
         assert!(taken.rooms.is_empty());
     }
 }

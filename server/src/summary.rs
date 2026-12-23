@@ -116,7 +116,7 @@ fn spell_name(spell: Spell) -> &'static str {
         Spell::Thunder => "thunder",
         Spell::Wind => "wind",
         Spell::Vine => "vine",
-        Spell::Rocket => "rocket",
+        Spell::Lasso => "lasso",
     }
 }
 
@@ -193,7 +193,7 @@ impl Summary {
                 let how = match how {
                     UnseatHow::Kick => "kick",
                     UnseatHow::Landing => "landing",
-                    UnseatHow::Rocket => "rocket",
+                    UnseatHow::Lasso => "lasso",
                 };
                 on(by, &|r| r.knocked_off += 1);
                 on(victim, &|r| add(&mut r.falls, how));
