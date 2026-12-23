@@ -7,7 +7,7 @@ import assert from "node:assert/strict";
 const js = (name) => import(new URL(`../../client/${name}`, import.meta.url));
 const THREE = await js("vendor/three/three.module.js");
 const { Downfall, FALLS, wrapped } = await js("js/downfall.js");
-const { Auras, burst, explode, trail } = await js("js/effects.js");
+const { Auras, burst } = await js("js/effects.js");
 const { DUST_SLOTS, Dust } = await js("js/dust.js");
 const { HIGH, LOOKS, LOW, MEDIUM } = await js("js/graphics.js");
 
@@ -39,7 +39,7 @@ test("wrapped stays within the box, below zero too", () => {
   assert.equal(wrapped(-10, 5), 0);
 });
 
-test("less falls and burns on lower levels, never nothing", () => {
+test("less falls and less dust flies on lower levels, never nothing", () => {
   assert.ok(LOOKS[LOW].fall > 0 && LOOKS[LOW].fall < LOOKS[MEDIUM].fall && LOOKS[MEDIUM].fall < LOOKS[HIGH].fall);
   assert.equal(LOOKS[HIGH].fall, 1);
   assert.ok(LOOKS[LOW].dust > 0 && LOOKS[LOW].dust < LOOKS[MEDIUM].dust);
@@ -89,19 +89,6 @@ test("rain comes at you: its streaks lean the way you ride, and not after a jump
   close(streak().z, was, "a jump is no speed");
 });
 
-test("an explosion is over in two seconds, and has less in it on Low", () => {
-  const count = (share) => {
-    const dust = new Dust(new THREE.Scene());
-    explode(dust, { x: 0, z: 0 }, { x: 0, y: 1.6, z: -10 }, share);
-    const n = dust.live();
-    dust.update({ x: 0, z: 0 }, 2, 500);
-    assert.equal(dust.live(), 0);
-    return n;
-  };
-  assert.ok(count(0.5) < count(1));
-  assert.ok(count(1) * 5 < DUST_SLOTS, "five at once fit");
-});
-
 test("puffs keep the colour, drift and growth they were given; another world has none", () => {
   const dust = new Dust(new THREE.Scene());
   const origin = { x: 0, z: 0 };
@@ -109,9 +96,8 @@ test("puffs keep the colour, drift and growth they were given; another world has
   dust.add(origin, 0, 0, 0, 0, 0, 0, 1, 5, [1, 1, 1], { end: [0, 0, 0], opacity: 1, rise: -2, grow: 3 });
   assert.deepEqual([...dust.end.array.slice(0, 6)], [1, 0.5, 0.25, 0, 0, 0]);
   assert.deepEqual([...dust.style.array.slice(3, 6)], [1, -2, 3]);
-  trail(dust, origin, { x: 0, y: 1.6, z: 0 });
   burst(dust, origin, { x: 0, y: 0, z: 0 }, 1.6, 0.7, [1, 1, 1], { n: 5 });
-  assert.equal(dust.live(), 8);
+  assert.equal(dust.live(), 7);
   dust.clear();
   assert.equal(dust.live(), 0);
 });

@@ -1,55 +1,10 @@
-// Effects in the 3D world (M39 D): explosions, rocket smoke and the puffs of
-// landings and hits, all made of soft particles (dust.js); the bubble round a
-// shielded rider and the bolts round one with a Thunder Kick ready. They
-// stand where they happen: behind riders in front of them, and in the fog.
+// Effects in the 3D world (M39 D): the puffs of landings and hits, made of
+// soft particles (dust.js); the bubble round a shielded rider and the bolts
+// round one with a Thunder Kick ready. They stand where they happen: behind
+// riders in front of them, and in the fog.
 
 import * as THREE from "../vendor/three/three.module.js";
 import { hash } from "./track.js";
-
-// Colours are linear; over 1 they are brighter than white paper in the sun,
-// so they shine (and glow on High); far over 1 they turn pale.
-const FLASH = [5, 4, 2];
-const FIRE = [1.8, 0.5, 0.04];
-const EMBER = [0.5, 0.07, 0.02];
-const SPARK = [2.6, 1.3, 0.25];
-const SOOT = [0.09, 0.08, 0.075];
-const SMOKE = [0.3, 0.28, 0.26];
-
-const spread = (n) => (Math.random() - 0.5) * 2 * n;
-
-/// Any way in space, `up` more upward (x, y, z; length about 1).
-function anyWay(up = 0) {
-  const a = Math.random() * Math.PI * 2;
-  const y = Math.random() * 2 - 1;
-  const r = Math.sqrt(1 - y * y);
-  return [Math.cos(a) * r, y + up, Math.sin(a) * r];
-}
-
-/// A Fire Rocket's explosion at p (x, y, z from the camera's origin
-/// `origin`): a flash, a ball of fire that burns out dark, sparks flying and
-/// falling, and smoke that rises. `share` (0-1): how much of it is drawn.
-export function explode(dust, origin, p, share = 1) {
-  dust.add(origin, p.x, p.y, p.z, 0, 0, 0, 3.4, 0.16, FLASH, { opacity: 1, rise: 0, grow: 1.3 });
-  const many = (n, make) => {
-    for (let k = 0; k < Math.ceil(n * share); k++) make();
-  };
-  const fly = (speed, up, size, life, color, more) => {
-    const [x, y, z] = anyWay(up);
-    dust.add(origin, p.x + x * 0.2, p.y + y * 0.2, p.z + z * 0.2, x * speed, y * speed, z * speed, size, life, color, more);
-  };
-  many(8, () => fly(1.5 + Math.random(), 0.5, 1.2 + Math.random() * 0.6, 0.9 + Math.random() * 0.6, SOOT,
-    { opacity: 0.55, rise: 1.3, grow: 2 }));
-  many(12, () => fly(3 + Math.random() * 3.5, 0.2, 1.1 + Math.random() * 0.6, 0.3 + Math.random() * 0.25, FIRE,
-    { end: EMBER, opacity: 0.95, rise: 0.8, grow: 1.5 }));
-  many(12, () => fly(9 + Math.random() * 7, 0.4, 0.13, 0.4 + Math.random() * 0.35, SPARK,
-    { end: FIRE, opacity: 1, rise: -2.5, grow: 0.5 }));
-}
-
-/// One puff of a Fire Rocket's smoke trail at p.
-export function trail(dust, origin, p) {
-  dust.add(origin, p.x, p.y, p.z, spread(0.3), spread(0.3), spread(0.3), 0.3, 0.6, SMOKE,
-    { opacity: 0.5, rise: 0.4, grow: 2.6 });
-}
 
 /// The puffs where somebody lands, falls or is hit, a ring of them going out
 /// along the ground from p: `size` about its reach in m, `color` the

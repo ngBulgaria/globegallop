@@ -1032,7 +1032,7 @@ mod tests {
         for spell in Spell::ALL {
             let mut sim = Sim::new(world(), 1, 20);
             let id = sim.add_rider_at(100.0, 0.0);
-            // Out of kick reach, and shielded against the rocket: hits (and
+            // Out of kick reach, and shielded against the lasso: hits (and
             // their points) come from the server only.
             sim.add_rider_at(100.5, 7.0);
             sim.riders[1].shield = SHIELD_TIME;

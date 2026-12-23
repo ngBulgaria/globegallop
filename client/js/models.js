@@ -820,10 +820,17 @@ export function hoofAt(g, k) {
 const ROCK = [0, 0.01, 0.06, 0.05];
 const CROUCH = [0.05, 0.12, 0.3, 0.45];
 
+/// In a full turn (M41 A): how far the horse turns its neck, the rider their
+/// chest, and how much more than the horse the rider leans (rad: 11°, 8°, 5°).
+const NECK_TURN = 0.2;
+const TORSO_TURN = 0.14;
+const RIDER_LEAN = 0.087;
+
 /// Poses a horse mesh. o: { phase (rad, one stride = 2π), gait (0-3),
 /// speed (m/s), tuck (0-1, legs folded in the air), rear (0-1),
 /// kick (0-1), kickSide (-1/+1), horseKick (the horse does the kick: a
-/// Thunder Kick), riderless, time (s) }
+/// Thunder Kick), riderless, turn (-1 left to 1 right: how hard its rider
+/// steers), time (s) }
 export function poseHorse(mesh, o) {
   const bones = reset(mesh);
   const g = o.gait;
@@ -835,6 +842,9 @@ export function poseHorse(mesh, o) {
   const hop = hopOf(g, o.phase) * BOUNCE[g];
   body.position.y += hop * (1 - tuck) + rear * 0.4;
   body.rotation.x = s1 * ROCK[g] * (1 - tuck) + rear * 0.75;
+  // It looks where it turns, before its body follows (M41 A).
+  const turn = o.turn ?? 0;
+  bones[B.neck].rotation.y = -turn * NECK_TURN;
   bones[B.neck].rotation.x = -s1 * [0.04, 0.05, 0.12, 0.14][g] - (g >= 2 ? 0.12 : 0) + rear * 0.3;
   // The tail lifts and streams with speed, bounces with the stride and
   // flicks now and then (M24 C).
@@ -906,11 +916,14 @@ export function poseHorse(mesh, o) {
     return;
   }
   bones[B.torso].rotation.x = -CROUCH[g];
+  // The rider leans into the turn, more than the horse, and looks there.
+  bones[B.torso].rotation.y = -turn * TORSO_TURN;
+  bones[B.rider].rotation.z = -turn * RIDER_LEAN;
   if (horseKick) {
     // The rider just holds on, leaning away from the kick.
-    bones[B.rider].rotation.z = -side * kick * 0.12;
+    bones[B.rider].rotation.z -= side * kick * 0.12;
   } else if (kick > 0) {
-    bones[B.rider].rotation.z = side * kick * 0.25;
+    bones[B.rider].rotation.z += side * kick * 0.25;
     const leg = bones[o.kickSide > 0 ? B.legR : B.legL];
     leg.rotation.z = o.kickSide * kick * 1.35;
     leg.rotation.x = -kick * 0.3;

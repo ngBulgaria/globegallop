@@ -28,7 +28,7 @@ export const SPELLS = {
   thunder: { icon: "⚡", label: "THUNDER", cast: "Thunder Kick ready!" },
   wind: { icon: "💨", label: "WIND", cast: "Wind Gallop!" },
   vine: { icon: "🌿", label: "VINE", cast: "Vine dropped!" },
-  rocket: { icon: "🚀", label: "ROCKET", cast: "Rocket away!" },
+  lasso: { icon: "🤠", label: "LASSO", cast: "Lasso thrown!" },
 };
 
 // Button bits, as in shared `Input`.

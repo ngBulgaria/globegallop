@@ -1,5 +1,5 @@
 // Glow (M26 F, High only): a soft bloom round what is brightest on screen
-// (the sun and the sky round it, orbs, spells, rocket flames, neon, white
+// (the sun and the sky round it, orbs, spells, neon, white
 // cloud tops) and a light vignette. It works on the finished picture: the
 // frame is copied, its brightest parts picked out at half size, blurred there
 // and again at a quarter size, and added back over the copy, darkened a
@@ -9,7 +9,7 @@
 import * as THREE from "../vendor/three/three.module.js";
 
 // The bright part: from GLOW_FROM of the brightest channel up to full, a
-// little more for saturated colours (orbs, flames, neon) than for white.
+// little more for saturated colours (orbs, neon) than for white.
 export const GLOW_FROM = 0.9;
 const GLOW_COLOURFUL = 0.35;
 // How much of the half-size and quarter-size blur is added back.

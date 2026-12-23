@@ -608,23 +608,34 @@ mod tests {
     #[test]
     fn harder_bots_finish_sooner() {
         use crate::bot::BotLevel;
-        // The winners' times over a few tracks together.
+        // The winners' times over many tracks together: one race varies by
+        // as much as the levels differ (about 10 s over 6 km), so a few
+        // say nothing.
+        let won_in = |seed: u64, level| -> f32 {
+            let mut ride = Ride::new(RaceRules::new(1, 3), seed, 0, 5);
+            for (id, bot) in &mut ride.bots {
+                *bot = Bot::of_level(seed * 100 + *id as u64, level);
+            }
+            while ride.race.view().lines[0].finish.is_none() {
+                ride.tick();
+            }
+            ride.race.view().lines[0].finish.unwrap()
+        };
         let time = |level| -> f32 {
-            (1..=4)
-                .map(|seed| {
-                    let mut ride = Ride::new(RaceRules::new(2, 3), seed, 0, 5);
-                    for (id, bot) in &mut ride.bots {
-                        *bot = Bot::of_level(seed * 100 + *id as u64, level);
-                    }
-                    while ride.race.view().lines[0].finish.is_none() {
-                        ride.tick();
-                    }
-                    ride.race.view().lines[0].finish.unwrap()
-                })
-                .sum()
+            std::thread::scope(|scope| {
+                let won_in = &won_in;
+                let some: Vec<_> = (0..4)
+                    .map(|k| {
+                        scope.spawn(move || {
+                            (0..8).map(|n| won_in(1 + k + n * 4, level)).sum::<f32>()
+                        })
+                    })
+                    .collect();
+                some.into_iter().map(|t| t.join().unwrap()).sum()
+            })
         };
         let (easy, hard) = (time(BotLevel::Easy), time(BotLevel::Hard));
-        assert!(easy > hard + 20.0, "easy {easy}, hard {hard}");
+        assert!(easy > hard + 32.0 * 2.0, "easy {easy}, hard {hard}");
     }
 
     #[test]

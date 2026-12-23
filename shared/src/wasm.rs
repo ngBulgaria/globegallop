@@ -813,10 +813,10 @@ impl Game {
     }
 
     /// Spell objects and hazards on the road, 7 numbers each: `[kind (0
-    /// vine, 1 tree, 2 boulder, 3 rocket, 4 stampede), s, x, ttl, owner
+    /// vine, 1 tree, 2 boulder, 3 lasso, 4 stampede), s, x, ttl, owner
     /// (trees and boulders: the site's id; a stampede: the herd's id), phase
     /// (0 falling, 1 down, 2 gone; a stampede 0 running, 1 leaving the road,
-    /// 2 gone; vines and rockets 1), id]`.
+    /// 2 gone; vines and lassos 1), id]`.
     pub fn entities(&self) -> Vec<f64> {
         let list = match &self.backend {
             Backend::Offline { local, .. } => &local.sim().entities[..],
@@ -828,11 +828,11 @@ impl Game {
                     EntityKind::Vine => 0.0,
                     EntityKind::Tree => 1.0,
                     EntityKind::Boulder => 2.0,
-                    EntityKind::Rocket => 3.0,
+                    EntityKind::Lasso => 3.0,
                     EntityKind::Stampede => 4.0,
                 };
                 let phase = match e.kind {
-                    EntityKind::Vine | EntityKind::Rocket => 1.0,
+                    EntityKind::Vine | EntityKind::Lasso => 1.0,
                     EntityKind::Stampede => match crate::sim::stampede_phase(e) {
                         StampedePhase::Running => 0.0,
                         StampedePhase::Leaving => 1.0,
@@ -1098,7 +1098,7 @@ impl Game {
     pub fn player_can_jump(&self) -> bool {
         self.player().can_jump()
     }
-    /// The held spell's name ("shield", "thunder", "wind", "vine", "rocket"), if any.
+    /// The held spell's name ("shield", "thunder", "wind", "vine", "lasso"), if any.
     #[wasm_bindgen(getter)]
     pub fn player_spell(&self) -> Option<String> {
         self.player().held.map(|s| s.name().to_string())
@@ -1204,8 +1204,8 @@ fn event_object(e: &Event) -> JsValue {
             rider("ShieldBlocked", r);
             set("by", by.into());
         }
-        Event::RocketMissed { rider: r, by } => {
-            rider("RocketMissed", r);
+        Event::LassoMissed { rider: r, by } => {
+            rider("LassoMissed", r);
             set("by", by.into());
         }
         Event::ShieldBroken { rider: r, by } => {
@@ -1256,7 +1256,7 @@ fn event_object(e: &Event) -> JsValue {
             let how = match how {
                 UnseatHow::Kick => "kick",
                 UnseatHow::Landing => "landing",
-                UnseatHow::Rocket => "rocket",
+                UnseatHow::Lasso => "lasso",
             };
             set("how", how.into());
             set("points", points.into());

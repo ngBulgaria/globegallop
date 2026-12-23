@@ -76,8 +76,8 @@ const HANDLERS = {
       app.tips.did("kick");
       app.sound.play("boost"); // knocking someone off with a kick boosts you
     }
-    if (e.how === "rocket") c.at("boom", e.victim);
-    const verb = { landing: " landed on ", rocket: " rocketed ", kick: " kicked " }[e.how];
+    if (e.how === "lasso") c.at("snap", e.victim);
+    const verb = { landing: " landed on ", lasso: " lassoed ", kick: " kicked " }[e.how];
     const bounty = e.bounty > 0 ? ` · bounty ${e.bounty}` : "";
     c.feed(riderName(e.by), verb, riderName(e.victim), points && ` +${e.points}${bounty}`);
   },
@@ -117,10 +117,10 @@ const HANDLERS = {
     }
   },
 
-  RocketMissed(e, c, renderer) {
-    c.at("boom", e.rider);
+  LassoMissed(e, c, renderer) {
+    c.at("swish", e.rider);
     c.popup(c.rider(e.rider), "MISSED", e.by === c.myId);
-    if (e.rider === c.myId) showFlash("A rocket just missed you!", 1.0);
+    if (e.rider === c.myId) showFlash("A lasso just missed you!", 1.0);
     if (e.by === c.myId) showFlash("Missed!", 1.0);
   },
 

@@ -7,6 +7,7 @@ use super::test_util::*;
 use gallop_shared::net::NetClient;
 use gallop_shared::protocol::ClientMsg;
 use gallop_shared::rng::Rng;
+use gallop_shared::sim::Event;
 
 /// A line (ms): how long a message takes, how much longer at most, how often
 /// it stops and for how long at most; and how often the page itself does.
@@ -54,13 +55,20 @@ impl Way {
 #[derive(Debug, Default)]
 struct Seen {
     minutes: f64,
-    /// Times the picture rode over 12% slower than the horse does.
+    /// Times the picture rode over 12% slower than the horse does, for no
+    /// reason in the game (see [`SETTLES_MS`]).
     slowed: u32,
     /// Times the server moved the horse sideways (over 0.2 m).
     nudged: u32,
     /// Ticks without an input in time.
     late: u32,
 }
+
+/// Only the server knows of a slip in the mud and of a respawn: the page hears
+/// of it later and is put back, on any line. The picture follows within this
+/// time (ms: `EASE_MAX_MS` in net.rs, and the 0.1 s a speed is measured
+/// over), which isn't judged.
+const SETTLES_MS: f64 = 2100.0;
 
 /// Rides alone for `secs` seconds, swinging from side to side with the keys.
 fn ride(line: &Line, seed: u64, secs: f64, seen: &mut Seen) {
@@ -75,6 +83,7 @@ fn ride(line: &Line, seed: u64, secs: f64, seen: &mut Seen) {
     let (mut now, mut due, mut lane, mut lane_until) = (0.0, 0.0, 0.0, 0.0);
     let mut frames: VecDeque<(f64, f64, f32)> = VecDeque::new(); // when, drawn at, speed
     let mut slow_until = 0.0;
+    let mut judged_from = 5000.0;
     let mut page_stops = line.page_stops_every;
     while now < secs * 1000.0 {
         let stop = if now >= page_stops { 400.0 } else { 0.0 };
@@ -98,7 +107,11 @@ fn ride(line: &Line, seed: u64, secs: f64, seen: &mut Seen) {
         while to_client.front().is_some_and(|(at, _)| *at <= now) {
             let (_, snap) = to_client.pop_front().unwrap();
             let before = client.me().clone();
-            client.on_snapshot(snap, now);
+            let put_back = |e: &Event| matches!(e, Event::Slipped { .. } | Event::Respawned { .. });
+            if client.on_snapshot(snap, now).iter().any(put_back) {
+                judged_from = now + SETTLES_MS;
+                frames.clear();
+            }
             let me = client.me();
             let riding = before.is_mounted() && me.is_mounted() && now > 5000.0;
             seen.nudged += u32::from(riding && (me.x - before.x).abs() > 0.2);
@@ -133,11 +146,12 @@ fn ride(line: &Line, seed: u64, secs: f64, seen: &mut Seen) {
             frames.pop_front();
         }
         let first = frames[0];
-        if now < 5000.0 || now - first.0 < 80.0 || client.me().speed < 8.0 {
+        if now < judged_from || now - first.0 < 80.0 || client.me().speed < 8.0 {
             continue;
         }
         let shown = (drawn - first.1) / (now - first.0) * 1000.0;
-        let own = frames.iter().map(|f| f.2 as f64).sum::<f64>() / frames.len() as f64;
+        // The slowest it was: a speed pad's kick is drawn a tick later.
+        let own = frames.iter().map(|f| f.2 as f64).fold(f64::MAX, f64::min);
         if shown < own * 0.88 {
             seen.slowed += u32::from(now > slow_until);
             slow_until = now + 250.0;
