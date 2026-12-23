@@ -5,7 +5,8 @@
 //! pump the brake for bends and in mud, take cliffs straight, ride the beam
 //! of a broken bridge or jump its hole. Each has a skill (M16 B, `BOT_*` in
 //! tuning.rs): weak ones brake early, see things late, wander off their
-//! line, miss boosts and have the odd lapse; strong ones race. Nobody waits for the riders behind (M16 B).
+//! line, miss boosts and have the odd lapse; strong ones race. They pull out
+//! to pass before the horse ahead holds them up (M42). Nobody waits for the riders behind (M16 B).
 //! They kick only rarely (M15: players should score off them, not the other
 //! way round) and now and then land on a rider ahead. Deterministic (own
 //! RNG), so the server can run the same bots.
@@ -25,8 +26,8 @@ use crate::tuning::{
     BOT_BEND_LOOK, BOT_BEND_STEER, BOT_BONUS_LOOK, BOT_CAST_CHANCE, BOT_DRAFT_LOOK, BOT_HERD_LOOK,
     BOT_HOLD_AT_MOST, BOT_LAPSE_PER_S, BOT_LAPSE_S, BOT_OBSTACLE_LOOK, BOT_SKILL_EASY,
     BOT_SKILL_HARD, BOT_SKILL_MEDIUM, BOT_SLING_AT, BOT_WANDER, CANTER_SPEED, CURVE_DRIFT,
-    GALLOP_SPEED, JUMP_AIRTIME, MUD_SLIP_SPEED, RAIN_DRIFT, RAIN_GRIP, ROCKFALL_SPREAD,
-    STAMPEDE_SPEED, STOMP_HALF_WIDTH, TROT_SPEED,
+    GALLOP_SPEED, HORSE_LENGTH, HORSE_WIDTH, JUMP_AIRTIME, MUD_SLIP_SPEED, RAIN_DRIFT, RAIN_GRIP,
+    ROCKFALL_SPREAD, STAMPEDE_SPEED, STOMP_HALF_WIDTH, TROT_SPEED,
 };
 use crate::world::{ROAD_HALF_WIDTH, signed_delta};
 
@@ -37,10 +38,14 @@ const BOT_LASSO_RANGE: f32 = 30.0;
 /// Bots tuck in exactly behind a rider up to `BOT_DRAFT_LOOK` ahead (in
 /// their line, where the wake is strongest) and pull out `PASS_GAP` metres
 /// beside them, for a slingshot, once the tow charge reaches `BOT_SLING_AT`
-/// within `SLING_FROM` metres of them (or anyway closer than `PASS_FROM`).
-const PASS_FROM: f32 = 1.5;
+/// within `SLING_FROM` metres of them (or anyway closer than `PASS_FROM`:
+/// just before their horse's tail holds them up, M42).
+const PASS_FROM: f32 = HORSE_LENGTH + 1.5;
 const SLING_FROM: f32 = 5.0;
 const PASS_GAP: f32 = 1.8;
+/// Riders this much slower than us (m/s; more than the slipstream gives) are
+/// ridden around like a rock.
+const SLOW_BY: f32 = 8.0;
 /// Bots keep this far inside the road edge, and this far clear of
 /// obstacles sideways.
 const LANE_LIMIT: f32 = 5.5;
@@ -293,9 +298,7 @@ impl Bot {
         let holding = self.holding_back(r);
         let charged = (r.tow >= sling_at && !holding) || r.slingshot > 0.0;
         if (ds < PASS_FROM && !holding) || (charged && ds <= SLING_FROM) {
-            // To the side with more room.
-            let side = if o.x > 0.0 { -1.0 } else { 1.0 };
-            (o.x + side * PASS_GAP).clamp(-LANE_LIMIT, LANE_LIMIT)
+            (o.x + side_to_pass(sim, me, o) * PASS_GAP).clamp(-LANE_LIMIT, LANE_LIMIT)
         } else {
             o.x
         }
@@ -467,6 +470,29 @@ fn draft_target(sim: &Sim, me: usize, look: f32) -> Option<(&Rider, f32)> {
         .min_by(|a, b| a.1.total_cmp(&b.1))
 }
 
+/// The side to pass `ahead` on (-1 left, 1 right): the one with more road,
+/// unless another horse is there beside us and the other side is free.
+fn side_to_pass(sim: &Sim, me: usize, ahead: &Rider) -> f32 {
+    let r = &sim.riders[me];
+    let taken = |side: f32| {
+        sim.riders.iter().any(|o| {
+            let over = (o.x - ahead.x) * side;
+            o.id != r.id
+                && o.id != ahead.id
+                && o.is_grounded_rider()
+                && signed_delta(r.s, o.s).abs() < HORSE_LENGTH + 1.0
+                && over > 0.0
+                && over < PASS_GAP + HORSE_WIDTH
+        })
+    };
+    let side = if ahead.x > 0.0 { -1.0 } else { 1.0 };
+    if taken(side) && !taken(-side) {
+        -side
+    } else {
+        side
+    }
+}
+
 /// Adjusts the wanted line and speed for what lies ahead: rides cliffs
 /// straight at canter speed or faster (no steering in the air), keeps out of
 /// rocks and mud (moving to the free road nearest to where it is), brakes
@@ -499,6 +525,7 @@ fn avoid_obstacles(sim: &Sim, me: usize, target_x: f32, want: f32, look_s: (f32,
             let ds = (t.start + t.end) * 0.5;
             !t.mud
                 && !t.herd
+                && !t.rider
                 && ds > 0.0
                 && ds < r.speed * 0.35 + 1.0
                 && (t.lo - 0.3..=t.hi + 0.3).contains(&r.x)
@@ -530,8 +557,9 @@ fn take_cliffs_and_ramps(sim: &Sim, me: usize, plan: &mut Plan) {
 }
 
 /// Everything in the way up to `look` metres ahead (and just behind):
-/// rocks, mud, trees and boulders falling or down, and herds charging at us
-/// that we meet within `herd_look` seconds (big and loud: seen from far).
+/// rocks, mud, trees and boulders falling or down, riders on foot or much
+/// slower than us (M42), and herds charging at us that we meet within
+/// `herd_look` seconds (big and loud: seen from far).
 fn things_ahead(sim: &Sim, me: usize, look: f32, herd_look: f32) -> Vec<Thing> {
     let r = &sim.riders[me];
     let mut near: Vec<Thing> = sim
@@ -543,6 +571,7 @@ fn things_ahead(sim: &Sim, me: usize, look: f32, herd_look: f32) -> Vec<Thing> {
             let (a, b) = o.span();
             let (lo, hi) = o.blocked();
             Thing {
+                rider: false,
                 mud: o.kind == ObstacleKind::Mud,
                 herd: false,
                 start: signed_delta(r.s, a),
@@ -564,6 +593,7 @@ fn things_ahead(sim: &Sim, me: usize, look: f32, herd_look: f32) -> Vec<Thing> {
         // they come within `look` (a gap that seems open may not be).
         if d - reach < look + ROCKFALL_SPREAD {
             near.push(Thing {
+                rider: false,
                 mud: false,
                 herd: false,
                 start: d - reach,
@@ -585,12 +615,34 @@ fn things_ahead(sim: &Sim, me: usize, look: f32, herd_look: f32) -> Vec<Thing> {
         if d / (r.speed.max(1.0) + STAMPEDE_SPEED) < herd_look {
             // A wider berth than a rock's: a bend can push us in.
             near.push(Thing {
+                rider: false,
                 mud: false,
                 herd: true,
                 start: d * closing,
                 end,
                 lo: lo - HERD_MARGIN,
                 hi: hi + HERD_MARGIN,
+            });
+        }
+    }
+    for (j, o) in sim.riders.iter().enumerate() {
+        let faster = r.speed - o.speed;
+        let slow = !o.is_mounted() || (o.is_grounded_rider() && faster > SLOW_BY);
+        if j == me || !slow || faster <= 0.0 {
+            continue;
+        }
+        let ds = signed_delta(r.s, o.s);
+        // As far ahead as it would be if it stood still.
+        let start = (ds - HORSE_LENGTH) * r.speed / faster;
+        if ds > 0.0 && start < look {
+            near.push(Thing {
+                rider: true,
+                mud: false,
+                herd: false,
+                start,
+                end: start + 2.0 * HORSE_LENGTH,
+                lo: o.x - HORSE_WIDTH * 0.5,
+                hi: o.x + HORSE_WIDTH * 0.5,
             });
         }
     }
@@ -697,6 +749,8 @@ fn free_line(r: &Rider, near: &[Thing], target_x: f32) -> f32 {
 /// Something in the way, as seen from a bot: where it starts and ends
 /// ahead of us and the sideways range it blocks.
 struct Thing {
+    /// Someone much slower than us, or on foot: ridden around, not jumped.
+    rider: bool,
     mud: bool,
     /// A herd of cattle: can't be jumped, only ridden around.
     herd: bool,
@@ -928,9 +982,8 @@ mod tests {
         }
         let mut bots: Vec<Bot> = (0..8).map(Bot::new).collect();
         assert_eq!(events, run_bots(&mut sim, &mut bots, 20 * 120));
-        // Brawlers kick far more: about 3.5 times as often over many roads
-        // (a plain pack only 2 or 3 times in its two minutes, so over twelve
-        // it can look like less).
+        // Brawlers kick far more: about twice as often over many roads (since
+        // M42 a plain pack is side by side more, so it kicks more too).
         let brawl = Style {
             kicks: 10.0,
             ..Style::default()
@@ -949,7 +1002,10 @@ mod tests {
         };
         let (plain, plain_towed) = packs(Style::default(), 0.0);
         let brawlers = packs(brawl, 0.0).0;
-        assert!(brawlers > plain * 2, "brawlers {brawlers}, plain {plain}");
+        assert!(
+            brawlers * 2 > plain * 3,
+            "brawlers {brawlers}, plain {plain}"
+        );
         // Closers stay in a wake, charged, until late in the race (all
         // through two minutes of a 60 km race), then pass like the others.
         let closer = Style {
@@ -1010,12 +1066,12 @@ mod tests {
         sim.riders[1].speed = GALLOP_SPEED;
         let mut bot = Bot::new(1);
         bot.aggression = 0.0;
-        let (mut dead_centre, mut slingshots, mut level) = (0, 0, false);
+        let (mut in_wake, mut slingshots, mut level) = (0, 0, false);
         for _ in 0..20 * 40 {
             let input = bot.think(&sim, 0);
             let events = sim.step(&[input, Input::default()]);
-            if sim.wake(0) == 255 {
-                dead_centre += 1;
+            if sim.wake(0) > 100 {
+                in_wake += 1;
             }
             if events.contains(&Event::Slingshot {
                 rider: sim.riders[0].id,
@@ -1025,9 +1081,9 @@ mod tests {
             let ahead = signed_delta(sim.riders[1].s, sim.riders[0].s);
             level |= ahead.abs() < SIDE_KICK_BEHIND;
         }
-        // It sat dead centre in the wake, then slung itself out level with
+        // It sat in the wake, then slung itself out level with
         // them (where kicks reach) or past.
-        assert!(dead_centre > 20, "{dead_centre}");
+        assert!(in_wake > 30, "{in_wake}");
         assert!(slingshots >= 1, "{slingshots}");
         assert!(level);
     }

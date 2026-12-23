@@ -624,7 +624,7 @@ fn steering_out_of_a_wake_fires_a_slingshot_event() {
 fn the_slipstream_closes_the_gap_in_the_sim() {
     let mut sim = straight_sim();
     // (Nobody further ahead, so no pull on the rider in front.)
-    riders(&mut sim, &[(100.0, 0.0), (104.0, 0.0)]);
+    riders(&mut sim, &[(100.0, 0.0), (110.0, 0.0)]);
     let gallop = trot();
     pace_all(&mut sim, GALLOP_SPEED);
     for _ in 0..20 {
@@ -1264,10 +1264,11 @@ fn full_speed_in_mud_slips_now_and_then_the_same_way_every_time() {
 fn flying_off_a_cliff_onto_a_rider_unseats_them() {
     let world = straight_sim().world.with_cliff(40, 6.0); // lip at 200 m
     let mut sim = Sim::new(world, 1, 20);
-    // Both cantering, the victim a metre ahead and already on the ramp.
+    // Both cantering, the victim ahead and already on the ramp, a slower horse.
     let a = sim.add_rider_at(199.6, 0.0);
-    let b = sim.add_rider_at(200.6, 0.3);
-    pace_all(&mut sim, CANTER_SPEED);
+    let b = sim.add_rider_at(203.1, 0.3);
+    pace(&mut sim, 0, CANTER_SPEED + 2.5);
+    pace(&mut sim, 1, CANTER_SPEED);
     let canter = trot();
     let events: Vec<Event> = (0..40).flat_map(|_| sim.step(&[canter, canter])).collect();
     assert!(events.contains(&Event::Launched { rider: a }));
@@ -1774,4 +1775,236 @@ fn lookups_in_road_order_match_looking_at_every_pair() {
             );
         }
     }
+}
+
+// ---- Solid horses (M42) ----
+
+/// Rider 0 on rider 1's line at full speed, 8 m behind.
+fn chase() -> Sim {
+    let mut sim = straight_sim();
+    riders(&mut sim, &[(100.0, 0.0), (108.0, 0.0)]);
+    pace_all(&mut sim, GALLOP_SPEED);
+    sim
+}
+
+fn ahead_of(sim: &Sim, i: usize, j: usize) -> f32 {
+    signed_delta(sim.riders[i].s, sim.riders[j].s)
+}
+
+#[test]
+fn behind_a_horse_we_follow_it_at_its_speed_and_it_goes_smoothly() {
+    let mut sim = chase();
+    let mut last = sim.riders[0].speed;
+    for _ in 0..20 * 12 {
+        let s = sim.riders[0].s;
+        sim.step(&[trot(), trot()]);
+        let r = &sim.riders[0];
+        assert_eq!(sim.riders[1].speed, GALLOP_SPEED, "it isn't pushed");
+        assert!(r.speed > GALLOP_SPEED - 0.05, "nor are we thrown back");
+        assert!(ahead_of(&sim, 0, 1) > HORSE_LENGTH - 0.05, "never into it");
+        assert!(r.s > s, "never moved back");
+        assert!(last - r.speed <= 1.3 * HOLD_GENTLY * sim.dt, "no jerk");
+        last = r.speed;
+    }
+    // Right behind it, at its speed, the slipstream's charge full.
+    assert!(ahead_of(&sim, 0, 1) < HORSE_LENGTH + 0.1);
+    assert!((sim.riders[0].speed - GALLOP_SPEED).abs() < 0.1);
+    assert_eq!(sim.riders[0].tow, 1.0);
+}
+
+#[test]
+fn going_around_takes_the_slingshot_past() {
+    let mut sim = chase();
+    for _ in 0..20 * 4 {
+        sim.step(&[trot(), trot()]);
+    }
+    let id = sim.riders[0].id;
+    let mut slung = false;
+    for _ in 0..20 * 2 {
+        let steer = if sim.riders[0].x < 1.8 { 127 } else { 0 };
+        slung |= sim
+            .step(&[with(0, steer), trot()])
+            .contains(&Event::Slingshot { rider: id });
+    }
+    assert!(slung);
+    assert!(ahead_of(&sim, 0, 1) < 0.0, "past it");
+}
+
+#[test]
+fn beside_a_horse_you_neither_ride_into_it_nor_shove_it() {
+    let mut sim = straight_sim();
+    riders(&mut sim, &[(100.0, -2.0), (100.5, 0.0)]);
+    pace_all(&mut sim, GALLOP_SPEED);
+    let start = sim.riders[1].x;
+    for _ in 0..40 {
+        sim.step(&[with(0, 127), trot()]);
+        assert!(sim.riders[1].x - sim.riders[0].x >= HORSE_WIDTH - 1e-3);
+        assert_eq!(sim.riders[1].x, start);
+        // Level all the while: steering into it costs speed (M41 C).
+        let s = sim.riders[1].s - 0.5;
+        sim.riders[0].s = s;
+    }
+    assert!(sim.riders[1].x - sim.riders[0].x < HORSE_WIDTH + 0.05);
+    assert!(sim.riders[0].side_speed < 0.1, "nothing builds up");
+    // Both into each other: they meet in the middle.
+    let mut sim = straight_sim();
+    riders(&mut sim, &[(100.0, -2.0), (100.0, 2.0)]);
+    pace_all(&mut sim, GALLOP_SPEED);
+    for _ in 0..40 {
+        sim.step(&[with(0, 127), with(0, -127)]);
+        assert!(sim.riders[1].x - sim.riders[0].x >= HORSE_WIDTH - 1e-3);
+    }
+    assert!((sim.riders[0].x + sim.riders[1].x).abs() < 0.01);
+}
+
+#[test]
+fn slow_horses_are_solid_too_fallen_and_jumping_riders_are_not() {
+    let passes = |setup: &dyn Fn(&mut Sim), theirs: Input| {
+        let mut sim = chase();
+        setup(&mut sim);
+        for _ in 0..20 * 3 {
+            sim.step(&[trot(), theirs]);
+        }
+        ahead_of(&sim, 0, 1) < 0.0
+    };
+    assert!(!passes(&|_| {}, trot()));
+    assert!(!passes(&|sim| pace(sim, 1, 5.0), trot()));
+    assert!(!passes(&|sim| pace(sim, 1, 0.0), trot()));
+    assert!(passes(&|sim| sim.riders[1].knock_off(), trot()));
+    // In the air we ride on over them.
+    let mut sim = chase();
+    pace(&mut sim, 1, 13.0);
+    let clear = sim.riders[0].s + 5.6;
+    sim.riders[1].s = clear;
+    sim.step(&[with(Input::JUMP, 0), trot()]);
+    let speed = sim.riders[0].speed;
+    for _ in 0..12 {
+        sim.step(&[trot(), trot()]);
+    }
+    assert!(ahead_of(&sim, 0, 1) < 0.0 && sim.riders[0].speed <= speed);
+}
+
+#[test]
+fn whoever_lands_in_another_horse_is_soon_clear_of_it() {
+    let mut sim = straight_sim();
+    riders(&mut sim, &[(100.0, 0.0), (101.5, 0.2)]);
+    pace_all(&mut sim, GALLOP_SPEED);
+    let mut ticks = 0;
+    while ahead_of(&sim, 0, 1) < HORSE_LENGTH - 0.1 {
+        sim.step(&[trot(), trot()]);
+        ticks += 1;
+        assert!(ticks < 20, "within a second");
+    }
+    assert_eq!(sim.riders[1].speed, GALLOP_SPEED, "the one ahead rides on");
+}
+
+/// How many times a rider got from behind another horse to before it without
+/// going around or over it, in 2.5 minutes of bots on `seed`; and the share
+/// of the riding time spent well inside another horse.
+fn ridden_through(seed: u64) -> (u32, f32) {
+    let mut sim = Sim::new(World::generate(seed), seed, 20);
+    for k in 0..12 {
+        sim.add_rider_at(10.0 + k as f64 * 4.0, (k % 4) as f32 * 2.5 - 3.75);
+    }
+    let mut bots: Vec<_> = (0..12).map(crate::bot::Bot::new).collect();
+    // Pairs in one line, by who is ahead, from when there was room between them.
+    let mut lined_up = BTreeMap::new();
+    let (mut through, mut inside, mut ridden) = (0, 0, 0);
+    for _ in 0..20 * 150 {
+        let inputs: Vec<Input> = (bots.iter_mut().enumerate())
+            .map(|(i, b)| b.think(&sim, i))
+            .collect();
+        sim.step(&inputs);
+        for i in 0..12 {
+            ridden += u32::from(sim.riders[i].is_grounded_rider());
+            for j in i + 1..12 {
+                let (a, b) = (&sim.riders[i], &sim.riders[j]);
+                let ds = signed_delta(a.s, b.s);
+                if !a.is_grounded_rider() || !b.is_grounded_rider() || (b.x - a.x).abs() >= IN_LINE
+                {
+                    lined_up.remove(&(i, j));
+                } else if ds.abs() >= BESIDE_LENGTH {
+                    let was = lined_up.insert((i, j), ds > 0.0);
+                    through += u32::from(was.is_some_and(|ahead| ahead != (ds > 0.0)));
+                } else {
+                    inside += 2;
+                }
+            }
+        }
+    }
+    (through, inside as f32 / ridden as f32)
+}
+
+#[test]
+fn a_pack_of_bots_never_rides_through_one_another() {
+    // Before M42 13 to 20 times in 5 minutes of each road, 4 to 9 % of the time.
+    let roads: Vec<(u32, f32)> = std::thread::scope(|scope| {
+        let roads: Vec<_> = (1..=4)
+            .map(|seed| scope.spawn(move || ridden_through(seed)))
+            .collect();
+        roads.into_iter().map(|r| r.join().unwrap()).collect()
+    });
+    println!("{roads:?}");
+    assert!(roads.iter().all(|r| r.0 == 0), "{roads:?}");
+    assert!(roads.iter().all(|r| r.1 < 0.01), "{roads:?}");
+}
+
+/// How often bots rode straight through a player among 11 of them who brakes
+/// (stopping now and then), falls and sets off again, in 100 s of `seed`'s
+/// road: through their horse, and over them on foot.
+fn ridden_through_a_player(seed: u64) -> (u32, u32) {
+    let mut sim = Sim::new(World::generate(seed), seed, 20);
+    for k in 0..12 {
+        sim.add_rider_at(10.0 + k as f64 * 4.0, (k % 4) as f32 * 2.5 - 3.75);
+    }
+    let mut bots: Vec<_> = (0..12).map(crate::bot::Bot::new).collect();
+    let mut behind = [false; 12];
+    let (mut through, mut over) = (0, 0);
+    for t in 0..20 * 100 {
+        let mut inputs: Vec<Input> = (bots.iter_mut().enumerate())
+            .map(|(i, b)| b.think(&sim, i))
+            .collect();
+        let me = &sim.riders[0];
+        let pace = [25.0, 15.0, 8.0, 0.0][t / 80 % 4];
+        inputs[0].buttons = if me.speed > pace { Input::BRAKE } else { 0 };
+        if t % 400 == 399 && me.is_grounded_rider() {
+            sim.riders[0].trip();
+        }
+        // Those who are gone come up from behind again.
+        let s = sim.riders[0].s;
+        for k in 1..12 {
+            let o = &mut sim.riders[k];
+            if t % 160 == 0 && o.is_mounted() && signed_delta(s, o.s) > 30.0 {
+                o.s = s - 20.0 - k as f64 * 5.0;
+                behind[k] = false;
+            }
+        }
+        sim.step(&inputs);
+        let me = &sim.riders[0];
+        for k in 1..12 {
+            let o = &sim.riders[k];
+            let ds = signed_delta(o.s, me.s);
+            if !o.is_grounded_rider() || me.airborne || (o.x - me.x).abs() >= IN_LINE {
+                behind[k] = false;
+            } else if ds >= BESIDE_LENGTH {
+                behind[k] = true;
+            } else if ds <= -BESIDE_LENGTH && std::mem::take(&mut behind[k]) {
+                *(if me.is_mounted() {
+                    &mut through
+                } else {
+                    &mut over
+                }) += 1;
+            }
+        }
+    }
+    (through, over)
+}
+
+#[test]
+fn bots_go_around_a_player_who_brakes_falls_and_sets_off() {
+    let roads: Vec<(u32, u32)> = (1..=6).map(ridden_through_a_player).collect();
+    println!("{roads:?}");
+    assert_eq!(roads.iter().map(|r| r.0).sum::<u32>(), 0, "{roads:?}");
+    // (On foot now and then a weak one that isn't looking.)
+    assert!(roads.iter().map(|r| r.1).sum::<u32>() <= 6, "{roads:?}");
 }

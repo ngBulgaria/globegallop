@@ -2,12 +2,25 @@
 # Every check a change must pass, in one go:
 #   formatting, both clippy runs, the Rust tests, backups and deploy.sh, the WASM build, a syntax
 #   check of every client script, the client's Node tests, and `cargo audit` when installed.
-#   ./check.sh          stops at the first failing step and names it
+#   ./check.sh          everything, before a commit; stops at the first failing step and names it
+#   ./check.sh shared   only the parts named, while you work: shared, server, client, deploy
 # Needs: rustup (it installs the Rust of rust-toolchain.toml), wasm-pack, Node 22+, and Docker
 # for a throwaway Postgres (or TEST_DATABASE_URL, a Postgres the tests may make databases in; skips the backup tests).
 # Optional: cargo-audit (`cargo install cargo-audit --locked`), for known advisories.
 set -euo pipefail
 cd "$(dirname "$0")"
+
+parts=" ${*:-shared server client deploy} "
+for part in $parts; do
+  case "$part" in
+    shared | server | client | deploy) ;;
+    *) echo "no part '$part': shared, server, client, deploy (none: everything)" >&2; exit 2 ;;
+  esac
+done
+has() { [[ "$parts" == *" $1 "* ]]; }
+
+# Other programs go first.
+renice -n 10 -p $$ >/dev/null 2>&1 || true
 
 step() {
   local name="$1"
@@ -71,24 +84,37 @@ node_check() {
 
 step "Rust version (rust-toolchain.toml = Dockerfile)" rust_pinned
 step "format (cargo fmt --check)" cargo fmt --all -- --check
-step "clippy (workspace)" cargo clippy --workspace --all-targets -- -D warnings
-step "clippy (shared, wasm)" cargo clippy -p gallop-shared --features wasm --target wasm32-unknown-unknown -- -D warnings
-step "Postgres for the tests" start_postgres
-step "tests (cargo test)" cargo test --workspace
-if [ -n "$postgres_id" ]; then
-  step "backups (tests/backup_test.sh)" test_backups
-else
-  printf '\n== backups: skipped (TEST_DATABASE_URL is set; they need the throwaway Postgres)\n'
-fi
-step "deploying (tests/deploy_test.sh)" tests/deploy_test.sh
-step "WASM build (client/pkg)" wasm-pack build shared --profile wasm --target web --out-dir ../client/pkg --no-pack -- --features wasm
-step "client syntax (node --check)" node_check
-step "client tests (node --test)" node --test 'tests/client/*.test.mjs'
 
-if cargo audit --version >/dev/null 2>&1; then
-  step "advisories (cargo audit)" cargo audit
-else
-  printf '\n== advisories: skipped (cargo-audit not installed: cargo install cargo-audit --locked)\n'
+if has shared; then
+  step "clippy (shared)" cargo clippy -p gallop-shared --all-targets -- -D warnings
+  step "clippy (shared, wasm)" cargo clippy -p gallop-shared --features wasm --target wasm32-unknown-unknown -- -D warnings
+  step "tests (shared)" cargo test -p gallop-shared
 fi
 
-printf '\nAll checks passed.\n'
+if has server; then
+  step "clippy (server, loadtest)" cargo clippy -p gallop-server -p gallop-loadtest --all-targets -- -D warnings
+  step "Postgres for the tests" start_postgres
+  step "tests (server, loadtest)" cargo test -p gallop-server -p gallop-loadtest
+  if [ -n "$postgres_id" ]; then
+    step "backups (tests/backup_test.sh)" test_backups
+  else
+    printf '\n== backups: skipped (TEST_DATABASE_URL is set; they need the throwaway Postgres)\n'
+  fi
+fi
+
+if has client; then
+  step "WASM build (client/pkg)" wasm-pack build shared --profile wasm --target web --out-dir ../client/pkg --no-pack -- --features wasm
+  step "client syntax (node --check)" node_check
+  step "client tests (node --test)" node --test 'tests/client/*.test.mjs'
+fi
+
+if has deploy; then
+  step "deploying (tests/deploy_test.sh)" tests/deploy_test.sh
+  if cargo audit --version >/dev/null 2>&1; then
+    step "advisories (cargo audit)" cargo audit
+  else
+    printf '\n== advisories: skipped (cargo-audit not installed: cargo install cargo-audit --locked)\n'
+  fi
+fi
+
+printf '\nAll checks passed (%s).\n' "$(echo $parts)"

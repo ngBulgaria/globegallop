@@ -17,13 +17,14 @@
 
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 
+use crate::contact::{Body, Room, room_among};
 use crate::magic::{Entity, Orb};
 use crate::protocol::RaceStart;
 use crate::protocol::{ClientMsg, INTEREST_RADIUS, RiderView, Snapshot, Standings, Welcome};
 use crate::race::{RaceView, countdown_ticks};
 use crate::rider::{Input, Rider, Surroundings};
 use crate::sim::{Event, in_kick_reach, kick_aim};
-use crate::tuning::HORSE_STOP_DECELERATION;
+use crate::tuning::{ACCELERATION, BRAKE_DECELERATION, HOLD_LOOK, HORSE_STOP_DECELERATION};
 use crate::world::{World, signed_delta};
 
 /// How far in the past other riders are drawn on a steady line, in server
@@ -51,6 +52,11 @@ const SNAPSHOT_BUFFER: usize = 20;
 const MAX_LEAD_S: f64 = 0.5;
 /// Moves bigger than this between two states are teleports (respawns): not blended.
 const TELEPORT_DISTANCE: f32 = 30.0;
+/// Horses near us (M42) are taken to go on slowing down or speeding up and
+/// moving sideways as they last did for this long, seconds…
+const TREND_S: f32 = 0.2;
+/// …sideways at most this fast, m/s (more is a rider moved, not steering).
+const TREND_SIDE: f32 = 8.0;
 /// Back in the saddle this far (m) from where they were on foot is a respawn,
 /// however near: not blended either (on foot nobody gets that far in a tick).
 const RESPAWN_DISTANCE: f32 = 3.0;
@@ -130,6 +136,8 @@ pub struct NetClient {
     last_correction: (f64, f64),
     has_state: bool,
     around: Surroundings,
+    /// The horses around us in the newest snapshot that can be run into (M42).
+    near: Vec<Near>,
     gaps: (Option<f32>, Option<f32>),
     next_seq: u32,
     /// Inputs not yet applied by the server, with the kick side we predicted.
@@ -192,6 +200,7 @@ impl NetClient {
             last_correction: (0.0, 0.0),
             has_state: false,
             around: Surroundings::default(),
+            near: Vec::new(),
             gaps: (None, None),
             next_seq: 1,
             pending: VecDeque::new(),
@@ -321,8 +330,8 @@ impl NetClient {
         }
         self.prev_me = self.me.clone();
         if self.has_state && self.runs(self.my_tick() as u64) {
-            self.me
-                .step(&input, aim, &self.around, &self.world, self.dt);
+            let around = self.around_after(&self.me, self.pending.len() - 1);
+            self.me.step(&input, aim, &around, &self.world, self.dt);
             self.world.keep_near([self.me.s]);
         }
         ClientMsg::Input {
@@ -359,6 +368,20 @@ impl NetClient {
             .min_by(|a, b| (a.1 * a.1 + a.2 * a.2).total_cmp(&(b.1 * b.1 + b.2 * b.2)))
             .map(|(id, ..)| id);
         (aim, target)
+    }
+
+    /// What the server will find around `me` (M42) `ticks` ticks after the
+    /// newest snapshot: its pull and wake, and the room between the others.
+    fn around_after(&self, me: &Rider, ticks: usize) -> Surroundings {
+        if !me.is_grounded_rider() {
+            return self.around;
+        }
+        let secs = ticks as f32 * self.dt;
+        let bodies = self.near.iter().map(|o| o.after(me, secs));
+        Surroundings {
+            room: room_among(me.id, me.speed, self.dt, bodies),
+            ..self.around
+        }
     }
 
     /// The server tick our predicted rider is at: the newest snapshot plus
@@ -460,16 +483,21 @@ impl NetClient {
         let tick_before = self.has_state.then(|| self.my_tick());
 
         // Reconcile: server state, then replay inputs it has not applied yet.
-        self.around = snap.around;
+        self.around = Surroundings {
+            room: Room::default(), // worked out for each tick
+            ..snap.around
+        };
         self.gaps = (snap.gap_ahead, snap.gap_behind);
         self.players = snap.players;
         let ack = snap.ack_seq;
         self.pending.retain(|&(seq, ..)| seq_is_after(seq, ack));
         self.keep_distance(ack, snap.waiting);
+        self.near = Near::riders(&snap, self.snapshots.back(), self.dt);
         let mut me = snap.you.clone();
-        for (tick, (_, input, aim)) in (snap.tick + 1..).zip(&self.pending) {
-            if self.runs(tick) {
-                me.step(input, *aim, &self.around, &self.world, self.dt);
+        for (k, (_, input, aim)) in self.pending.iter().enumerate() {
+            if self.runs(snap.tick + 1 + k as u64) {
+                let around = self.around_after(&me, k);
+                me.step(input, *aim, &around, &self.world, self.dt);
             }
         }
         if self.spectator {
@@ -660,6 +688,68 @@ impl NetClient {
     }
 }
 
+/// Another horse near us, as the newest snapshot has it, and what it is doing.
+#[derive(Debug, Clone, Copy)]
+struct Near {
+    id: u32,
+    s: f64,
+    x: f32,
+    speed: f32,
+    /// How fast its speed changes (m/s²) and it moves sideways (m/s): since
+    /// the snapshot before.
+    gain: f32,
+    side: f32,
+}
+
+impl Near {
+    /// Those in `snap` close enough to matter before the next few snapshots.
+    fn riders(snap: &Snapshot, before: Option<&Snapshot>, dt: f32) -> Vec<Self> {
+        let solid = |r: &&RiderView| r.mounted && !r.airborne;
+        let close = |r: &&RiderView| signed_delta(snap.you.s, r.s).abs() < 2.0 * HOLD_LOOK;
+        // (Older than a few ticks, it says little about now.)
+        let before = before
+            .map(|b| (b, (snap.tick - b.tick) as f32 * dt))
+            .filter(|&(_, secs)| secs <= TREND_S);
+        (snap.riders.iter().filter(solid).filter(close))
+            .map(|r| {
+                let was = before.and_then(|(b, secs)| {
+                    let was = b.riders.iter().find(|o| o.id == r.id);
+                    was.filter(|o| solid(o)).map(|o| (o, secs))
+                });
+                let (gain, side) = was.map_or((0.0, 0.0), |(o, secs)| {
+                    ((r.speed - o.speed) / secs, (r.x - o.x) / secs)
+                });
+                Self {
+                    id: r.id,
+                    s: r.s,
+                    x: r.x,
+                    speed: r.speed,
+                    gain: if gain > 2.0 * ACCELERATION {
+                        0.0 // a boost: at once, and it doesn't go on
+                    } else {
+                        gain.max(-BRAKE_DECELERATION)
+                    },
+                    side: side.clamp(-TREND_SIDE, TREND_SIDE),
+                }
+            })
+            .collect()
+    }
+
+    /// Where it will be, `secs` seconds on, seen from `me`: it goes on as it
+    /// does for [`TREND_S`], then straight on.
+    fn after(&self, me: &Rider, secs: f32) -> Body {
+        let trend = secs.min(TREND_S);
+        let speed = (self.speed + self.gain * trend).max(0.0);
+        let ridden = (self.speed + speed) * 0.5 * trend + speed * (secs - trend);
+        Body {
+            id: self.id,
+            ahead: signed_delta(me.s, self.s) + ridden,
+            aside: self.x + self.side * trend - me.x,
+            speed,
+        }
+    }
+}
+
 /// How many ticks back others are drawn when snapshots arrive `jitter_ms`
 /// from when expected, on average: [`INTERPOLATION_DELAY_TICKS`] on a steady
 /// line, more on a shaky one, up to [`MAX_DELAY_TICKS`].
@@ -735,7 +825,8 @@ mod tests {
     use crate::protocol::PROTOCOL_VERSION;
     use crate::sim::Sim;
     use crate::tuning::{
-        CANTER_SPEED, GALLOP_SPEED, PULL_MAX, SHIELD_TIME, SLIPSTREAM_BOOST, TROT_SPEED,
+        CANTER_SPEED, GALLOP_SPEED, HORSE_LENGTH, PULL_MAX, SHIELD_TIME, SLIPSTREAM_BOOST,
+        TROT_SPEED,
     };
 
     const SEED: u32 = 6;
@@ -1002,6 +1093,46 @@ mod tests {
         let predicted = assert_prediction_is_exact(sim, id, |_| none, none, 150);
         assert!(predicted.last().unwrap().speed > CANTER_SPEED * 1.05);
         assert_eq!(predicted.last().unwrap().tow, 1.0);
+    }
+
+    #[test]
+    fn prediction_holds_us_behind_a_horse_as_the_server_does() {
+        let mut sim = Sim::new(world(), 1, 20);
+        let id = sim.add_rider_at(20.0, 0.0);
+        sim.add_rider_at(27.0, 0.0);
+        for r in &mut sim.riders {
+            r.speed = GALLOP_SPEED;
+        }
+        let mut client = NetClient::new(&welcome(id));
+        client.world = sim.world.clone();
+        client.on_snapshot(snapshot_of(&sim, id, 0), 0.0);
+        // 4 ticks of latency, on the 200 m start straight.
+        let mut predicted = VecDeque::new();
+        let (mut held, mut off) = (0, 0.0);
+        for tick in 0..120 {
+            let now = tick as f64 * 50.0;
+            client.step(Input::default(), now);
+            predicted.push_back(client.me().clone());
+            if predicted.len() <= 4 {
+                continue;
+            }
+            sim.step(&[Input::default(); 2]);
+            let (me, was) = (&sim.riders[0], predicted.pop_front().unwrap());
+            assert!(
+                (me.s - was.s).abs() < 0.05,
+                "tick {tick}: {} {}",
+                me.s,
+                was.s
+            );
+            assert_eq!(me.x, was.x);
+            off = (me.s - was.s).abs();
+            let front = signed_delta(me.s, sim.riders[1].s);
+            held += u32::from(front < HORSE_LENGTH + 0.2);
+            client.on_snapshot(snapshot_of(&sim, id, tick - 3), now);
+        }
+        assert!(off < 0.01, "{off}");
+        assert!(held > 60, "{held}");
+        assert!(signed_delta(sim.riders[0].s, sim.riders[1].s) > HORSE_LENGTH - 0.05);
     }
 
     #[test]

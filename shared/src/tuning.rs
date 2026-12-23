@@ -182,6 +182,38 @@ pub const SLINGSHOT_BOOST: f32 = 0.25;
 /// …for this many seconds × the charge.
 pub const SLINGSHOT_TIME: f32 = 1.5;
 
+// ---- Solid horses (M42) ----------------------------------------------------------
+// Nobody rides through another horse (user, 2026-12-23: "you need to go around
+// him otherwise u slow down"; "start following him"): see `contact.rs`.
+
+/// A horse, nose to tail and across with its rider's legs, metres.
+pub const HORSE_LENGTH: f32 = 2.7;
+pub const HORSE_WIDTH: f32 = 0.9;
+/// Closer to our line than this a horse is in our way: a little less than
+/// [`HORSE_WIDTH`], so one ridden along shoulder to shoulder never is.
+pub const IN_LINE: f32 = 0.8;
+/// Two horses are beside each other (and can't move into one another) while
+/// their middles are closer than this along the road: a little less than a
+/// horse, so a rider at someone's tail can still steer out.
+pub const BESIDE_LENGTH: f32 = 2.2;
+/// Riding up to the horse ahead we lose what we are faster by this gently
+/// (m/s²), then follow at its speed…
+pub const HOLD_GENTLY: f32 = 16.0;
+/// …closing up this share of the room left per second at the end.
+pub const HOLD_EASE: f32 = 5.0;
+/// When it brakes or somebody cuts in we slow down by up to this, m/s².
+pub const HOLD_DECELERATION: f32 = 25.0;
+/// Into another horse already (landed there), the one behind goes at most
+/// this much slower until they are apart, m/s…
+pub const HOLD_DROP_BACK: f32 = 3.0;
+/// …unless it is this much faster (m/s) and their middles are closer than
+/// this (metres; no tail is run into this far in one tick): someone got on
+/// their horse right where it was riding, and it rides on.
+pub const HOLD_NOT_FROM: f32 = 8.0;
+pub const HOLD_NOT_WITHIN: f32 = 1.2;
+/// Horses ahead are looked at this far, metres (enough to lose 30 m/s).
+pub const HOLD_LOOK: f32 = 30.0;
+
 // ---- Pull toward other riders --------------------------------------------------
 
 /// Beyond this gap to the nearest rider ahead, a rider gets a speed bonus
