@@ -8,6 +8,7 @@
 
 use std::collections::BTreeMap;
 
+use gallop_shared::coded::Crash;
 use gallop_shared::golden::RIDING;
 use gallop_shared::hazards::HazardKind;
 use gallop_shared::horses::{Horse, Strategy};
@@ -41,6 +42,12 @@ struct Runner {
     grid: usize,
     /// `None`: a person rode.
     horse: Option<HorseThen>,
+    /// It rode by code of its own (M31)…
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    by_code: bool,
+    /// …until that crashed, and its strategy rode on.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    code_crashed: Option<CodeCrash>,
     /// `None`: not finished.
     finish_s: Option<f64>,
     /// Left the race.
@@ -59,6 +66,12 @@ struct Runner {
     /// Flights off cliffs and ramps, landed well.
     good_landings: u32,
     slingshots: u32,
+}
+
+#[derive(Debug, Clone, Serialize)]
+struct CodeCrash {
+    t: f64,
+    why: String,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -163,6 +176,23 @@ impl Summary {
             passed: Vec::new(),
             leads: None,
             led: None,
+        }
+    }
+
+    /// This horse rides by code of its own.
+    pub(crate) fn rides_by_code(&mut self, id: u32) {
+        if let Some(r) = self.runners.get_mut(&id) {
+            r.by_code = true;
+        }
+    }
+
+    /// Its code crashed, `time` seconds after GO.
+    pub(crate) fn code_crashed(&mut self, crash: &Crash, time: f32) {
+        if let Some(r) = self.runners.get_mut(&crash.id) {
+            r.code_crashed = Some(CodeCrash {
+                t: round(time as f64),
+                why: crash.why.chars().take(200).collect(),
+            });
         }
     }
 

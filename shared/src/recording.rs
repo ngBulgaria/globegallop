@@ -2,6 +2,9 @@
 //! its field, and what the people in it pressed. Everything else follows from
 //! that, as the game is deterministic; without people it is next to nothing.
 //!
+//! A horse that rides by code of its own (M31) is written down like a person,
+//! by what it pressed: the race rides again without the code.
+//!
 //! It only goes the same way in a game that rides the same: a recording is
 //! kept with the [`RIDING`](crate::golden::RIDING) it was made under.
 
@@ -36,6 +39,11 @@ pub struct Recording {
     horses: Vec<Horse>,
     /// Who left the race, and before which tick.
     left: Vec<(u32, u32)>,
+    /// What the horses that rode by code pressed, until they finished (or
+    /// their code crashed: then their prebuilt strategy rides on). Packed
+    /// behind the rest, and only if there are any.
+    #[serde(skip)]
+    coded: Vec<(u32, Vec<Held>)>,
 }
 
 impl Recording {
@@ -54,12 +62,20 @@ impl Recording {
             people: people.iter().map(|&id| (id, Vec::new())).collect(),
             horses,
             left: Vec::new(),
+            coded: Vec::new(),
         }
     }
 
-    /// A person's rider was given this for the next tick.
+    /// These riders among the horses ride by code.
+    pub fn by_code(&mut self, ids: impl IntoIterator<Item = u32>) {
+        self.coded = ids.into_iter().map(|id| (id, Vec::new())).collect();
+    }
+
+    /// A person's rider, or a horse that rides by code, was given this for
+    /// the next tick.
     pub fn press(&mut self, id: u32, (input, kicked): Pressed) {
-        let Some((_, held)) = self.people.iter_mut().find(|(who, _)| *who == id) else {
+        let mut all = self.people.iter_mut().chain(&mut self.coded);
+        let Some((_, held)) = all.find(|(who, _)| *who == id) else {
             return;
         };
         match held.last_mut() {
@@ -78,11 +94,19 @@ impl Recording {
     }
 
     pub fn to_bytes(&self) -> Vec<u8> {
-        postcard::to_allocvec(self).expect("a recording serializes")
+        let mut bytes = postcard::to_allocvec(self).expect("a recording serializes");
+        if !self.coded.is_empty() {
+            bytes.extend(postcard::to_allocvec(&self.coded).expect("presses serialize"));
+        }
+        bytes
     }
 
     pub fn from_bytes(bytes: &[u8]) -> Option<Self> {
-        postcard::from_bytes(bytes).ok()
+        let (mut recording, rest): (Self, _) = postcard::take_from_bytes(bytes).ok()?;
+        if !rest.is_empty() {
+            recording.coded = postcard::from_bytes(rest).ok()?;
+        }
+        Some(recording)
     }
 
     /// The race on its grid, to be ridden again.
@@ -91,7 +115,9 @@ impl Recording {
         let bots = Bots::Horses(self.horses.clone());
         Replay {
             ride: Ride::new(self.rules, self.seed, self.tick_rate, &people, &bots),
-            at: people.iter().map(|&id| (id, (0, 0))).collect(),
+            at: (self.people.iter().chain(&self.coded))
+                .map(|&(id, _)| (id, (0, 0)))
+                .collect(),
             left: 0,
             recording: Arc::new(self),
         }
@@ -103,7 +129,7 @@ impl Recording {
 pub struct Replay {
     pub ride: Ride,
     recording: Arc<Recording>,
-    /// Where each person's presses are read: which [`Held`], and how many of
+    /// Where each one's presses are read: which [`Held`], and how many of
     /// its ticks are used.
     at: BTreeMap<u32, (usize, u32)>,
     /// How many of those who left have.
@@ -120,9 +146,10 @@ impl Replay {
             self.ride.retire(id);
             self.left += 1;
         }
-        let (people, at) = (&self.recording.people, &mut self.at);
+        let (recording, at) = (&self.recording, &mut self.at);
         self.ride.step(|r| {
-            let (_, held) = people.iter().find(|(id, _)| *id == r.id)?;
+            let mut all = recording.people.iter().chain(&recording.coded);
+            let (_, held) = all.find(|(id, _)| *id == r.id)?;
             let (k, used) = at.get_mut(&r.id)?;
             let now = held.get(*k)?;
             *used += 1;
