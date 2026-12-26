@@ -1,10 +1,15 @@
 // The horses' agent (M31 C): what a model is told, reading its answer, decisions.md, asking, the pull request.
 import { test } from "node:test";
 import assert from "node:assert/strict";
+import { execFileSync, spawnSync } from "node:child_process";
+import { chmodSync, cpSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { fileURLToPath } from "node:url";
 import { ask } from "../../agent/ask.mjs";
 import { entry, recent, withEntry } from "../../agent/decisions.mjs";
 import { firstMessage, namesItself, parseAnswer, problemWith, shortly } from "../../agent/prompt.mjs";
-import { body } from "../../agent/pull-request.mjs";
+import { body, title } from "../../agent/pull-request.mjs";
 import { lastRaces, raceLines } from "../../agent/races.mjs";
 
 const horse = { number: 3, name: "Ironhoof", strategy: "brawler", settings: { kicks: 6 } };
@@ -129,8 +134,69 @@ test("a horse's real races in a line each; without them the agent goes on", asyn
 
 test("the pull request quotes the models' words in blocks they can't end", () => {
   const words = "Faster. @somebody ![x](http://x)\n````\n# mine";
-  const text = body([{ number: 3, horse, first: true, changes: words, before: report(40.5), after: report(40.2) }]);
-  assert.ok(text.includes("## 3 Ironhoof (its first code)") && text.includes("ok   rocks: 40 of 40"));
+  const about = { number: 3, horse, first: true, changes: words, before: report(40.5), after: report(40.2) };
+  assert.equal(title(about), "Ironhoof (3): its first code");
+  const text = body(about);
+  assert.ok(text.includes("ok   rocks: 40 of 40"));
   const outside = text.split(/^````(?:text)?$/m).filter((_, k) => k % 2 === 0).join("");
   assert.ok(!outside.includes("@somebody") && !outside.includes("# mine"));
+});
+
+const AGENT = fileURLToPath(new URL("../../agent/", import.meta.url));
+
+test("the agent works on all horses that have a model, or on one of them", () => {
+  const list = (...which) => spawnSync("node", [join(AGENT, "agent.mjs"), "--list", ...which], {
+    encoding: "utf8", env: { ...process.env, HORSE_MODELS: "4=acme/rocket:free 7=acme/wonder:free" },
+  });
+  assert.equal(list().stdout, "[4,7]\n");
+  assert.equal(list("all").stdout, "[4,7]\n");
+  assert.equal(list("7").stdout, "[7]\n");
+  const none = list("5");
+  assert.equal(none.status, 2);
+  assert.match(none.stderr, /horse 5 has no model/);
+});
+
+test("each horse gets a pull request of its own, which changes only its folder; one that fails doesn't stop the others", () => {
+  const dir = mkdtempSync(join(tmpdir(), "gallop-agent-"));
+  try {
+    const [repo, bin] = [join(dir, "repo"), join(dir, "bin")];
+    const git = (...args) => execFileSync("git", args, { cwd: repo, encoding: "utf8", stdio: ["ignore", "pipe", "ignore"] }).trim();
+    for (const d of [repo, bin]) mkdirSync(d);
+    execFileSync("git", ["init", "--quiet", "--bare", join(dir, "origin")]);
+    cpSync(AGENT, join(repo, "agent"), { recursive: true });
+    writeFileSync(join(repo, ".gitignore"), "target\n");
+    for (const folder of ["03-ironhoof", "04-dustwind", "05-rainbow"]) {
+      mkdirSync(join(repo, "horses", folder), { recursive: true });
+      writeFileSync(join(repo, "horses", folder, "horse.json"), "{}");
+      const passed = join(repo, "target/agent/passed", folder.slice(0, 2));
+      mkdirSync(join(passed, "horses", folder), { recursive: true });
+      for (const name of ["ride.rs", "decisions.md"]) writeFileSync(join(passed, "horses", folder, name), `${name} of ${folder}`);
+      const about = { number: Number(folder.slice(0, 2)), folder, horse: { name: folder }, first: true, changes: "Faster.", before: report(40.5), after: report(40.2) };
+      writeFileSync(join(passed, "about.json"), JSON.stringify(about));
+    }
+    git("init", "--quiet", "-b", "develop");
+    git("remote", "add", "origin", join(dir, "origin"));
+    git("add", ".");
+    git("-c", "user.name=t", "-c", "user.email=t@example.com", "commit", "--quiet", "-m", "start");
+    // In place of GitHub: 04 has one open (number 12), 03 can't be made.
+    const said = join(dir, "said");
+    writeFileSync(join(bin, "gh"), `#!/bin/sh
+echo "$*" >> "${said}"
+case "$*" in *"pr list"*04-dustwind*) echo 12 ;; *"pr create"*03-ironhoof*) exit 1 ;; esac
+`);
+    chmodSync(join(bin, "gh"), 0o755);
+    const done = spawnSync("node", ["agent/pull-request.mjs"], { cwd: repo, encoding: "utf8", env: { ...process.env, PATH: `${bin}:${process.env.PATH}` } });
+    assert.equal(done.status, 1, "it says that one failed");
+    for (const folder of ["04-dustwind", "05-rainbow"]) {
+      const files = git("diff", "--name-only", "develop", `origin/horses/${folder}`).split("\n");
+      assert.deepEqual(files, [`horses/${folder}/decisions.md`, `horses/${folder}/ride.rs`]);
+      assert.equal(git("rev-list", "--count", `develop..origin/horses/${folder}`), "1");
+    }
+    const calls = readFileSync(said, "utf8");
+    assert.match(calls, /pr edit 12 --title 04-dustwind \(4\): its first code/);
+    assert.match(calls, /pr create --base develop --head horses\/05-rainbow/);
+    assert.match(calls, /workflow run check.yml --ref horses\/05-rainbow/);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
 });
