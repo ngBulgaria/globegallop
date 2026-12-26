@@ -56,11 +56,11 @@ const LAP_REGION_MIN: f64 = 300.0;
 const START_STRAIGHT: usize = 40;
 /// Tightest and gentlest curve radius in metres (was 150-700; tighter and
 /// more bends, user decision, Dec 2026).
-const MIN_RADIUS: f32 = 80.0;
+pub const MIN_RADIUS: f32 = 80.0;
 const MAX_RADIUS: f32 = 450.0;
 /// A single bend turns at most this far (radians, about 120°), so a tight
 /// bend is a short one and the road doesn't curl back over itself.
-const MAX_TURN: f32 = 2.1;
+pub const MAX_TURN: f32 = 2.1;
 /// Chance a bend turns the other way from the last one: mostly S-bends, so
 /// bends stay apart and the heading doesn't drift round in circles.
 const SWITCH_CHANCE: f32 = 0.7;
@@ -954,7 +954,7 @@ fn bump(t: f32) -> f32 {
 }
 
 /// Eases 0 → 1 over the first quarter, holds, eases 1 → 0 over the last quarter.
-fn plateau(t: f32) -> f32 {
+pub fn plateau(t: f32) -> f32 {
     let edge = (t.min(1.0 - t) / 0.25).clamp(0.0, 1.0);
     edge * edge * (3.0 - 2.0 * edge) // smoothstep
 }

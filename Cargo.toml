@@ -1,6 +1,6 @@
 [workspace]
 resolver = "3"
-members = ["shared", "server", "loadtest", "horse-code", "horse-code/api"]
+members = ["shared", "server", "loadtest", "horse-code", "horse-code/api", "riding-test"]
 
 [workspace.package]
 version = "0.1.0"
@@ -16,6 +16,9 @@ opt-level = 2
 opt-level = 2
 
 [profile.dev.package.gallop-horse-code]
+opt-level = 2
+
+[profile.dev.package.gallop-riding-test]
 opt-level = 2
 
 # Debug builds would take seconds to compress the client files.

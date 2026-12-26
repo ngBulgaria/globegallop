@@ -29,6 +29,7 @@ COPY shared shared
 COPY server server
 COPY loadtest loadtest
 COPY horse-code horse-code
+COPY riding-test riding-test
 COPY horses horses
 COPY client client
 

@@ -69,7 +69,7 @@ shared by the two sites. On your own computer it is at http://airace.localhost:8
 
 Its pages are in `client/airace/`, the horses in `horses/` (a folder each, with a
 `horse.json`: a name, a strategy and its settings; a `ride.rs` beside it would be code of its own that
-rides it, see `horse-code/`), and the server's part in `server/src/` (`featured.rs`, `bets.rs`, `odds.rs`,
+rides it, see `horse-code/`, and must pass the riding test: `./check.sh horse 03`), and the server's part in `server/src/` (`featured.rs`, `bets.rs`, `odds.rs`,
 `records.rs`).
 
 ## How it is built
