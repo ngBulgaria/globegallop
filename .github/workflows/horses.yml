@@ -1,6 +1,6 @@
 # The featured race's horses (horses/) change only by pull requests that change nothing else, so each such change can be
-# reviewed on its own (the merges of develop into main aside). Whether the horses are within the rules is a test, run by
-# the Check workflow.
+# reviewed on its own (the merges of develop into main aside). Whether the horses and their code are within the rules is
+# found out by the Check workflow, which builds and tests them.
 name: Horses
 
 on:
@@ -34,9 +34,9 @@ jobs:
               printf '::error::A pull request that changes horses/ may change nothing else:\n%s\n' "$others"
               exit 1
             fi
-            bad=$(printf '%s\n' "$changed" | grep '^horses/' | grep -v '^horses/[0-9][0-9]-[a-z-]*\.json$' || true)
+            bad=$(printf '%s\n' "$changed" | grep '^horses/' | grep -Ev '^horses/[0-9]{2}-[a-z-]+/(horse\.json|ride\.rs|notes\.txt)$' || true)
             if [ -n "$bad" ]; then
-              printf '::error::Only horses/NN-name.json files:\n%s\n' "$bad"
+              printf '::error::Only horse.json, ride.rs and notes.txt in horses/NN-name/:\n%s\n' "$bad"
               exit 1
             fi
           fi

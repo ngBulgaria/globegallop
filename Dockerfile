@@ -28,6 +28,8 @@ COPY Cargo.toml Cargo.lock ./
 COPY shared shared
 COPY server server
 COPY loadtest loadtest
+COPY horse-code horse-code
+COPY horses horses
 COPY client client
 
 # Cache mounts keep the cargo registry, build artifacts and wasm-pack's tool

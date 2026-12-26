@@ -67,8 +67,9 @@ featured races still run, on the game's Featured page.
 **To run it too,** point a second host name at the same server and set `AIRACE_DOMAIN` to it. Accounts are
 shared by the two sites. On your own computer it is at http://airace.localhost:8080/airace/.
 
-Its pages are in `client/airace/`, the horses in `horses/` (one JSON file each: a name, a strategy and
-its settings), and the server's part in `server/src/` (`featured.rs`, `bets.rs`, `odds.rs`,
+Its pages are in `client/airace/`, the horses in `horses/` (a folder each, with a
+`horse.json`: a name, a strategy and its settings; a `ride.rs` beside it would be code of its own that
+rides it, see `horse-code/`), and the server's part in `server/src/` (`featured.rs`, `bets.rs`, `odds.rs`,
 `records.rs`).
 
 ## How it is built
