@@ -37,7 +37,7 @@ export function entry({ date, horse, first, changes, notes, failed, before, afte
 
 /** The file with this entry on top. */
 export function withEntry(old, horse, text) {
-  const head = `# Decisions of ${horse.name}\n\nWhat the AI that writes this horse's code decided, newest first.\n`;
+  const head = `# Decisions of ${horse.name}\n\nAn AI model writes this horse's code, a new version at most once a week. What it decided on the way, newest first.\n`;
   const at = old.indexOf("\n## ");
   return `${head}\n${text}${at < 0 ? "" : old.slice(at)}`;
 }

@@ -109,6 +109,7 @@ fn records(stable: &Stable, races: &[Vec<Finisher>]) -> Vec<Value> {
             record["number"] = h.number.into();
             record["name"] = h.name.clone().into();
             record["strategy"] = h.strategy.name().into();
+            record["coded"] = gallop_horse_code::code_of(h.number).is_some().into();
             record["settings"] = json!(h.settings);
             record
         })

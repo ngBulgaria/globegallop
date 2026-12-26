@@ -12,6 +12,9 @@ export const STRATEGIES = {
   risk_taker: "Risk taker",
 };
 
+/// How a horse of the stable rides, in a word or two: its strategy, or "AI-written" once an AI model writes its code (M31).
+export const rides = (horse) => (horse?.coded ? "AI-written" : STRATEGIES[horse?.strategy] ?? horse?.strategy ?? "");
+
 /// One line for each runner of `race` (of `schedule`), the favourite first:
 /// { key (as bets know them, null without odds), name, horse (its number) or
 /// person (true), strategy, wins, top3, races, form, win (the coefficient) }.
@@ -34,7 +37,7 @@ export function lineup(race, odds, schedule) {
       shown: Boolean(r.name), // a person without a name has no page
       horse: r.horse ?? null,
       person: Boolean(r.person),
-      strategy: STRATEGIES[record?.strategy] ?? "",
+      strategy: rides(record),
       wins: record?.wins ?? 0,
       top3: record?.top3 ?? 0,
       races: record?.races ?? 0,

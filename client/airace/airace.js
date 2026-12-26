@@ -6,7 +6,7 @@
 
 import { api } from "/js/account.js";
 import { betOn, betsSchedule } from "/airace/bets.js";
-import { lineup, lineupNote, STRATEGIES } from "/airace/lineup.js";
+import { lineup, lineupNote, rides } from "/airace/lineup.js";
 import { formButton, pageOf, setupPages } from "/airace/pages.js";
 import { horseLink, link, personLink } from "/airace/records.js";
 import { watchSchedule } from "/airace/watch.js";
@@ -194,7 +194,7 @@ function renderStable() {
   rows($("horses"), stable, (h) => [
     [
       link(h.name, horseLink(h.number)),
-      formButton(`horse ${h.number}`, STRATEGIES[h.strategy] ?? h.strategy,
+      formButton(`horse ${h.number}`, rides(h),
         h.form.length ? ` · form ${h.form.join("-")}` : " · no races yet"),
     ],
     [`${h.wins}/${h.races}`],

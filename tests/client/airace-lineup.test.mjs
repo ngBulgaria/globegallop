@@ -54,3 +54,10 @@ test("◀ ▶ on the Watch page go to the rider a place ahead or behind, round t
   assert.equal(besideRider(riders.slice(0, 2), 7, 1), null);
   assert.equal(besideRider([], 7, 1), null);
 });
+
+test("a horse whose code an AI writes says so instead of its strategy", async () => {
+  const { rides, STRATEGIES } = await import(new URL("../../client/airace/lineup.js", import.meta.url));
+  assert.equal(rides({ strategy: "closer", coded: true }), "AI-written");
+  assert.equal(rides({ strategy: "closer", coded: false }), STRATEGIES.closer);
+  assert.equal(rides(undefined), "");
+});
