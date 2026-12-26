@@ -576,6 +576,19 @@ dependencies = [
 ]
 
 [[package]]
+name = "gallop-horse-api"
+version = "0.1.0"
+
+[[package]]
+name = "gallop-horse-code"
+version = "0.1.0"
+dependencies = [
+ "gallop-horse-api",
+ "proc-macro2",
+ "syn 3.0.10",
+]
+
+[[package]]
 name = "gallop-loadtest"
 version = "0.1.0"
 dependencies = [
@@ -592,6 +605,8 @@ dependencies = [
  "axum",
  "flate2",
  "futures-util",
+ "gallop-horse-api",
+ "gallop-horse-code",
  "gallop-shared",
  "getrandom 0.4.4",
  "hmac",
@@ -616,6 +631,7 @@ dependencies = [
 name = "gallop-shared"
 version = "0.1.0"
 dependencies = [
+ "gallop-horse-api",
  "postcard",
  "serde",
  "wasm-bindgen",

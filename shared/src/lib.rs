@@ -7,6 +7,7 @@
 pub mod billboards;
 pub mod bot;
 pub mod by_road;
+pub mod coded;
 pub mod contact;
 pub mod golden;
 pub mod hazards;

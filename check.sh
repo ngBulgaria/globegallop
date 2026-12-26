@@ -86,9 +86,9 @@ step "Rust version (rust-toolchain.toml = Dockerfile)" rust_pinned
 step "format (cargo fmt --check)" cargo fmt --all -- --check
 
 if has shared; then
-  step "clippy (shared)" cargo clippy -p gallop-shared --all-targets -- -D warnings
+  step "clippy (shared, horse-code)" cargo clippy -p gallop-shared -p gallop-horse-api -p gallop-horse-code --all-targets -- -D warnings
   step "clippy (shared, wasm)" cargo clippy -p gallop-shared --features wasm --target wasm32-unknown-unknown -- -D warnings
-  step "tests (shared)" cargo test -p gallop-shared
+  step "tests (shared, horse-code)" cargo test -p gallop-shared -p gallop-horse-code
 fi
 
 if has server; then

@@ -1,0 +1,10 @@
+[package]
+name = "gallop-horse-api"
+description = "What a horse's code sees and answers (no standard library)"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish = false
+
+[lib]
+doctest = false

@@ -1,0 +1,24 @@
+[package]
+name = "gallop-horse-code"
+description = "The code of the featured race's horses, gathered from horses/ and checked as it is built"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish = false
+
+[lib]
+test = false
+doctest = false
+
+[dependencies]
+gallop-horse-api = { path = "api" }
+
+[build-dependencies]
+syn = { version = "3", features = ["full", "visit"] }
+# The lines of what it refuses.
+proc-macro2 = { version = "1", features = ["span-locations"] }
+
+[dev-dependencies]
+syn = { version = "3", features = ["full", "visit"] }
+# The lines of what it refuses.
+proc-macro2 = { version = "1", features = ["span-locations"] }
