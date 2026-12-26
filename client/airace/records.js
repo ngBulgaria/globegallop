@@ -4,7 +4,7 @@
 // From the server: /records/horse, /records/person (server/src/records.rs).
 
 import { api } from "/js/account.js";
-import { rides } from "/airace/lineup.js";
+import { marked, rides } from "/airace/lineup.js";
 import { pageOf } from "/airace/pages.js";
 import { ordinal, placesChart, profitChart, shareBars } from "/airace/charts.js";
 
@@ -123,7 +123,7 @@ function writtenByAi() {
 }
 
 function horsePage(h) {
-  $("record-title").textContent = `${h.name}`;
+  $("record-title").textContent = marked(h.name, h);
   $("record-sub").textContent = `No. ${h.number} · ${rides(h)} · an AI horse`;
   const settings = document.createElement("table");
   settings.className = "stable";
