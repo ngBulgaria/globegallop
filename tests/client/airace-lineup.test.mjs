@@ -22,7 +22,7 @@ test("the favourite is first, everybody with their record and coefficient", () =
   ] };
   const lines = lineup(race, odds, schedule);
   assert.deepEqual(lines.map((l) => l.key), ["s5", "h1", "h2", "s6"]);
-  assert.deepEqual(lines[0], { key: "s5", name: "Ana", shown: true, horse: null, person: true, strategy: "",
+  assert.deepEqual(lines[0], { key: "s5", name: "Ana", shown: true, horse: null, person: true, coded: false, strategy: "",
     wins: 1, top3: 1, races: 3, form: [1, 7, 9], win: 3.1 });
   assert.deepEqual([lines[1].strategy, lines[1].horse, lines[1].wins, lines[1].races], ["Closer", 1, 2, 9]);
   // Someone who isn't shown has no name, record or page.
@@ -55,9 +55,15 @@ test("◀ ▶ on the Watch page go to the rider a place ahead or behind, round t
   assert.equal(besideRider([], 7, 1), null);
 });
 
-test("a horse whose code an AI writes says so instead of its strategy", async () => {
-  const { rides, STRATEGIES } = await import(new URL("../../client/airace/lineup.js", import.meta.url));
+test("a horse whose code an AI writes says so instead of its strategy, with a mark before its name", async () => {
+  const { marked, rides, STRATEGIES } = await import(new URL("../../client/airace/lineup.js", import.meta.url));
   assert.equal(rides({ strategy: "closer", coded: true }), "AI-written");
   assert.equal(rides({ strategy: "closer", coded: false }), STRATEGIES.closer);
   assert.equal(rides(undefined), "");
+  assert.equal(marked("Dustwind", { coded: true }), "🤖 Dustwind");
+  assert.equal(marked("Ironhoof", { coded: false }), "Ironhoof");
+  assert.equal(marked("Ana", { person: true, coded: undefined }), "🏇 Ana");
+  assert.equal(marked("Ironhoof"), "Ironhoof");
+  const stable = schedule.stable.map((h) => ({ ...h, coded: h.number === 2 }));
+  assert.deepEqual(lineup(race, null, { ...schedule, stable }).map((l) => l.coded), [false, false, false, true]);
 });

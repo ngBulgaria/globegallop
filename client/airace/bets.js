@@ -5,7 +5,7 @@
 // Play money only: coins can't be bought, sent or cashed out.
 
 import { api } from "/js/account.js";
-import { rides } from "/airace/lineup.js";
+import { marked, rides } from "/airace/lineup.js";
 import { formButton, pageOf, pager } from "/airace/pages.js";
 import { betText, signedCoins, tiles, when } from "/airace/records.js";
 
@@ -308,7 +308,7 @@ function runnerCell(r, rec) {
   const td = document.createElement("td");
   const strategy = r.person ? "rider" : rides(rec);
   const form = rec?.form?.length ? ` · form ${rec.form.join("-")}` : " · first race";
-  td.append(formButton(`bet ${r.key}`, strategy, form, (r.person ? "🏇 " : "") + runnerName(r)));
+  td.append(formButton(`bet ${r.key}`, strategy, form, marked(runnerName(r), { person: r.person, coded: rec?.coded })));
   return td;
 }
 

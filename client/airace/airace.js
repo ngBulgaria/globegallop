@@ -6,7 +6,7 @@
 
 import { api } from "/js/account.js";
 import { betOn, betsSchedule } from "/airace/bets.js";
-import { lineup, lineupNote, rides } from "/airace/lineup.js";
+import { lineup, lineupNote, marked, rides } from "/airace/lineup.js";
 import { formButton, pageOf, setupPages } from "/airace/pages.js";
 import { horseLink, link, personLink } from "/airace/records.js";
 import { watchSchedule } from "/airace/watch.js";
@@ -122,7 +122,7 @@ function runnerRow(race, l, odds) {
   const tr = document.createElement("tr");
   if (l.person) tr.className = "person";
   const who = document.createElement("td");
-  const name = l.person ? `🏇 ${l.name}` : l.name;
+  const name = marked(l.name, l);
   if (l.shown) who.append(link(name, l.person ? personLink(l.name) : horseLink(l.horse)));
   else who.append(name);
   const sub = document.createElement("small");
@@ -193,7 +193,7 @@ function renderStable() {
   $("stable").hidden = stable.length === 0;
   rows($("horses"), stable, (h) => [
     [
-      link(h.name, horseLink(h.number)),
+      link(marked(h.name, h), horseLink(h.number)),
       formButton(`horse ${h.number}`, rides(h),
         h.form.length ? ` · form ${h.form.join("-")}` : " · no races yet"),
     ],

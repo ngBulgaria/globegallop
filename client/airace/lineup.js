@@ -15,9 +15,12 @@ export const STRATEGIES = {
 /// How a horse of the stable rides, in a word or two: its strategy, or "AI-written" once an AI model writes its code (M31).
 export const rides = (horse) => (horse?.coded ? "AI-written" : STRATEGIES[horse?.strategy] ?? horse?.strategy ?? "");
 
+/// A runner's name with its mark, as in every list: 🏇 a person, 🤖 a horse whose code an AI model writes.
+export const marked = (name, { person, coded } = {}) => (person ? "🏇 " : coded ? "🤖 " : "") + name;
+
 /// One line for each runner of `race` (of `schedule`), the favourite first:
 /// { key (as bets know them, null without odds), name, horse (its number) or
-/// person (true), strategy, wins, top3, races, form, win (the coefficient) }.
+/// person (true), coded (an AI writes its code), strategy, wins, top3, races, form, win (the coefficient) }.
 /// Without `odds` (not there yet) people come first, then the horses.
 export function lineup(race, odds, schedule) {
   const stable = schedule.stable ?? [];
@@ -37,6 +40,7 @@ export function lineup(race, odds, schedule) {
       shown: Boolean(r.name), // a person without a name has no page
       horse: r.horse ?? null,
       person: Boolean(r.person),
+      coded: Boolean(record?.coded),
       strategy: rides(record),
       wins: record?.wins ?? 0,
       top3: record?.top3 ?? 0,
