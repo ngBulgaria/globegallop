@@ -89,6 +89,9 @@ pub struct Report {
     pub seed: u32,
     pub passed: bool,
     pub checks: Vec<Check>,
+    /// How its races went, if it rode any.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub raced: Option<races::Raced>,
 }
 
 /// The whole test, or only the checks named in `only`.
@@ -103,8 +106,11 @@ pub fn test(subject: &Subject, stable: &[Horse], seed: u32, only: &[String]) -> 
     // Code that crashes on odd views is still worth the drills' answers.
     let drills: Vec<_> = drills::ALL.iter().filter(|d| wanted(d.name)).collect();
     checks.extend(drills::run(&drills, subject, seed));
+    let mut raced = None;
     if wanted(races::NAME) {
-        checks.push(races::check(subject, stable, seed));
+        let (check, numbers) = races::check(subject, stable, seed);
+        checks.push(check);
+        raced = Some(numbers);
     }
     Report {
         horse: subject.horse.number,
@@ -113,6 +119,7 @@ pub fn test(subject: &Subject, stable: &[Horse], seed: u32, only: &[String]) -> 
         seed,
         passed: checks.iter().all(|c| c.passed),
         checks,
+        raced,
     }
 }
 
@@ -157,6 +164,9 @@ impl Report {
                     f.what
                 );
             }
+        }
+        if let Some(r) = &self.raced {
+            out += &format!("\n{r}\n");
         }
         let failed: Vec<&str> = self
             .checks

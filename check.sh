@@ -85,7 +85,7 @@ rust_pinned() {
 
 node_check() {
   local f
-  for f in client/*.js client/js/*.js client/airace/*.js client/handoff/*.js; do
+  for f in client/*.js client/js/*.js client/airace/*.js client/handoff/*.js agent/*.mjs; do
     node --check "$f" || return 1
   done
 }
@@ -113,7 +113,7 @@ fi
 if has client; then
   step "WASM build (client/pkg)" wasm-pack build shared --profile wasm --target web --out-dir ../client/pkg --no-pack -- --features wasm
   step "client syntax (node --check)" node_check
-  step "client tests (node --test)" node --test 'tests/client/*.test.mjs'
+  step "client and agent tests (node --test)" node --test 'tests/client/*.test.mjs' 'tests/agent/*.test.mjs'
 fi
 
 if has deploy; then
