@@ -23,10 +23,12 @@
 //! riders, hazards and orbs are news that comes [`REACTION`] seconds late:
 //! they are where they would be by now had they gone on as they did then.
 //!
-//! **What isn't allowed** (the build refuses it): `loop`, `while`, ranges in
-//! a `for` that don't end in a number up to 100, functions that call
-//! themselves, statics, macros other than `matches!`, attributes, and
-//! anything outside this crate and `core`. A crash (such as an index out of
+//! **What isn't allowed** (the build refuses it): `loop`, `while`, ranges
+//! that don't end in a number up to 100 (but in `list[a..b]`,
+//! `(a..b).contains(…)` and patterns they may), functions that call
+//! themselves, implementing Rust's traits other than `Default`, statics,
+//! macros other than `matches!`, attributes, and anything outside this crate
+//! and `core`. A crash (such as an index out of
 //! range) hands the horse to its prebuilt strategy for the rest of the race.
 
 #![no_std]

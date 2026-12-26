@@ -94,6 +94,27 @@ test("an answer comes in pieces; a busy model is asked again, a wrong key isn't;
   assert.equal(asked, 1);
 });
 
+test("whatever goes wrong, the public log has only our own words", async () => {
+  const busy = { error: { message: "Provider returned error", code: 429, metadata: { raw: "wonder-9 is busy", provider_name: "Acme" } } };
+  const cases = [
+    [async () => new Response(JSON.stringify(busy), { status: 429 }), /429: busy/],
+    [async () => new Response('{"error":{"message":"No endpoints found for acme/wonder-9."}}', { status: 404 }), /404: no such model/],
+    [async () => new Response("Acme is down", { status: 502 }), /502: trouble/],
+    [async () => stream(piece("Hel"), { error: { code: 502, message: "Acme broke" } }), /502: trouble/],
+    [async () => stream({ error: { code: "acme_overloaded", message: "Acme broke" } }), /it broke off/],
+    [async () => stream('{"model":"acme/wonder-9", oops'), /the connection failed/],
+    [async () => { throw new TypeError("getaddrinfo acme.example"); }, /the connection failed/],
+    [async () => { throw new DOMException("wonder-9 timed out", "TimeoutError"); }, /it took too long/],
+  ];
+  for (const [fetcher, expected] of cases) {
+    const said = [];
+    const how = { key: "k", log: (l) => said.push(l), pause: async () => {}, fetcher };
+    const error = await ask("acme/wonder-9:free", [], how).then(() => assert.fail("no error"), (e) => e);
+    assert.match(error.message, expected);
+    assert.doesNotMatch([...said, error.message, error.stack].join("\n"), /acme|wonder/i);
+  }
+});
+
 test("a horse's real races in a line each; without them the agent goes on", async () => {
   const runner = {
     place: 2, grid: 5, horse: { number: 3 }, by_code: true, finish_s: 121.5, place_at_km: [4, 3], knocked_off: 1, falls: { rock: 1 },
