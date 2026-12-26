@@ -4,11 +4,19 @@
 #   check of every client script, the client's Node tests, and `cargo audit` when installed.
 #   ./check.sh          everything, before a commit; stops at the first failing step and names it
 #   ./check.sh shared   only the parts named, while you work: shared, server, client, deploy
+#   ./check.sh horse 03 the riding test of one horse (or `example`), on new roads; then maybe --seed N --only rocks,mud
 # Needs: rustup (it installs the Rust of rust-toolchain.toml), wasm-pack, Node 22+, and Docker
 # for a throwaway Postgres (or TEST_DATABASE_URL, a Postgres the tests may make databases in; skips the backup tests).
 # Optional: cargo-audit (`cargo install cargo-audit --locked`), for known advisories.
 set -euo pipefail
 cd "$(dirname "$0")"
+
+if [ "${1:-}" = horse ]; then
+  shift
+  horse="${1:?which horse? ./check.sh horse 03}"
+  shift
+  exec cargo run --release --quiet -p gallop-riding-test -- "${horse#0}" "$@"
+fi
 
 parts=" ${*:-shared server client deploy} "
 for part in $parts; do
@@ -77,7 +85,7 @@ rust_pinned() {
 
 node_check() {
   local f
-  for f in client/*.js client/js/*.js client/airace/*.js client/handoff/*.js; do
+  for f in client/*.js client/js/*.js client/airace/*.js client/handoff/*.js agent/*.mjs; do
     node --check "$f" || return 1
   done
 }
@@ -86,9 +94,9 @@ step "Rust version (rust-toolchain.toml = Dockerfile)" rust_pinned
 step "format (cargo fmt --check)" cargo fmt --all -- --check
 
 if has shared; then
-  step "clippy (shared)" cargo clippy -p gallop-shared --all-targets -- -D warnings
+  step "clippy (shared, horse-code, riding-test)" cargo clippy -p gallop-shared -p gallop-horse-api -p gallop-horse-code -p gallop-riding-test --all-targets -- -D warnings
   step "clippy (shared, wasm)" cargo clippy -p gallop-shared --features wasm --target wasm32-unknown-unknown -- -D warnings
-  step "tests (shared)" cargo test -p gallop-shared
+  step "tests (shared, horse-code, riding-test)" cargo test -p gallop-shared -p gallop-horse-code -p gallop-riding-test
 fi
 
 if has server; then
@@ -105,7 +113,7 @@ fi
 if has client; then
   step "WASM build (client/pkg)" wasm-pack build shared --profile wasm --target web --out-dir ../client/pkg --no-pack -- --features wasm
   step "client syntax (node --check)" node_check
-  step "client tests (node --test)" node --test 'tests/client/*.test.mjs'
+  step "client and agent tests (node --test)" node --test 'tests/client/*.test.mjs' 'tests/agent/*.test.mjs'
 fi
 
 if has deploy; then

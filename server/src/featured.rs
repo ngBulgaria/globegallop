@@ -71,6 +71,8 @@ const CACHE_S: i64 = 5;
 /// The past races ([`History`]) are read again at most this often (seconds),
 /// unless something changed.
 const RECORDS_S: i64 = 60;
+/// Races whose summaries `/featured/summaries` gives.
+const SUMMARIES_SHOWN: i64 = 10;
 /// Races on one page of the past ones (airace.fun, M32 C).
 const PAST_PAGE: i64 = 20;
 /// A horse's record covers this many races (about ten days), its form
@@ -107,6 +109,7 @@ fn records(stable: &Stable, races: &[Vec<Finisher>]) -> Vec<Value> {
             record["number"] = h.number.into();
             record["name"] = h.name.clone().into();
             record["strategy"] = h.strategy.name().into();
+            record["coded"] = gallop_horse_code::code_of(h.number).is_some().into();
             record["settings"] = json!(h.settings);
             record
         })
@@ -1002,6 +1005,20 @@ impl Featured {
         Ok(data.map(|(d,)| d))
     }
 
+    /// The summaries of the last [`SUMMARIES_SHOWN`] races that are over,
+    /// latest first: what the horses' agents learn from (M31 C).
+    pub async fn summaries(&self) -> Result<Value> {
+        let kept: Vec<(String,)> = sqlx::query_as(
+            "SELECT s.summary::text FROM featured_summaries s JOIN featured_races r ON r.id = s.race_id
+             WHERE r.state = 'over' ORDER BY r.starts_at DESC LIMIT $1",
+        )
+        .bind(SUMMARIES_SHOWN)
+        .fetch_all(&self.db)
+        .await?;
+        let read = |(json,): &(String,)| serde_json::from_str(json).ok();
+        Ok(Value::Array(kept.iter().filter_map(read).collect()))
+    }
+
     /// Races that are over, latest first: a page of them from the `skip`th
     /// on, or only `one`.
     async fn races_over(
@@ -1298,6 +1315,17 @@ pub async fn past(
     let account = signed_in.map(|SignedIn(a)| a.id);
     let body = (app.auth.featured.past(q.page.unwrap_or(1), account).await).map_err(|e| {
         warn!("past featured races: {e}");
+        ApiError::Server
+    })?;
+    Ok(reply(StatusCode::OK, body))
+}
+
+/// `GET /featured/summaries`: how the last races went, rider by rider
+/// ([`Featured::summaries`]; nobody is named in them).
+pub async fn summaries(State(app): State<AppState>, client: Client) -> Result<Response, ApiError> {
+    limit(&app.auth.boards_per_ip, client)?;
+    let body = app.auth.featured.summaries().await.map_err(|e| {
+        warn!("the featured races' summaries: {e}");
         ApiError::Server
     })?;
     Ok(reply(StatusCode::OK, body))
@@ -1695,6 +1723,11 @@ mod tests {
             .map(|r| &r["replay"])
             .collect();
         assert_eq!(replays, [true, false], "latest first");
+        let summaries = f.summaries().await.unwrap();
+        let summaries = summaries.as_array().unwrap();
+        assert_eq!(summaries.len(), 2, "only races that are over");
+        assert_eq!(summaries[0]["runners"][0]["id"], 14, "latest first");
+        assert_eq!(summaries[1]["race"], races[0]);
         sqlx::query("UPDATE featured_recordings SET riding = riding + 1")
             .execute(&f.db)
             .await

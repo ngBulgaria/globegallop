@@ -11,9 +11,11 @@
 use std::collections::BTreeMap;
 use std::net::IpAddr;
 
+use gallop_horse_code::Code;
 #[cfg(test)]
 use gallop_shared::bot::Bot;
 use gallop_shared::bot::BotLevel;
+use gallop_shared::coded::Coded;
 use gallop_shared::horses::Horse;
 use gallop_shared::protocol::{RaceStart, Snapshot};
 use gallop_shared::race::{RaceRules, RaceView};
@@ -24,6 +26,7 @@ use gallop_shared::rng::Rng;
 use gallop_shared::room::Racing;
 use gallop_shared::sim::Event;
 use gallop_shared::watch::{WatchPick, Watcher};
+use tracing::warn;
 
 use crate::game::{Player, SavedAccount, UnseatLog, View};
 use crate::summary::Summary;
@@ -68,6 +71,8 @@ pub(crate) struct RaceRun {
     table_due: bool,
     /// Ticks since the race was over.
     over_for: u64,
+    /// The horses that ride by code of their own (M31).
+    coded: Coded,
     /// The featured race, written down as it goes, until it is over.
     log: Option<(Summary, Recording)>,
 }
@@ -91,19 +96,24 @@ impl RaceRun {
         bots: u32,
         level: BotLevel,
     ) -> Self {
-        Self::with_bots(rules, seed, tick_rate, entries, Bots::Level(bots, level))
+        let bots = Bots::Level(bots, level);
+        Self::with_bots(rules, seed, tick_rate, entries, bots, |_| None)
     }
 
     /// The featured race (M30 A): the players and the stable's horses, which
-    /// race on whoever leaves (see [`Race::featured`]).
+    /// race on whoever leaves (see [`Race::featured`]). A horse for whose
+    /// number `code_of` has code rides by it, the others by their prebuilt
+    /// strategies.
     pub(crate) fn featured(
         rules: RaceRules,
         seed: u32,
         tick_rate: u32,
         entries: Vec<Entry>,
         horses: Vec<Horse>,
+        code_of: impl Fn(u32) -> Option<Code>,
     ) -> Self {
-        Self::with_bots(rules, seed, tick_rate, entries, Bots::Horses(horses))
+        let horses = Bots::Horses(horses);
+        Self::with_bots(rules, seed, tick_rate, entries, horses, code_of)
     }
 
     fn with_bots(
@@ -112,6 +122,7 @@ impl RaceRun {
         tick_rate: u32,
         mut entries: Vec<Entry>,
         bots: Bots,
+        code_of: impl Fn(u32) -> Option<Code>,
     ) -> Self {
         let mut rng = Rng::new(seed as u64);
         for k in (1..entries.len()).rev() {
@@ -132,18 +143,22 @@ impl RaceRun {
             .collect();
         let mut numbers = BTreeMap::new();
         let mut log = None;
+        let mut coded = Vec::new();
         if let Bots::Horses(horses) = bots {
             let of: BTreeMap<u32, &Horse> = ride.bots.keys().copied().zip(&horses).collect();
             for (&id, horse) in &of {
                 names.insert(id, horse.name.clone());
                 numbers.insert(id, horse.number);
+                coded.extend(code_of(horse.number).map(|code| (id, code)));
             }
             let grid = ride.sim.riders.iter().map(|r| r.id);
-            let summary = Summary::new(rules, seed, grid.map(|id| (id, of.get(&id).copied())));
-            log = Some((
-                summary,
-                Recording::new(rules, seed, tick_rate, &ids, horses),
-            ));
+            let mut summary = Summary::new(rules, seed, grid.map(|id| (id, of.get(&id).copied())));
+            let mut recording = Recording::new(rules, seed, tick_rate, &ids, horses);
+            for &(id, _) in &coded {
+                summary.rides_by_code(id);
+            }
+            recording.by_code(coded.iter().map(|&(id, _)| id));
+            log = Some((summary, recording));
         }
         let accounts = (entries.iter())
             .filter_map(|e| Some((e.id, e.account?.id)))
@@ -151,6 +166,7 @@ impl RaceRun {
         Self {
             accounts,
             horses: numbers,
+            coded: Coded::new(seed, &ride.sim, coded),
             view: ride.race.view(),
             ride,
             seed,
@@ -332,8 +348,19 @@ impl RaceRun {
         let ids = self.ride.sim.riders.iter().map(|r| r.id);
         let race = &self.ride.race;
         let (done, riding): (Vec<u32>, Vec<u32>) = ids.partition(|&id| race.has_finished(id));
+        let (answers, crashes) = self.coded.answers(&self.ride);
+        for crash in crashes {
+            let horse = self.horses.get(&crash.id);
+            warn!(horse, why = %crash.why, "a horse's code crashed, its prebuilt strategy rides on");
+            if let Some((summary, _)) = &mut self.log {
+                summary.code_crashed(&crash, self.view.time);
+            }
+        }
         self.events = self.ride.step(|r| {
-            let pressed = self.players.get_mut(&r.id)?.next_input(r);
+            let pressed = match self.players.get_mut(&r.id) {
+                Some(player) => player.next_input(r),
+                None => (*answers.get(&r.id)?, None),
+            };
             if let Some((_, recording)) = &mut self.log {
                 recording.press(r.id, pressed);
             }
@@ -457,6 +484,8 @@ impl RaceRun {
 mod tests {
     use super::*;
     use crate::game::Tally;
+    use gallop_horse_api::{Answer, Memory, View};
+    use gallop_horse_code::EXAMPLE;
     use gallop_shared::tuning::{GALLOP_SPEED, RACE_COUNTDOWN, RACE_ROLL_OUT};
 
     const RATE: u32 = 20;
@@ -629,7 +658,7 @@ mod tests {
     /// the horses' numbers in place order, and the winner's time.
     fn horses_race(rules: RaceRules, seed: u32) -> (Vec<u32>, f32) {
         let stable = crate::stable::repository();
-        let mut run = RaceRun::featured(rules, seed, RATE, vec![], stable.to_vec());
+        let mut run = RaceRun::featured(rules, seed, RATE, vec![], stable.to_vec(), |_| None);
         while run.racing().is_some() {
             run.step();
         }
@@ -653,8 +682,8 @@ mod tests {
 
     /// A featured race with Ada (11) and a guest (12) in it, their lines
     /// shaky: Ada far down the endless road already, the guest gone after
-    /// 70 s. Returns what happened in every tick, and the race once over.
-    fn featured_with_people() -> (Vec<Vec<Event>>, RaceRun) {
+    /// 70 s. The horses ride by code as `code_of` says. Returns what happened in every tick, and the race once over.
+    fn featured_with_people(code_of: impl Fn(u32) -> Option<Code>) -> (Vec<Vec<Event>>, RaceRun) {
         let ada = SavedAccount {
             id: 987_654,
             progress_m: 5_000_000.0,
@@ -663,7 +692,7 @@ mod tests {
         };
         let entries = vec![entry(11, Some(ada)), entry(12, None)];
         let horses = crate::stable::repository()[..10].to_vec();
-        let mut run = RaceRun::featured(RaceRules::new(2, 3), 7, RATE, entries, horses);
+        let mut run = RaceRun::featured(RaceRules::new(2, 3), 7, RATE, entries, horses, code_of);
         let mut riders = BTreeMap::from([(11, Bot::new(1)), (12, Bot::new(2))]);
         let (mut log, mut all) = (UnseatLog::new(RATE), Vec::new());
         for tick in 0..u32::MAX {
@@ -700,11 +729,30 @@ mod tests {
         (all, run)
     }
 
-    #[test]
-    fn a_featured_race_recorded_rides_again_as_it_went() {
-        let (events, mut run) = featured_with_people();
-        let by_ada = |e: &&Event| matches!(e, Event::Unseat { by: 11, .. });
-        assert!(events.iter().flatten().filter(by_ada).count() > 0);
+    /// Code for four horses of the stable: two good ones, one that crashes
+    /// 30 s into the race and one that answers nonsense.
+    fn some_code(number: u32) -> Option<Code> {
+        fn crashes(v: &View, memory: &mut Memory) -> Answer {
+            assert!(v.race.time < 30.0, "out of ideas");
+            EXAMPLE(v, memory)
+        }
+        fn nonsense(v: &View, _: &mut Memory) -> Answer {
+            Answer {
+                steer: f32::NAN,
+                jump: v.dice[0] < 0.5,
+                ..Answer::default()
+            }
+        }
+        match number {
+            1 | 4 => Some(EXAMPLE),
+            2 => Some(crashes),
+            3 => Some(nonsense),
+            _ => None,
+        }
+    }
+
+    /// Its recording goes the same way again, tick by tick; returns its size.
+    fn rides_again(events: &[Vec<Event>], run: &mut RaceRun) -> usize {
         let record = run.record().unwrap();
         assert_eq!(run.record(), None, "taken once");
         let recording = Recording::from_bytes(&record.recording).unwrap();
@@ -715,12 +763,54 @@ mod tests {
         }
         assert_eq!(again.ride.race.view(), run.view);
         assert!(again.ride.race.over());
+        record.recording.len()
+    }
+
+    #[test]
+    fn a_featured_race_recorded_rides_again_as_it_went() {
+        let (events, mut run) = featured_with_people(|_| None);
+        let by_ada = |e: &&Event| matches!(e, Event::Unseat { by: 11, .. });
+        assert!(events.iter().flatten().filter(by_ada).count() > 0);
+        rides_again(&events, &mut run);
         assert!(run.view.lines.iter().any(|l| l.id == 12 && l.out));
     }
 
     #[test]
+    fn a_race_with_coded_horses_rides_again_without_their_code() {
+        let (events, mut run) = featured_with_people(some_code);
+        let (_, prebuilt) = featured_with_people(|_| None);
+        assert_ne!(
+            run.results(),
+            prebuilt.results(),
+            "the code makes no difference"
+        );
+        for l in run
+            .results()
+            .iter()
+            .filter(|l| l.horse.is_some_and(|h| h != 3))
+        {
+            assert!(l.finish.is_some(), "{l:?}");
+        }
+        let summary = run.log.as_ref().unwrap().0.clone().json(&run.ride.race);
+        let summary: serde_json::Value = serde_json::from_str(&summary).unwrap();
+        for r in summary["runners"].as_array().unwrap() {
+            let number = r["horse"]["number"].as_u64();
+            let by_code = number.is_some_and(|n| n <= 4);
+            assert_eq!(r["by_code"].as_bool(), by_code.then_some(true));
+            let crash = &r["code_crashed"];
+            assert_eq!(crash.is_null(), number != Some(2), "{crash}");
+            if number == Some(2) {
+                assert!((crash["t"].as_f64().unwrap() - 30.0).abs() < 0.1, "{crash}");
+                assert!(crash["why"].as_str().unwrap().contains("out of ideas"));
+            }
+        }
+        let size = rides_again(&events, &mut run);
+        println!("the recording of 6 km with 4 coded horses and 2 people: {size} bytes");
+    }
+
+    #[test]
     fn the_summary_adds_up_with_the_results_and_names_nobody() {
-        let (events, mut run) = featured_with_people();
+        let (events, mut run) = featured_with_people(|_| None);
         let results = run.results();
         let record = run.record().unwrap();
         assert!(record.summary.len() < 12_000, "{}", record.summary.len());
@@ -772,23 +862,41 @@ mod tests {
 
     /// How the strategies fare, and how often they come off their horses:
     /// `cargo test --release -p gallop-server stable_balance -- --ignored --nocapture`.
+    /// With `CODED=1,7` in front, horses 1 and 7 ride by the example code
+    /// (M31 A).
     #[test]
     #[ignore]
     fn stable_balance() {
         const RACES: usize = 240;
+        let coded = std::env::var("CODED").unwrap_or_default();
+        let coded: Vec<u32> = coded.split(',').filter_map(|n| n.parse().ok()).collect();
+        let code_of = |n| coded.contains(&n).then_some(EXAMPLE);
         let stable = crate::stable::repository();
         let lengths = crate::featured::lengths();
         // Each race: its km, the winner's time (none: nobody finished), the horses in place order,
-        // the falls by cause.
-        type Report = (f32, Option<f32>, Vec<u32>, BTreeMap<&'static str, u32>);
+        // the falls by cause, whom trees, boulders and cattle threw, the recording's bytes.
+        type Falls = BTreeMap<&'static str, u32>;
+        type Report = (f32, Option<f32>, Vec<u32>, Falls, Vec<u32>, usize);
         let race = |k: usize| -> Report {
             let (laps, km) = lengths[k % lengths.len()];
             let rules = RaceRules::new(laps, km);
-            let mut run = RaceRun::featured(rules, 1000 + k as u32, RATE, vec![], stable.to_vec());
-            let mut falls = BTreeMap::new();
+            let mut run = RaceRun::featured(
+                rules,
+                1000 + k as u32,
+                RATE,
+                vec![],
+                stable.to_vec(),
+                code_of,
+            );
+            let (mut falls, mut thrown_by_hazards) = (BTreeMap::new(), Vec::new());
             while run.racing().is_some() {
                 run.step();
                 for e in &run.to_count {
+                    if let Event::HazardHit { rider, thrown, .. } = e
+                        && *thrown
+                    {
+                        thrown_by_hazards.push(run.horses[rider]);
+                    }
                     let cause = match e {
                         Event::Unseat { .. } => "knocked off",
                         Event::FellOffRoad { .. } => "off the road",
@@ -803,7 +911,9 @@ mod tests {
             }
             let results = run.results();
             let order = results.iter().map(|l| l.horse.unwrap()).collect();
-            ((laps * km) as f32, results[0].finish, order, falls)
+            let (km, first) = ((laps * km) as f32, results[0].finish);
+            let bytes = run.record().unwrap().recording.len();
+            (km, first, order, falls, thrown_by_hazards, bytes)
         };
         let threads = std::thread::available_parallelism().map_or(1, |n| n.get());
         let reports: Vec<Report> = std::thread::scope(|scope| {
@@ -818,24 +928,30 @@ mod tests {
 
         for (h, horse) in stable.iter().enumerate() {
             let places: Vec<usize> = (reports.iter())
-                .map(|(_, _, order, _)| {
-                    1 + order.iter().position(|&n| n as usize == h + 1).unwrap()
-                })
+                .map(|r| &r.2)
+                .map(|order| 1 + order.iter().position(|&n| n as usize == h + 1).unwrap())
                 .collect();
             println!(
-                "{:>2} {:<16} {:<13} wins {:>2}  top3 {:>2}  avg place {:.1}",
+                "{:>2} {:<16} {:<13} wins {:>2}  top3 {:>2}  avg place {:.1}  thrown by hazards {}",
                 horse.number,
                 horse.name,
                 horse.strategy.name(),
                 places.iter().filter(|&&p| p == 1).count(),
                 places.iter().filter(|&&p| p <= 3).count(),
                 places.iter().sum::<usize>() as f32 / RACES as f32,
+                (reports.iter().flat_map(|r| &r.4))
+                    .filter(|&&n| n == horse.number)
+                    .count(),
             );
         }
         let km: f32 = reports.iter().map(|r| r.0).sum();
         let won: Vec<(f32, f32)> = reports.iter().filter_map(|r| Some((r.0, r.1?))).collect();
         let (won_km, secs) = won.iter().fold((0.0, 0.0), |a, r| (a.0 + r.0, a.1 + r.1));
         println!("winners: {:.1} m/s", won_km * 1000.0 / secs);
+        println!(
+            "recordings: {:.1} KB for 10 km",
+            reports.iter().map(|r| r.5).sum::<usize>() as f32 / km / 100.0
+        );
         println!("races nobody finished: {} of {RACES}", RACES - won.len());
         let mut falls = BTreeMap::new();
         for (cause, n) in reports.iter().flat_map(|r| &r.3) {

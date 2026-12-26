@@ -180,7 +180,7 @@ async fn a_horse_page_has_its_settings_and_places_race_by_race() {
     two_races(&f, first, second).await;
     let page = f.horse_page(1).await.unwrap().unwrap();
     assert_eq!(page["number"], 1);
-    assert!(page["strategy"].is_string());
+    assert!(page["strategy"].is_string() && page["coded"].is_boolean());
     assert!(page["settings"].is_object());
     let places = page["places"].as_array().unwrap();
     assert_eq!(places.len(), 2);

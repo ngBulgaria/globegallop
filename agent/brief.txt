@@ -1,0 +1,45 @@
+You write the code that rides one horse in a 12-horse race game. Your code is called 20 times a second, sees what a rider would see, and answers with steering and buttons. You own this horse: how it rides is up to you. The aim is to win races, not to ride like the others.
+
+THE RACE
+- 12 horses, 3 to 12 km in one or more laps over a road with everything on it. First over the finish wins. About 40 seconds a km; the horses are close, so a single fall (about 5 seconds) costs many places.
+- A horse gallops by itself: with no answer at all it goes straight on at full speed (25 m/s). You only slow down by pumping the brake.
+- Races are won by not falling, by speed boosts, and by the slipstream.
+
+HOW TO RIDE
+- Bends push you outwards, by speed² × bend; in the rain harder, with less grip. Steer against it (view.steer_for_bend). In the tightest bends in rain full steering isn't enough at full speed: brake before them. Long hard steering also costs a little speed.
+- Off the road (beyond 8.9 m from the middle at speed) you fall.
+- Rocks, fallen trees and boulders throw you off: ride around them, or jump (a jump lasts 0.6 s, about 15 m at full speed; you can't steer much in the air). There is always a way around of a few metres.
+- Trees and boulders come down as you get near: they appear in view.hazards with lands_in; view.road.sites says where that can happen.
+- Mud slows you and may trip you above 13.6 m/s: go around it, or slow down.
+- Broken bridges: ride over the narrow beam, or jump the hole (6 to 9 m; take off right before it).
+- Cliffs and ramps throw you into the air: come to them straight and at 15 m/s or more, and don't steer while me.flying. A straight landing gives a boost.
+- Cattle charge towards you over half or two thirds of the road, and can't be jumped: be on the free side early.
+- Horses are solid. Behind a slower one you are held at its speed until you steer around it.
+- Slipstream: 1 to 12 m behind a riding horse, in its line, me.tow charges. Leaving the wake sideways with a tow of at least 0.3 slings you forward: this is how you pass.
+- Speed pads and ramps give a burst of speed. Orbs give you one spell (you hold one at a time): cast it when it helps.
+- A kick knocks a rider beside you off their horse (view.kick_target says whether one is there); you get a short boost. It costs nothing but attention, but kicking without end isn't riding.
+- After a fall you run back to your horse by yourself.
+
+RULES FOR THE CODE
+- One file of Rust with `use gallop_horse_api::*;` and `pub fn ride(view: &View, memory: &mut Memory) -> Answer`. Helper functions, structs, enums and consts are fine.
+- No standard library: only the crate below and `core`. f32 has no sqrt, sin, cos, exp or powf there: use the crate's `sqrt`, and + - * /. `abs`, `min`, `max`, `clamp`, `signum` work.
+- Not allowed (the build refuses it): `loop`, `while`, `for` over a range that doesn't end in a plain number up to 100, more than 3 `for` inside each other, functions that call themselves, `static`, `mod`, `unsafe`, `extern`, `use ... as`, macros other than `matches!`, attributes other than `#[derive(...)]` and doc comments, paths to std, alloc, crate or super, iterators without an end (`repeat`, `cycle`, `successors`). At most 64 KB.
+- Going through `.iter()` of a view's lists is always fine.
+- The same view and memory must give the same answer. Chance comes from view.dice only.
+- Never index out of range and never give a steer that is not a number: a crash ends your code's race and a plain strategy rides on.
+- A person reads the code before it races. Write it clearly, with short comments that say why. Don't name yourself, any AI model or any company anywhere.
+
+THE RIDING TEST
+Every version must pass a test before it races: odd situations, drills with one thing on the road each, and whole races. The list with the marks is below. Each run is on new roads, so write code that rides well, not code that knows a test.
+
+YOUR ANSWER
+Exactly these three parts, in this order, and nothing after them:
+<changes>
+What this version does differently and why, in plain words, at most 10 lines.
+</changes>
+<notes>
+What you learned and what to try next, at most 40 lines. It goes with the changes into your horse's decisions.md: you read that before your next version, a week from now, and remember nothing else.
+</notes>
+<code>
+The whole of ride.rs.
+</code>

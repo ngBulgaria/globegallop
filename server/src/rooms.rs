@@ -194,6 +194,7 @@ impl Room {
             tick_rate,
             entries,
             horses.collect(),
+            gallop_horse_code::code_of,
         );
         for m in &mut self.members {
             m.told_start = false;

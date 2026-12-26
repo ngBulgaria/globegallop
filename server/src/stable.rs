@@ -1,6 +1,7 @@
-//! The stable (M30 B): the featured race's 12 AI horses, one JSON file each in
-//! the `horses/` folder (`HORSES_DIR`), changed only by reviewed pull
-//! requests. Read once at start; the server doesn't start with a horse out of
+//! The stable (M30 B): the featured race's 12 AI horses, a folder each in
+//! `horses/` (`HORSES_DIR`) with its `horse.json`, changed only by reviewed pull
+//! requests. (A `ride.rs` beside it is the horse's own code, M31, compiled in:
+//! `gallop-horse-code`.) Read once at start; the server doesn't start with a horse out of
 //! the rules ([`gallop_shared::horses::check_stable`]). The horses are then
 //! copied into the database ([`crate::featured::Featured::keep_stable`]),
 //! where the races' results give each its record.
@@ -13,20 +14,27 @@ use gallop_shared::horses::{Horse, check_stable};
 /// The horses by number: horse `k` of a race is `stable[k]`, number `k + 1`.
 pub type Stable = Arc<[Horse]>;
 
-/// Reads every `.json` file in `dir`; why not, if the stable isn't whole and
-/// within the rules.
+/// Reads the `horse.json` of every folder `NN-name` in `dir`; why not, if the
+/// stable isn't whole and within the rules.
 pub fn load(dir: &Path) -> Result<Stable, String> {
     let entries = std::fs::read_dir(dir).map_err(|e| format!("{}: {e}", dir.display()))?;
     let mut paths: Vec<PathBuf> = entries
         .filter_map(|e| e.ok().map(|e| e.path()))
-        .filter(|p| p.extension().is_some_and(|x| x == "json"))
+        .filter(|p| p.is_dir())
         .collect();
     paths.sort();
     let mut horses = Vec::new();
     for path in paths {
         let read = |path: &Path| -> Result<Horse, String> {
-            let text = std::fs::read_to_string(path).map_err(|e| e.to_string())?;
-            serde_json::from_str(&text).map_err(|e| e.to_string())
+            let text =
+                std::fs::read_to_string(path.join("horse.json")).map_err(|e| e.to_string())?;
+            let horse: Horse = serde_json::from_str(&text).map_err(|e| e.to_string())?;
+            // Its code goes by the folder's number.
+            let folder = path.file_name().unwrap_or_default().to_string_lossy();
+            if !folder.starts_with(&format!("{:02}-", horse.number)) {
+                return Err(format!("its number is {}", horse.number));
+            }
+            Ok(horse)
         };
         horses.push(read(&path).map_err(|e| format!("{}: {e}", path.display()))?);
     }
@@ -68,10 +76,12 @@ mod tests {
         std::fs::create_dir_all(&dir).unwrap();
         for entry in std::fs::read_dir(in_repository()).unwrap() {
             let path = entry.unwrap().path();
-            std::fs::copy(&path, dir.join(path.file_name().unwrap())).unwrap();
+            let to = dir.join(path.file_name().unwrap());
+            std::fs::create_dir_all(&to).unwrap();
+            std::fs::copy(path.join("horse.json"), to.join("horse.json")).unwrap();
         }
         assert!(load(&dir).is_ok());
-        let one = dir.join("02-saffron-wind.json");
+        let one = dir.join("02-saffron-wind/horse.json");
         std::fs::write(
             &one,
             r#"{"number":2,"name":"Saffron Wind","strategy":"closer","settings":{"pace":3}}"#,
@@ -85,7 +95,15 @@ mod tests {
         )
         .unwrap();
         assert!(load(&dir).unwrap_err().contains("speed"));
+        std::fs::write(
+            &one,
+            r#"{"number":3,"name":"Saffron Wind","strategy":"closer"}"#,
+        )
+        .unwrap();
+        assert!(load(&dir).unwrap_err().contains("02-saffron-wind"));
         std::fs::remove_file(&one).unwrap();
+        assert!(load(&dir).is_err(), "a folder without its horse.json");
+        std::fs::remove_dir(one.parent().unwrap()).unwrap();
         assert!(load(&dir).unwrap_err().contains("number 2"));
         std::fs::remove_dir_all(&dir).unwrap();
     }

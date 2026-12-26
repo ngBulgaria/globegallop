@@ -133,6 +133,7 @@ pub fn app(game: GameHandle, auth: Arc<Auth>, config: &Config) -> Router {
         .route("/featured", get(featured::schedule))
         .route("/featured/past", get(featured::past))
         .route("/featured/replay", get(featured::replay))
+        .route("/featured/summaries", get(featured::summaries))
         .route("/featured/recording", get(featured::recording))
         .route("/featured/seat", post(featured::take_seat))
         .route("/featured/give-up", post(featured::give_up))

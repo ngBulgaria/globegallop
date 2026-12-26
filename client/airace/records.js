@@ -4,7 +4,7 @@
 // From the server: /records/horse, /records/person (server/src/records.rs).
 
 import { api } from "/js/account.js";
-import { STRATEGIES } from "/airace/lineup.js";
+import { rides } from "/airace/lineup.js";
 import { pageOf } from "/airace/pages.js";
 import { ordinal, placesChart, profitChart, shareBars } from "/airace/charts.js";
 
@@ -109,9 +109,22 @@ function riding(rec, who) {
   return parts;
 }
 
+/// A horse whose code an AI model writes (M31 C): which one isn't said until its makers have agreed.
+function writtenByAi() {
+  const more = node("p", "Its code, and what the AI decided on the way (decisions.md), are ", "note");
+  const link = node("a", "in the horses' folders on GitHub");
+  link.href = "https://github.com/ngBulgaria/globegallop/tree/main/horses";
+  more.append(link, ".");
+  return [
+    node("p", "An AI model writes the code that rides this horse, a new version at most once a week. Each one has to pass a " +
+      "riding test, and a person reads it before it races."),
+    more,
+  ];
+}
+
 function horsePage(h) {
   $("record-title").textContent = `${h.name}`;
-  $("record-sub").textContent = `No. ${h.number} · ${STRATEGIES[h.strategy] ?? h.strategy} · an AI horse`;
+  $("record-sub").textContent = `No. ${h.number} · ${rides(h)} · an AI horse`;
   const settings = document.createElement("table");
   settings.className = "stable";
   for (const [key, value] of Object.entries(h.settings ?? {})) {
@@ -124,8 +137,10 @@ function horsePage(h) {
   }
   $("record-body").replaceChildren(
     section("Record", ...riding(h, h.name)),
-    section("How it rides", settings,
-      node("p", "Its strategy and settings change only through a reviewed change to the stable.", "note")),
+    h.coded
+      ? section("How it rides", ...writtenByAi())
+      : section("How it rides", settings,
+        node("p", "Its strategy and settings change only through a reviewed change to the stable.", "note")),
   );
 }
 

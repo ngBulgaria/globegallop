@@ -1,0 +1,102 @@
+# Once a week a model writes the next version of each horse's code (agent/): from its code, its decisions.md, the riding test
+# and its last races. What passes the riding test goes into one pull request into develop, which only a person merges.
+# Which horses, and by which model, is in the secret HORSE_MODELS ("1=maker/model:free 2=..."); none: nothing happens.
+# Runs only from `main` (GitHub starts scheduled jobs from there), on the code of `develop`.
+name: Horses' agent
+
+on:
+  schedule:
+    - cron: "17 4 * * 1" # Mondays, 04:17 UTC
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: agent
+
+jobs:
+  horses:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    outputs:
+      list: ${{ steps.list.outputs.list }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          ref: develop
+      - id: list
+        env:
+          HORSE_MODELS: ${{ secrets.HORSE_MODELS }}
+        run: echo "list=$(node agent/agent.mjs --list)" >> "$GITHUB_OUTPUT"
+
+  # Red when no version of the horse was good enough: it rides on as it is, and GitHub writes to whoever set this up.
+  write:
+    needs: horses
+    if: needs.horses.outputs.list != '[]'
+    strategy:
+      fail-fast: false
+      max-parallel: 4
+      matrix:
+        horse: ${{ fromJSON(needs.horses.outputs.list) }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 300
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          ref: develop
+
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 24
+          package-manager-cache: false
+
+      - name: Rust
+        run: rustup toolchain install
+
+      # The model's code is built and ridden in a container without network or keys (agent/container.mjs).
+      - name: The next version of horse ${{ matrix.horse }}
+        env:
+          OPENROUTER_API_KEY: ${{ secrets.OPENROUTER_API_KEY }}
+          HORSE_MODELS: ${{ secrets.HORSE_MODELS }}
+          HORSE: ${{ matrix.horse }}
+        run: node agent/agent.mjs "$HORSE"
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: passed-${{ matrix.horse }}
+          path: target/agent/passed/
+          retention-days: 14
+
+  # Apart from the models' code, as this one may write to the repository.
+  propose:
+    needs: [horses, write]
+    if: ${{ !cancelled() && needs.horses.outputs.list != '[]' }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: write
+      pull-requests: write
+      actions: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: develop
+
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 24
+          package-manager-cache: false
+
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: passed-*
+          path: target/agent/passed
+          merge-multiple: true
+
+      - name: One pull request with all that passed
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: node agent/pull-request.mjs

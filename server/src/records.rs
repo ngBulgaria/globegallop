@@ -62,6 +62,7 @@ impl Featured {
         page["number"] = number.into();
         page["name"] = horse.name.clone().into();
         page["strategy"] = horse.strategy.name().into();
+        page["coded"] = gallop_horse_code::code_of(horse.number).is_some().into();
         page["settings"] = json!(horse.settings);
         page["places"] = place_list(&places);
         Ok(Some(page))

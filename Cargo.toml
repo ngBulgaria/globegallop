@@ -1,6 +1,6 @@
 [workspace]
 resolver = "3"
-members = ["shared", "server", "loadtest"]
+members = ["shared", "server", "loadtest", "horse-code", "horse-code/api", "riding-test"]
 
 [workspace.package]
 version = "0.1.0"
@@ -10,6 +10,15 @@ license = "AGPL-3.0-only"
 # The tests ride hours of road through the simulation: minutes of every core
 # unoptimised, seconds like this (overflow checks stay on).
 [profile.dev.package.gallop-shared]
+opt-level = 2
+
+[profile.dev.package.gallop-horse-api]
+opt-level = 2
+
+[profile.dev.package.gallop-horse-code]
+opt-level = 2
+
+[profile.dev.package.gallop-riding-test]
 opt-level = 2
 
 # Debug builds would take seconds to compress the client files.

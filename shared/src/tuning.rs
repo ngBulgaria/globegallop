@@ -590,6 +590,9 @@ pub const RACE_PULL_MAX: f32 = 0.2;
 /// Horses in every featured race: the stable's AI horses, people in some of
 /// their places.
 pub const FEATURED_HORSES: usize = 12;
+/// How late what others do and hazards going off reach a horse that rides by
+/// code of its own, in ticks (0.25 s): about as late as a person would react.
+pub const HORSE_REACTION: usize = 5;
 /// Places for people, at most (so at least 6 AI horses ride).
 pub const FEATURED_SEATS: usize = 6;
 /// A race starts every this many seconds, around the clock (user,

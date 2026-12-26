@@ -1,6 +1,7 @@
 # The featured race's horses (horses/) change only by pull requests that change nothing else, so each such change can be
-# reviewed on its own (the merges of develop into main aside). Whether the horses are within the rules is a test, run by
-# the Check workflow.
+# reviewed on its own (the merges of develop into main aside). Whether the horses and their code are within the rules is
+# found out by the Check workflow, which builds and tests them; whether a changed horse can ride, by the riding test here
+# (its report is on the run's summary page). It runs the horse's code, so it has no secrets and may only read.
 name: Horses
 
 on:
@@ -34,9 +35,38 @@ jobs:
               printf '::error::A pull request that changes horses/ may change nothing else:\n%s\n' "$others"
               exit 1
             fi
-            bad=$(printf '%s\n' "$changed" | grep '^horses/' | grep -v '^horses/[0-9][0-9]-[a-z-]*\.json$' || true)
+            bad=$(printf '%s\n' "$changed" | grep '^horses/' | grep -Ev '^horses/[0-9]{2}-[a-z-]+/(horse\.json|ride\.rs|decisions\.md)$' || true)
             if [ -n "$bad" ]; then
-              printf '::error::Only horses/NN-name.json files:\n%s\n' "$bad"
+              printf '::error::Only horse.json, ride.rs and decisions.md in horses/NN-name/:\n%s\n' "$bad"
               exit 1
             fi
           fi
+
+  riding-test:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+
+      - name: The riding test of every horse changed
+        env:
+          BASE: ${{ github.event.pull_request.base.sha }}
+          HEAD: ${{ github.event.pull_request.head.sha }}
+        run: |
+          changed=$(git diff --name-only "$BASE...$HEAD" -- horses/)
+          horses=$(printf '%s\n' "$changed" | sed -nE 's#^horses/([0-9]{2})-[a-z-]+/(horse\.json|ride\.rs)$#\1#p' | sort -u)
+          if [ -z "$horses" ]; then
+            echo "No horse changed how it rides."
+            exit 0
+          fi
+          rustup toolchain install
+          failed=0
+          for horse in $horses; do
+            ./check.sh horse "$horse" > report.txt 2>&1 || failed=1
+            cat report.txt
+            { echo '```'; cat report.txt; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
+          done
+          exit "$failed"
