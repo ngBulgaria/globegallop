@@ -2,7 +2,7 @@
 // version, puts it through the riding test, and tells it what was wrong, three tries in all.
 //
 //   node agent/agent.mjs 1            horse 1, with the model HORSE_MODELS gives it
-//   node agent/agent.mjs --list       the horses that have a model, as JSON
+//   node agent/agent.mjs --list       the horses that have a model, as JSON (--list 7: only that one, if it has)
 //
 // OPENROUTER_API_KEY and HORSE_MODELS ("1=maker/model:free 2=...") come from the environment or .env. A version that passed is put in
 // target/agent/passed/NN/: horses/NN-name/ as it would be (ride.rs, decisions.md), and about.json. Nothing in horses/ is touched.
@@ -103,7 +103,12 @@ async function improve(number, model, key) {
 
 const list = models();
 if (process.argv[2] === "--list") {
-  console.log(JSON.stringify([...list.keys()]));
+  const only = process.argv[3] ?? "all";
+  if (only !== "all" && !list.has(Number(only))) {
+    console.error(`horse ${only} has no model in HORSE_MODELS`);
+    process.exit(2);
+  }
+  console.log(JSON.stringify(only === "all" ? [...list.keys()] : [Number(only)]));
 } else {
   const number = Number(process.argv[2]);
   const model = process.env.MODEL ?? list.get(number);
