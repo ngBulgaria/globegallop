@@ -7,6 +7,26 @@ const LONGEST_MS = 25 * 60_000;
 
 const wait = (ms) => new Promise((done) => setTimeout(done, ms));
 
+/** What went wrong, in our own words: the service's may name the model or its maker, and the log is public. */
+const REASONS = {
+  400: "the request was refused", 401: "the key is wrong", 402: "no credit", 403: "not allowed", 404: "no such model, or nobody runs it now",
+  408: "it took too long", 429: "busy",
+};
+class Failed extends Error {
+  constructor(code) {
+    const status = Number.isInteger(code) ? code : null;
+    super([status, REASONS[status] ?? (status >= 500 ? "trouble on their side" : "it broke off")].filter(Boolean).join(": "));
+    // A wrong key, no credit, no such model: asking again won't help.
+    this.final = [400, 401, 402, 403, 404].includes(status);
+  }
+}
+
+/** Only our own words, and of any other error not even its message: one about bad JSON quotes it. */
+function reason(e) {
+  if (e instanceof Failed) return e.message;
+  return e?.name === "TimeoutError" ? "it took too long" : "the connection failed";
+}
+
 /**
  * messages: [{ role, content }]. Returns the answer's text; throws when the model can't be reached after a few tries.
  * Errors never name the model: the log is public.
@@ -19,7 +39,7 @@ export async function ask(model, messages, { key, log = console.log, fetcher = f
       if (text.trim()) return text;
       last = "an empty answer";
     } catch (e) {
-      last = String(e.message ?? e).replaceAll(model, "the model").slice(0, 300);
+      last = reason(e);
       if (e.final) break;
     }
     log(`  no answer (${last}), try ${attempt} of ${TRIES}`);
@@ -36,14 +56,12 @@ async function once(model, messages, key, fetcher) {
     signal: AbortSignal.timeout(LONGEST_MS),
   });
   if (!response.ok) {
-    const error = new Error(`${response.status}: ${(await response.text()).slice(0, 200)}`);
-    // A wrong key, no credit, no such model: asking again won't help.
-    error.final = [400, 401, 402, 403, 404].includes(response.status);
-    throw error;
+    await response.body?.cancel();
+    throw new Failed(response.status);
   }
   let text = "";
   for await (const event of events(response.body)) {
-    if (event.error) throw new Error(event.error.message ?? "broke off");
+    if (event.error) throw new Failed(event.error.code);
     text += event.choices?.[0]?.delta?.content ?? "";
   }
   return text;

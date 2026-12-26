@@ -23,7 +23,7 @@ HOW TO RIDE
 RULES FOR THE CODE
 - One file of Rust with `use gallop_horse_api::*;` and `pub fn ride(view: &View, memory: &mut Memory) -> Answer`. Helper functions, structs, enums and consts are fine.
 - No standard library: only the crate below and `core`. f32 has no sqrt, sin, cos, exp or powf there: use the crate's `sqrt`, and + - * /. `abs`, `min`, `max`, `clamp`, `signum` work.
-- Not allowed (the build refuses it): `loop`, `while`, `for` over a range that doesn't end in a plain number up to 100, more than 3 `for` inside each other, functions that call themselves, `static`, `mod`, `unsafe`, `extern`, `use ... as`, macros other than `matches!`, attributes other than `#[derive(...)]` and doc comments, paths to std, alloc, crate or super, iterators without an end (`repeat`, `cycle`, `successors`). At most 64 KB.
+- Not allowed (the build refuses it): `loop`, `while`, ranges that don't end in a plain number up to 100, wherever they are written (only `list[a..b]`, `(a..b).contains(...)` and patterns may have others), more than 3 loops inside each other, functions that call themselves, implementing any of Rust's traits but `Default` (no operators, no `Iterator`; `#[derive(...)]` and traits of your own are fine), `static`, `mod`, `unsafe`, `extern`, `use ... as`, macros other than `matches!`, attributes other than `#[derive(...)]` and doc comments, paths to std, alloc, crate or super, iterators without an end (`repeat`, `cycle`, `successors`). At most 64 KB.
 - Going through `.iter()` of a view's lists is always fine.
 - The same view and memory must give the same answer. Chance comes from view.dice only.
 - Never index out of range and never give a steer that is not a number: a crash ends your code's race and a plain strategy rides on.
