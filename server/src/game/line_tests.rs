@@ -1,12 +1,13 @@
 //! Whole rides over made-up lines, the real server and the real client code:
 //! what the player sees of their own horse (M38), alone and right behind
-//! another one they can't ride through (M42).
+//! another one they can't ride through (M42), and that nobody is ever drawn
+//! going backwards (M43).
 
-use std::collections::VecDeque;
+use std::collections::{BTreeMap, VecDeque};
 
 use super::test_util::*;
 use gallop_shared::net::NetClient;
-use gallop_shared::protocol::ClientMsg;
+use gallop_shared::protocol::{ClientMsg, RiderView};
 use gallop_shared::rng::Rng;
 use gallop_shared::sim::Event;
 use gallop_shared::tuning::{HORSE_LENGTH, HORSE_WIDTH};
@@ -69,6 +70,14 @@ struct Seen {
     back: f64,
     /// Seconds at the tail of the horse ahead.
     behind: f64,
+    /// Pictures of others looked at, and pictures of anyone further back than
+    /// the frame before (a horse, or a rider in the saddle), respawns and
+    /// falls into a river aside.
+    others: u32,
+    backwards: u32,
+    /// Pictures of riders in a river, and those not drawn in it.
+    in_river: u32,
+    beside_river: u32,
 }
 
 /// Another player the first one keeps running into: a little ahead, swinging
@@ -138,14 +147,27 @@ fn keys_toward(off: f32) -> i8 {
 /// over), which isn't judged.
 const SETTLES_MS: f64 = 2100.0;
 
-/// Rides for `secs` seconds with the keys: alone, swinging from side to side,
-/// or `behind` another player, most of the time right in their line and now
-/// and then out to pass.
-fn ride(line: &Line, seed: u64, secs: f64, behind: bool, seen: &mut Seen) {
+/// Whom we ride with.
+#[derive(Clone, Copy, PartialEq)]
+enum With {
+    /// Nobody, swinging from side to side.
+    Nobody,
+    /// Behind another player, most of the time right in their line and now
+    /// and then out to pass.
+    Leader,
+    /// The same as alone, among a dozen bots.
+    Bots,
+}
+
+/// Rides for `secs` seconds with the keys.
+fn ride(line: &Line, seed: u64, secs: f64, with: With, seen: &mut Seen) {
     const FRAME: f64 = 1000.0 / 60.0;
-    let mut g = game(0);
+    let mut g = match with {
+        With::Bots => company(12, 40),
+        _ => game(0),
+    };
     let id = join(&mut g);
-    let mut leader = behind.then(|| Leader::new(&mut g, seed));
+    let mut leader = (with == With::Leader).then(|| Leader::new(&mut g, seed));
     let mut client = NetClient::new(&g.welcome(id));
     let mut rng = Rng::new(seed);
     let (mut up, mut down) = (Way::new(seed * 2, line), Way::new(seed * 2 + 1, line));
@@ -154,6 +176,7 @@ fn ride(line: &Line, seed: u64, secs: f64, behind: bool, seen: &mut Seen) {
     let (mut now, mut due, mut lane, mut lane_until) = (0.0, 0.0, 0.0, 0.0);
     let mut frames: VecDeque<(f64, f64, f32)> = VecDeque::new(); // when, drawn at, speed
     let mut slow_until = 0.0;
+    let mut last_drawn: BTreeMap<u32, RiderView> = BTreeMap::new();
     let mut judged_from = 5000.0;
     let mut page_stops = line.page_stops_every;
     while now < secs * 1000.0 {
@@ -182,7 +205,11 @@ fn ride(line: &Line, seed: u64, secs: f64, behind: bool, seen: &mut Seen) {
             let (_, snap) = to_client.pop_front().unwrap();
             let before = client.me().clone();
             let put_back = |e: &Event| matches!(e, Event::Slipped { .. } | Event::Respawned { .. });
-            if client.on_snapshot(snap, now).iter().any(put_back) {
+            let events = client.on_snapshot(snap, now);
+            if events.contains(&Event::Respawned { rider: id }) {
+                last_drawn.remove(&id);
+            }
+            if events.iter().any(put_back) {
                 judged_from = now + SETTLES_MS;
                 frames.clear();
             }
@@ -221,7 +248,25 @@ fn ride(line: &Line, seed: u64, secs: f64, behind: bool, seen: &mut Seen) {
             let msg = client.step(Input { steer, buttons: 0 }, now);
             to_server.push_back((up.arrives(now, line), msg));
         }
-        let drawn = client.view(now, (due / 50.0) as f32)[0].s;
+        let truth = client.view(now, (due / 50.0) as f32);
+        let views = client.draw(now, (due / 50.0) as f32);
+        let in_river = |v: &RiderView| !v.mounted && client.world.gap_at(v.s, v.x);
+        for (_, v) in truth.iter().zip(&views).filter(|(t, _)| in_river(t)) {
+            seen.in_river += 1;
+            seen.beside_river += u32::from(!in_river(v));
+        }
+        let drawn = views[0].s;
+        seen.others += views.len() as u32 - 1;
+        let views: BTreeMap<u32, RiderView> = views.into_iter().map(|v| (v.id, v)).collect();
+        for (v, was) in views
+            .values()
+            .filter_map(|v| Some((v, last_drawn.get(&v.id)?)))
+        {
+            let respawned = v.mounted && !was.mounted && v.horse_s < was.horse_s - 3.0;
+            let back = v.horse_s < was.horse_s || v.mounted && v.s != v.horse_s;
+            seen.backwards += u32::from(back && !respawned && !in_river(v));
+        }
+        last_drawn = views;
         if !client.me().is_mounted() {
             frames.clear();
             continue;
@@ -248,7 +293,7 @@ fn ride(line: &Line, seed: u64, secs: f64, behind: bool, seen: &mut Seen) {
 fn rides(line: Line) -> Seen {
     let mut seen = Seen::default();
     for seed in 1..=4 {
-        ride(&line, seed, 90.0, false, &mut seen);
+        ride(&line, seed, 90.0, With::Nobody, &mut seen);
     }
     println!("{seen:?}");
     seen
@@ -257,10 +302,59 @@ fn rides(line: Line) -> Seen {
 fn rides_behind(line: Line) -> Seen {
     let mut seen = Seen::default();
     for seed in 1..=8 {
-        ride(&line, seed, 90.0, true, &mut seen);
+        ride(&line, seed, 90.0, With::Leader, &mut seen);
     }
     println!("behind another: {seen:?}");
     seen
+}
+
+/// Among bots on a line: nobody is drawn going backwards, ever.
+fn nobody_goes_backwards(line: Line) -> Seen {
+    let mut seen = Seen::default();
+    for seed in 1..=4 {
+        ride(&line, seed, 90.0, With::Bots, &mut seen);
+    }
+    println!("among bots: {seen:?}");
+    assert!(seen.others > 100_000, "{seen:?}");
+    assert_eq!((seen.backwards, seen.beside_river), (0, 0), "{seen:?}");
+    seen
+}
+
+/// (Without `steady.rs` other riders in the saddle do 17 times a minute, on a
+/// line as good as this.)
+#[test]
+fn nobody_goes_backwards_on_a_steady_line() {
+    let seen = nobody_goes_backwards(Line {
+        delay: 15.0,
+        jitter: 3.0,
+        hiccup_every: 1e9,
+        hiccup: 0.0,
+        page_stops_every: 1e9,
+    });
+    assert!(seen.in_river > 0, "somebody fell into one: {seen:?}");
+}
+
+/// (Without it 60 times a minute.)
+#[test]
+fn nobody_goes_backwards_on_a_phone() {
+    nobody_goes_backwards(Line {
+        delay: 40.0,
+        jitter: 35.0,
+        hiccup_every: 8_000.0,
+        hiccup: 300.0,
+        page_stops_every: 1e9,
+    });
+}
+
+#[test]
+fn nobody_goes_backwards_on_a_line_that_keeps_stopping() {
+    nobody_goes_backwards(Line {
+        delay: 60.0,
+        jitter: 60.0,
+        hiccup_every: 5_000.0,
+        hiccup: 900.0,
+        page_stops_every: 20_000.0,
+    });
 }
 
 /// Behind another horse the picture hardly ever slows down for no reason:

@@ -614,15 +614,16 @@ impl Game {
     /// (effects: bits 1 shield, 2 thunder, 4 wind, 8 stumble, 16 slingshot, 32 thunder kick), as a
     /// Float64Array (road positions need the precision). `alpha` (0-1) is
     /// how far we are between the last tick and the next.
-    pub fn riders(&self, now_ms: f64, alpha: f32) -> Vec<f64> {
-        let views = match &self.backend {
+    pub fn riders(&mut self, now_ms: f64, alpha: f32) -> Vec<f64> {
+        let focus = self.focus();
+        let views = match &mut self.backend {
             Backend::Offline { local, prev, .. } => {
                 let cur: Vec<RiderView> = local.sim().riders.iter().map(RiderView::from).collect();
                 let mut views = blend_views(prev, &cur, alpha);
-                views.swap(0, self.focus());
+                views.swap(0, focus);
                 views
             }
-            Backend::Online(net) => net.view(now_ms, alpha),
+            Backend::Online(net) => net.draw(now_ms, alpha),
         };
         let mut out = Vec::with_capacity(views.len() * RIDER_STRIDE);
         for v in views {

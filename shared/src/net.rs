@@ -9,6 +9,8 @@
 //!   ([`INTERPOLATION_DELAY_TICKS`], more on a shaky line: [`delay_for`]),
 //!   blended between the two snapshots around that time, so they move
 //!   smoothly despite network jitter.
+//! - **Never backwards (M43):** whatever the three above come to, nobody is
+//!   drawn further back than a frame before ([`crate::steady`]).
 //! - **Watching:** a spectator has no rider: `me` is whoever the server
 //!   says we follow, interpolated like everyone else and drawn first.
 //! - **Racing (M19):** the same, on a lap track: nobody moves before GO, in
@@ -24,6 +26,7 @@ use crate::protocol::{ClientMsg, INTEREST_RADIUS, RiderView, Snapshot, Standings
 use crate::race::{RaceView, countdown_ticks};
 use crate::rider::{Input, Rider, Surroundings};
 use crate::sim::{Event, in_kick_reach, kick_aim};
+use crate::steady::Steady;
 use crate::tuning::{ACCELERATION, BRAKE_DECELERATION, HOLD_LOOK, HORSE_STOP_DECELERATION};
 use crate::world::{World, signed_delta};
 
@@ -51,7 +54,7 @@ const SNAPSHOT_BUFFER: usize = 20;
 /// a stalled connection doesn't fling them ahead.
 const MAX_LEAD_S: f64 = 0.5;
 /// Moves bigger than this between two states are teleports (respawns): not blended.
-const TELEPORT_DISTANCE: f32 = 30.0;
+pub(crate) const TELEPORT_DISTANCE: f32 = 30.0;
 /// Horses near us (M42) are taken to go on slowing down or speeding up and
 /// moving sideways as they last did for this long, seconds…
 const TREND_S: f32 = 0.2;
@@ -59,7 +62,7 @@ const TREND_S: f32 = 0.2;
 const TREND_SIDE: f32 = 8.0;
 /// Back in the saddle this far (m) from where they were on foot is a respawn,
 /// however near: not blended either (on foot nobody gets that far in a tick).
-const RESPAWN_DISTANCE: f32 = 3.0;
+pub(crate) const RESPAWN_DISTANCE: f32 = 3.0;
 /// When the server corrects where our rider is (an input came late or not
 /// at all), the picture follows within this time (ms) instead of jumping…
 const EASE_MS: f64 = 200.0;
@@ -171,6 +174,8 @@ pub struct NetClient {
     /// A spectator connection: nothing to predict, `me` is the followed rider.
     pub spectator: bool,
     racing: Option<Racing>,
+    /// Where everyone was last drawn (M43).
+    steady: Steady,
 }
 
 /// The race we are in.
@@ -220,6 +225,7 @@ impl NetClient {
             standings: Standings::default(),
             spectator: welcome.spectator,
             racing: None,
+            steady: Steady::default(),
         }
     }
 
@@ -343,8 +349,8 @@ impl NetClient {
 
     /// Where a kick pressed at `now_ms` goes and whom it hits on screen:
     /// the side from [`kick_aim`] and the closest rider in reach there,
-    /// among the others as drawn (moved on to our own time, see
-    /// [`NetClient::others_now`]). The server takes that rider within
+    /// among the others where we reckon they are (moved on to our own time, see
+    /// [`NetClient::others_now`]; for a moment they may be drawn a little off that, M43). The server takes that rider within
     /// [`crate::tuning::KICK_LEEWAY`]; if it picks another side anyway, its
     /// state wins at the next reconciliation.
     pub fn predict_kick(&self, steer: f32, now_ms: f64) -> (f32, Option<u32>) {
@@ -534,11 +540,16 @@ impl NetClient {
             self.last_correction = (ds, now_ms);
             self.prev_me.s += ds;
             self.prev_me.x += dx;
+            self.prev_me.horse_s += ds;
+            self.prev_me.horse_x += dx;
         }
         self.me = me;
         self.has_state = true;
 
         let events = snap.events.clone();
+        if events.contains(&Event::Respawned { rider: self.my_id }) {
+            self.steady.cut(self.my_id);
+        }
         self.snapshots.push_back(snap);
         while self.snapshots.len() > SNAPSHOT_BUFFER {
             self.snapshots.pop_front();
@@ -593,8 +604,24 @@ impl NetClient {
         std::mem::take(&mut self.skipped)
     }
 
-    /// Everyone to draw at client time `now_ms`: me first (blended between the
-    /// last two predicted ticks by `alpha`), then other riders interpolated.
+    /// Everyone as drawn in the frame at client time `now_ms`: the
+    /// [`NetClient::view`], but nobody goes backwards or hops (M43).
+    /// Whoever fell through a broken bridge is drawn right there, in the river: a bit
+    /// further on they would lie on the bridge.
+    pub fn draw(&mut self, now_ms: f64, alpha: f32) -> Vec<RiderView> {
+        let mut views = self.view(now_ms, alpha);
+        for v in views.iter().filter(|v| !v.mounted) {
+            if self.world.gap_at(v.s, v.x) {
+                self.steady.cut(v.id);
+            }
+        }
+        self.steady.apply(&mut views, now_ms);
+        views
+    }
+
+    /// Where everyone is at client time `now_ms`, as well as we know: me
+    /// first (blended between the last two predicted ticks by `alpha`), then
+    /// other riders interpolated.
     pub fn view(&self, now_ms: f64, alpha: f32) -> Vec<RiderView> {
         if self.spectator {
             // The followed rider first; it may be missing from older snapshots
@@ -768,7 +795,8 @@ fn moved_on(mut r: RiderView, t: f32) -> RiderView {
         r.horse_s += d;
     } else {
         let v = r.horse_speed;
-        r.horse_s += (v * t).min(v * v / (2.0 * HORSE_STOP_DECELERATION)) as f64;
+        let rolls = t.min(v / HORSE_STOP_DECELERATION);
+        r.horse_s += (v * rolls - 0.5 * HORSE_STOP_DECELERATION * rolls * rolls) as f64;
     }
     r
 }
@@ -1614,6 +1642,7 @@ mod tests {
             sim.step(&[Input::default()]);
             let mut snap = snapshot_of(&sim, id, 61);
             snap.you.s -= pulled_back;
+            snap.you.horse_s -= pulled_back;
             client.on_snapshot(snap, tick_at);
             // Frames at 60 Hz for a second and a half, a tick every 50 ms.
             let mut drawn = vec![client.view(tick_at, 0.0)[0].s];
@@ -1626,7 +1655,12 @@ mod tests {
                     client.step(Input::default(), tick_at);
                 }
                 let alpha = ((now - tick_at) / 50.0) as f32;
-                drawn.push(client.view(now, alpha)[0].s);
+                let me = client.view(now, alpha)[0];
+                assert!(
+                    (me.s - me.horse_s).abs() < 1e-9,
+                    "the horse goes with its rider"
+                );
+                drawn.push(me.s);
             }
             let back = worst_step_back(&drawn);
             assert!(back < 1e-6, "{pulled_back} m: drawn {back} m back");
