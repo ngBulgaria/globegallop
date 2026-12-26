@@ -26,6 +26,7 @@ pub mod rng;
 pub mod room;
 pub mod sim;
 pub mod standings;
+pub mod steady;
 pub mod tuning;
 pub mod watch;
 pub mod world;
