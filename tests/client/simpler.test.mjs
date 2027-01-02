@@ -4,30 +4,16 @@
 import "./setup.mjs";
 import { test } from "node:test";
 import assert from "node:assert/strict";
+import { materials, worldOf } from "./road.mjs";
 
 const dir = new URL("../../client/", import.meta.url);
 const THREE = await import(new URL("vendor/three/three.module.js", dir));
 const { Track } = await import(new URL("js/track.js", dir));
 const { Chunks } = await import(new URL("js/chunks.js", dir));
 const { MeshBuilder, OBJECTS, REGION_SCENERY } = await import(new URL("js/scenery.js", dir));
+const { compact, freeOnceSent, toGeometry } = await import(new URL("js/geodata.js", dir));
 const { simplerFrom } = await import(new URL("js/graphics.js", dir));
 const { Parts, createCow, createHorse, createPerson, lookFor, setDetail } = await import(new URL("js/models.js", dir));
-
-const SEGS = 600;
-/// A straight, flat road of one region kind.
-function worldOf(kind) {
-  const road = {
-    segs: SEGS,
-    chunkLen: SEGS * 5,
-    indexOf: (s) => Math.floor(s / (SEGS * 5)),
-    chunk: (k) => ({
-      start: k * SEGS * 5, curves: new Float32Array(SEGS), heights: new Float32Array(SEGS + 1),
-      obstacles: [], cliffs: [], sites: [], bridges: [], rain: [], billboards: [],
-      regions: [{ index: 0, start: k * SEGS * 5 - 200, length: SEGS * 5 + 400, kind }],
-    }),
-  };
-  return { segLen: 5, halfWidth: 7, rumbleWidth: 0.9, lap: null, road };
-}
 
 /// The box round what is drawn of `data` in [first vertex, how many].
 function reach(data, [from, count]) {
@@ -64,6 +50,47 @@ test("every object far off is as big as close up, with no more triangles", () =>
   }
 });
 
+test("what stands on the ground is drawn before it", () => {
+  const world = worldOf(5);
+  const track = new Track(world);
+  track.focus(0);
+  const chunks = new Chunks(track, world, materials(), new THREE.Group());
+  chunks.update(50, 0, 10, { x: 0, z: 0 });
+  const [{ group, geos }] = chunks.chunks.values();
+  const order = (name) => group.children.find((m) => m.geometry === geos[name]).renderOrder;
+  assert.deepEqual(["scenery", "terrain", "road"].map(order), [-1, 0, 0]);
+});
+
+test("packed scenery looks the same and is let go of once sent", () => {
+  const track = new Track(worldOf(5));
+  track.focus(0);
+  const b = new MeshBuilder();
+  for (const h of [1, 7919, 40000]) OBJECTS.townhouse(b, h % 50, 0, 0, 8, h % 3, track.paletteAt(1500).lin, h, 5);
+  OBJECTS.tree(b, 30, 0, 0, 5, 0, track.paletteAt(1500).lin, 1, 5);
+  const plain = b.arrays();
+  const [before, after] = [toGeometry(plain), toGeometry(compact(plain))];
+  const half = THREE.DataUtils.fromHalfFloat;
+  for (const [name, read, slack] of [["normal", (v) => v, 0.006], ["color", half, 0.001], ["sway", half, 0.002]]) {
+    const [x, y] = [before.attributes[name], after.attributes[name]];
+    assert.equal(x.count, y.count);
+    for (let k = 0; k < x.count; k++) {
+      for (let a = 0; a < x.itemSize; a++) {
+        const [was, is] = [x.getComponent(k, a), read(y.getComponent(k, a))];
+        assert.ok(Math.abs(was - is) <= slack * Math.max(1, Math.abs(was)), `${name}: ${was} and ${is}`);
+      }
+    }
+  }
+  const bytes = (g) => [...new Set(Object.values(g.attributes).map((a) => a.array ?? a.data.array))]
+    .reduce((n, a) => n + a.byteLength, 0);
+  const points = before.attributes.position.count;
+  assert.deepEqual([bytes(before) / points, bytes(after) / points], [40, 24]);
+  freeOnceSent(after);
+  for (const a of Object.values(after.attributes)) (a.data ?? a).onUploadCallback();
+  assert.equal(after.attributes.position.array, null);
+  assert.equal(after.attributes.color.data.array, null);
+  assert.equal(after.attributes.position.count, points);
+});
+
 test("both shapes lie in one buffer, what they share once", () => {
   const tri = (n) => ({ tris: [n, 0, 0, n, 1, 0, n, 0, 1], y0: 0, y1: 1 });
   const at = { x: 0, y: 0, z: 0 };
@@ -90,9 +117,7 @@ test("chunks far off draw the simpler shapes, and turn back close by without fli
   const world = worldOf(3);
   const track = new Track(world);
   track.focus(0);
-  const names = ["terrain", "road", "decal", "water", "scenery", "shadow", "billboard", "tufts"];
-  const materials = { ...Object.fromEntries(names.map((n) => [n, new THREE.MeshBasicMaterial()])), life: {} };
-  const chunks = new Chunks(track, world, materials, new THREE.Group());
+  const chunks = new Chunks(track, world, materials(), new THREE.Group());
   chunks.simplerFrom = 300;
   while (chunks.update(50, 40, 1000, { x: 0, z: 0 }) !== Infinity);
   const drawn = (c) => {

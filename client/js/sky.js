@@ -35,7 +35,7 @@ const CLOUD_SHAPES = [
   { puffs: 9, puff: 0.6, spread: 34, heap: 6, lean: 0.7, size: 0.6, flat: 0.9 },
 ];
 const CLOUD_DRIFT = 0.003; // rad/s the clouds drift round (about 2.5 m/s at their distance)
-const CAMERA_UP = 5; // m the camera rides above the road (render.js CAMERA_HEIGHT)
+const CAMERA_UP = 5; // m the camera rides above the road (cameras.js CAMERA_HEIGHT)
 // Fog (M24 A): thinner high up, so the valley floor is hazier than the tops of
 // its walls; the fog's amount f becomes f^AIR_HIGH from AIR_LOW to AIR_TOP m
 // above the road (still 1 at the far end, so the world's edge stays hidden).

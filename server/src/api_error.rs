@@ -1,5 +1,5 @@
 //! Errors of the HTTP API, in one place: each kind has its status code and
-//! the `{"error": code, ...}` body the client reads (`client/js/account.js`).
+//! the `{"error": code, ...}` body the client reads (`client/js/signin.js`).
 
 use axum::Json;
 use axum::http::{HeaderValue, StatusCode, header};
@@ -61,6 +61,8 @@ pub enum ApiError {
     },
     /// No such horse, or nobody shown on airace.fun by that name (M30 E2).
     NotFound,
+    /// Another site's page sent it.
+    WrongSite,
     /// Something broke on our side (the database).
     Server,
 }
@@ -92,6 +94,7 @@ impl ApiError {
             ApiError::TooBig => StatusCode::PAYLOAD_TOO_LARGE,
             ApiError::TooSlow => StatusCode::REQUEST_TIMEOUT,
             ApiError::NotFound => StatusCode::NOT_FOUND,
+            ApiError::WrongSite => StatusCode::FORBIDDEN,
             ApiError::Server => StatusCode::INTERNAL_SERVER_ERROR,
         }
     }
@@ -138,6 +141,7 @@ impl ApiError {
             ApiError::NoCoins => "no_coins",
             ApiError::OddsChanged { .. } => "odds_changed",
             ApiError::NotFound => "not_found",
+            ApiError::WrongSite => "wrong_site",
             ApiError::Server => "server",
         }
     }

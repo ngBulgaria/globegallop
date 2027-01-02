@@ -1,28 +1,12 @@
 import "./setup.mjs";
 import { test } from "node:test";
 import assert from "node:assert/strict";
+import { SEGS, materials, worldOf } from "./road.mjs";
 
 const dir = new URL("../../client/", import.meta.url);
 const THREE = await import(new URL("vendor/three/three.module.js", dir));
 const { Track, TERRAIN_EDGE } = await import(new URL("js/track.js", dir));
 const { Chunks, CHUNK_SEGS } = await import(new URL("js/chunks.js", dir));
-
-const SEGS = 600;
-
-/// A road of 3 km stretches that all have the same curves, nothing on it.
-function worldWith(curves) {
-  const road = {
-    segs: SEGS,
-    chunkLen: SEGS * 5,
-    indexOf: (s) => Math.floor(s / (SEGS * 5)),
-    chunk: (k) => ({
-      start: k * SEGS * 5, curves, heights: new Float32Array(SEGS + 1),
-      obstacles: [], cliffs: [], sites: [], bridges: [], rain: [], billboards: [],
-      regions: [{ index: 0, start: k * SEGS * 5 - 200, length: SEGS * 5 + 400, kind: 0 }],
-    }),
-  };
-  return { segLen: 5, halfWidth: 7, rumbleWidth: 0.9, lap: null, road };
-}
 
 /// A straight, then an S of the tightest bends there are (80 m), eased in.
 function tightCurves() {
@@ -37,13 +21,11 @@ function tightCurves() {
 
 function build(world) {
   const track = new Track(world);
-  const names = ["terrain", "road", "decal", "water", "scenery", "shadow", "billboard", "tufts"];
-  const materials = { ...Object.fromEntries(names.map((n) => [n, new THREE.MeshBasicMaterial()])), life: {} };
-  return { track, chunks: new Chunks(track, world, materials, new THREE.Group()) };
+  return { track, chunks: new Chunks(track, world, materials(), new THREE.Group()) };
 }
 
 test("the hillside doesn't fold over itself inside tight bends", () => {
-  const { track, chunks } = build(worldWith(tightCurves()));
+  const { track, chunks } = build(worldOf(0, { curves: tightCurves() }));
   track.focus(0);
   for (let c = 0; c < 6; c++) {
     const { position: P } = chunks.build(c).geos.terrain.attributes;
@@ -59,7 +41,7 @@ test("the hillside doesn't fold over itself inside tight bends", () => {
 });
 
 test("only far out, inside bends, is the ground drawn together", () => {
-  const { track } = build(worldWith(tightCurves()));
+  const { track } = build(worldOf(0, { curves: tightCurves() }));
   track.focus(0);
   const bend = track.locate(40 * 5); // the middle of the right-hand bend
   for (const x of [-130, -60, -15, 0, 15, 30]) assert.equal(track.squeeze(bend, x), x);
@@ -74,7 +56,7 @@ test("only far out, inside bends, is the ground drawn together", () => {
 
 test("the world tells how far ahead it is built, until all of it is", () => {
   for (const covered of [false, true]) {
-    const { track, chunks } = build(worldWith(tightCurves()));
+    const { track, chunks } = build(worldOf(0, { curves: tightCurves() }));
     track.focus(300);
     const built = [];
     do built.push(chunks.update(300, 40, 1000, { x: 0, z: 0 }, covered));
@@ -88,7 +70,7 @@ test("the world tells how far ahead it is built, until all of it is", () => {
 });
 
 test("after a jump, covered, the chunk under the camera comes first and the rest nearest first", () => {
-  const { track, chunks } = build(worldWith(tightCurves()));
+  const { track, chunks } = build(worldOf(0, { curves: tightCurves() }));
   track.focus(300);
   assert.equal(chunks.missing(300), true);
   const order = [];
@@ -106,7 +88,7 @@ test("after a jump, covered, the chunk under the camera comes first and the rest
 });
 
 test("far chunks are built bit by bit and come out the same", () => {
-  const world = worldWith(tightCurves());
+  const world = worldOf(0, { curves: tightCurves() });
   const whole = build(world);
   const bits = build(world);
   whole.track.focus(0);

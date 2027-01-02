@@ -14,7 +14,6 @@ use gallop_shared::names::name_key;
 use serde::Deserialize;
 use serde_json::{Value, json};
 use sqlx::AssertSqlSafe;
-use tracing::warn;
 
 use crate::AppState;
 use crate::api_error::{ApiError, reply};
@@ -177,11 +176,6 @@ fn place_list(rows: &[PlaceRow]) -> Value {
 
 // ---- The API --------------------------------------------------------------------
 
-fn server(e: sqlx::Error) -> ApiError {
-    warn!("records: {e}");
-    ApiError::Server
-}
-
 #[derive(Deserialize)]
 pub struct HorseQuery {
     number: u32,
@@ -194,7 +188,7 @@ pub async fn horse(
     Query(q): Query<HorseQuery>,
 ) -> Result<Response, ApiError> {
     limit(&app.auth.boards_per_ip, client)?;
-    let page = (app.auth.featured.horse_page(q.number).await).map_err(server)?;
+    let page = app.auth.featured.horse_page(q.number).await?;
     Ok(reply(StatusCode::OK, page.ok_or(ApiError::NotFound)?))
 }
 
@@ -210,7 +204,7 @@ pub async fn person(
     Query(q): Query<PersonQuery>,
 ) -> Result<Response, ApiError> {
     limit(&app.auth.boards_per_ip, client)?;
-    let page = (app.auth.featured.person_page(&q.name).await).map_err(server)?;
+    let page = app.auth.featured.person_page(&q.name).await?;
     Ok(reply(StatusCode::OK, page.ok_or(ApiError::NotFound)?))
 }
 

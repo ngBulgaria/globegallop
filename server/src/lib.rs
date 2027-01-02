@@ -4,7 +4,7 @@ pub mod accounts;
 pub mod api_error;
 pub mod auth;
 pub mod bets;
-pub mod compress;
+pub mod clock;
 pub mod config;
 pub mod connection;
 pub mod database;
@@ -30,6 +30,8 @@ mod summary;
 pub mod sw;
 #[doc(hidden)]
 pub mod test_db;
+#[cfg(test)]
+mod test_races;
 
 use std::net::IpAddr;
 use std::sync::Arc;
@@ -37,7 +39,7 @@ use std::time::{Duration, Instant};
 
 use axum::Router;
 use axum::extract::{DefaultBodyLimit, Request, State};
-use axum::http::{HeaderName, HeaderValue, StatusCode, header};
+use axum::http::{HeaderName, HeaderValue, Method, StatusCode, header};
 use axum::middleware::{self, Next};
 use axum::response::{IntoResponse, Response};
 use axum::routing::{delete, get, post, put};
@@ -51,7 +53,7 @@ use crate::config::Config;
 use crate::request::Client;
 use crate::sites::Sites;
 pub use game_task::{GameHandle, spawn_game};
-use limits::{ConnectionLimiter, WindowLimiter};
+use limits::{ConnectionLimiter, WindowLimiter, from_our_page};
 
 /// Per address, in [`RACE_TRIES_PER`]: wrong race codes, and new race rooms.
 const WRONG_CODES_PER_IP: usize = 30;
@@ -89,11 +91,14 @@ pub const CONTENT_SECURITY_POLICY: &str = "default-src 'self'; \
     frame-ancestors 'self'";
 
 /// Headers on every response (HSTS comes from Caddy, which owns HTTPS).
-pub const SECURITY_HEADERS: [(&str, &str); 5] = [
+pub const SECURITY_HEADERS: [(&str, &str); 7] = [
     ("content-security-policy", CONTENT_SECURITY_POLICY),
     ("x-content-type-options", "nosniff"),
     ("x-frame-options", "SAMEORIGIN"),
     ("referrer-policy", "no-referrer"),
+    // Another site can neither hold on to our window nor load our files.
+    ("cross-origin-opener-policy", "same-origin"),
+    ("cross-origin-resource-policy", "same-origin"),
     (
         "permissions-policy",
         "camera=(), microphone=(), geolocation=(), payment=(), usb=()",
@@ -107,7 +112,7 @@ pub const SECURITY_HEADERS: [(&str, &str); 5] = [
 /// `/account` and `/names` the sign-in API and `/leaderboard` and `/totals`
 /// (the About page) the numbers kept for them (see [`auth`]), `/sw.js` the
 /// service worker (see [`sw`]); everything else is served from `client_dir`,
-/// compressed (see [`compress`]). An
+/// compressed where the Docker build left a `.br` or `.gz` beside a file. An
 /// address may ask the API only so often ([`limit_requests`]). Every
 /// response carries [`SECURITY_HEADERS`]; a handler that panics answers 500
 /// instead of dropping the connection. Serve it with
@@ -165,18 +170,13 @@ pub fn app(game: GameHandle, auth: Arc<Auth>, config: &Config) -> Router {
         // before using them, so a rebuilt client is picked up at once.
         // Heuristic caching could otherwise pair a new page with an old
         // WASM build, which the server answers with UpdateRequired.
-        .fallback_service(
-            Router::new()
-                .fallback_service(SetResponseHeader::overriding(
-                    ServeDir::new(&config.client_dir),
-                    header::CACHE_CONTROL,
-                    HeaderValue::from_static("no-cache"),
-                ))
-                .layer(middleware::from_fn_with_state(
-                    Arc::new(compress::Compressed::default()),
-                    compress::gzip,
-                )),
-        )
+        .fallback_service(SetResponseHeader::overriding(
+            ServeDir::new(&config.client_dir)
+                .precompressed_br()
+                .precompressed_gzip(),
+            header::CACHE_CONTROL,
+            HeaderValue::from_static("no-cache"),
+        ))
         .layer(CatchPanicLayer::new());
     for (name, value) in SECURITY_HEADERS {
         router = router.layer(SetResponseHeaderLayer::if_not_present(
@@ -228,8 +228,9 @@ impl AppState {
     }
 }
 
-/// Middleware around the API: [`REQUESTS_PER_IP_MINUTE`], and
-/// [`REQUEST_TIMEOUT`] for a client that sends its request drop by drop.
+/// Middleware around the API: [`REQUESTS_PER_IP_MINUTE`], changes only from
+/// our own pages ([`from_our_page`]), and [`REQUEST_TIMEOUT`] for a client
+/// that sends its request drop by drop.
 async fn limit_requests(
     State(app): State<AppState>,
     client: Client,
@@ -238,6 +239,10 @@ async fn limit_requests(
 ) -> Response {
     if let Err(wait) = app.requests.check(client.ip, Instant::now()) {
         return auth::too_soon(wait).into_response();
+    }
+    let reads = matches!(*request.method(), Method::GET | Method::HEAD);
+    if !reads && !from_our_page(request.headers(), &app.allowed_origins) {
+        return ApiError::WrongSite.into_response();
     }
     tokio::time::timeout(REQUEST_TIMEOUT, next.run(request))
         .await

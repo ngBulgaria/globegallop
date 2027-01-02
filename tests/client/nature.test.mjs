@@ -3,6 +3,7 @@
 import "./setup.mjs";
 import { test } from "node:test";
 import assert from "node:assert/strict";
+import { materials, worldOf } from "./road.mjs";
 
 const dir = new URL("../../client/", import.meta.url);
 const THREE = await import(new URL("vendor/three/three.module.js", dir));
@@ -54,23 +55,10 @@ test("plants sway more the higher up; what doesn't bend stands still", () => {
 });
 
 test("tufts grow beside a steppe road, never more than the cap", () => {
-  const SEGS = 600;
-  const road = {
-    segs: SEGS,
-    chunkLen: SEGS * 5,
-    indexOf: (s) => Math.floor(s / (SEGS * 5)),
-    chunk: (k) => ({
-      start: k * SEGS * 5, curves: new Float32Array(SEGS), heights: new Float32Array(SEGS + 1),
-      obstacles: [], cliffs: [], sites: [], bridges: [], rain: [], billboards: [],
-      regions: [{ index: 0, start: k * SEGS * 5 - 200, length: SEGS * 5 + 400, kind: 0 }],
-    }),
-  };
-  const world = { segLen: 5, halfWidth: 7, rumbleWidth: 0.9, lap: null, road };
+  const world = worldOf(0);
   const track = new Track(world);
   track.focus(0);
-  const names = ["terrain", "road", "decal", "water", "scenery", "shadow", "billboard", "tufts"];
-  const materials = { ...Object.fromEntries(names.map((n) => [n, new THREE.MeshBasicMaterial()])), life: {} };
-  const chunks = new Chunks(track, world, materials, new THREE.Group());
+  const chunks = new Chunks(track, world, materials(), new THREE.Group());
   const tufts = chunks.build(3).tufts;
   assert.ok(tufts.count > 100 && tufts.count <= MAX_TUFTS, `${tufts.count} tufts`);
   assert.equal(tufts.geometry.attributes.bloom.count, tufts.count);

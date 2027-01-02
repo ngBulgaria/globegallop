@@ -68,7 +68,8 @@ html, body {
 }
 #speed-fill {
   height: 100%;
-  width: 0;
+  transform: scaleX(0);
+  transform-origin: left;
   background: linear-gradient(90deg, #4f9fd8, #8fd3ff);
 }
 #speed-label {
@@ -82,13 +83,16 @@ html, body {
 }
 .boosted #speed-fill { background: linear-gradient(90deg, #e8a33c, #ffe27a); }
 .braking #speed-fill { background: #e5533d; }
-/* The pace the pump brake holds you to (M15 F): steps stack, then creep back. */
-#speed-mark {
+/* The pace the pump brake holds you to (M15 F): steps stack, then creep back.
+   As wide as the bar, so moving it by percent moves it along the bar. */
+#speed-mark { position: absolute; inset: 0; }
+#speed-mark::before {
+  content: "";
   position: absolute;
   top: 0;
   bottom: 0;
+  left: -1px;
   width: 3px;
-  margin-left: -1px;
   background: #fff;
   box-shadow: 0 0 3px #000;
 }
@@ -176,7 +180,8 @@ html, body {
 #tow-fill {
   display: block;
   height: 100%;
-  width: 0;
+  transform: scaleX(0);
+  transform-origin: left;
   background: #10202e;
 }
 #drafting.full #tow-fill { background: #b8860b; }
@@ -332,7 +337,7 @@ html, body {
 /* ---- Touch controls ---- */
 #touch { position: fixed; inset: 0; pointer-events: none; }
 
-/* Steering, bottom left (M15 F, replaced the joystick): ◀ ▶ side by side.
+/* Steering, bottom left (M15 F): ◀ ▶ side by side.
    input.js steers with any finger low on this side. */
 .steer {
   position: absolute;

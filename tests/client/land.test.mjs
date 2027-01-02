@@ -3,28 +3,13 @@
 import "./setup.mjs";
 import { test } from "node:test";
 import assert from "node:assert/strict";
+import { materials, worldOf } from "./road.mjs";
 
 const dir = new URL("../../client/", import.meta.url);
 const THREE = await import(new URL("vendor/three/three.module.js", dir));
 const { FLAT, SURFACES, TERRAIN_EDGE, Track } = await import(new URL("js/track.js", dir));
 const { Chunks, hollowLight, shadeFoot } = await import(new URL("js/chunks.js", dir));
 const { MeshBuilder, OBJECTS } = await import(new URL("js/scenery.js", dir));
-
-const SEGS = 600;
-/// A straight road of one region kind.
-function worldOf(kind) {
-  const road = {
-    segs: SEGS,
-    chunkLen: SEGS * 5,
-    indexOf: (s) => Math.floor(s / (SEGS * 5)),
-    chunk: (k) => ({
-      start: k * SEGS * 5, curves: new Float32Array(SEGS), heights: new Float32Array(SEGS + 1),
-      obstacles: [], cliffs: [], sites: [], bridges: [], rain: [], billboards: [],
-      regions: [{ index: 0, start: k * SEGS * 5 - 200, length: SEGS * 5 + 400, kind }],
-    }),
-  };
-  return { segLen: 5, halfWidth: 7, rumbleWidth: 0.9, lap: null, road };
-}
 
 test("hollows are darker, crests a little lighter, flat ground as it was", () => {
   assert.equal(hollowLight(0, 0, 0, -5, 0, 5, 0, 0), 1);
@@ -82,9 +67,7 @@ test("the ground and the road carry their pattern to the shader", () => {
   const world = worldOf(5);
   const track = new Track(world);
   track.focus(0);
-  const names = ["terrain", "road", "decal", "water", "scenery", "shadow", "billboard", "tufts"];
-  const materials = { ...Object.fromEntries(names.map((n) => [n, new THREE.MeshBasicMaterial()])), life: {} };
-  const chunks = new Chunks(track, world, materials, new THREE.Group());
+  const chunks = new Chunks(track, world, materials(), new THREE.Group());
   const { geos } = chunks.build(3);
   for (const name of ["terrain", "road"]) {
     const surface = geos[name].attributes.surface;

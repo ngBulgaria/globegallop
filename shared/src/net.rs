@@ -22,7 +22,9 @@ use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use crate::contact::{Body, Room, room_among};
 use crate::magic::{Entity, Orb};
 use crate::protocol::RaceStart;
-use crate::protocol::{ClientMsg, INTEREST_RADIUS, RiderView, Snapshot, Standings, Welcome};
+use crate::protocol::{
+    ClientMsg, INTEREST_RADIUS, RiderInfo, RiderView, Snapshot, Standings, Welcome,
+};
 use crate::race::{RaceView, countdown_ticks};
 use crate::rider::{Input, Rider, Surroundings};
 use crate::sim::{Event, in_kick_reach, kick_aim};
@@ -133,10 +135,6 @@ pub struct NetClient {
     /// (client time, ms), on the way to 0 (see [`HOP_RATE`]).
     hop: f64,
     hop_at: f64,
-    /// The last correction eased away: how far the server moved our rider
-    /// along the road from where we had predicted (m; negative: back), and
-    /// when (client time, ms). For `?debug`: a big one pulls the picture back.
-    last_correction: (f64, f64),
     has_state: bool,
     around: Surroundings,
     /// The horses around us in the newest snapshot that can be run into (M42).
@@ -202,7 +200,6 @@ impl NetClient {
             ease_until: 0.0,
             hop: 0.0,
             hop_at: 0.0,
-            last_correction: (0.0, 0.0),
             has_state: false,
             around: Surroundings::default(),
             near: Vec::new(),
@@ -419,7 +416,44 @@ impl NetClient {
     /// Applies a snapshot received at client time `now_ms`; returns its events.
     pub fn on_snapshot(&mut self, mut snap: Snapshot, now_ms: f64) -> Vec<Event> {
         // Names are sent only once, so keep them even from a late snapshot.
-        for info in std::mem::take(&mut snap.names) {
+        self.keep_names(std::mem::take(&mut snap.names));
+        if self
+            .snapshots
+            .back()
+            .is_some_and(|last| snap.tick <= last.tick)
+        {
+            return Vec::new(); // late or duplicate
+        }
+        self.standings = std::mem::take(&mut snap.standings);
+        self.follow_race(&mut snap);
+        self.track_clock(snap.tick, now_ms);
+        let tick_before = self.has_state.then(|| self.my_tick());
+        let me = self.replay(&snap);
+        if self.spectator {
+            // Interpolate the followed rider along with everyone else.
+            snap.riders.insert(0, RiderView::from(&snap.you));
+        }
+        self.correct(me, now_ms);
+
+        let events = snap.events.clone();
+        if events.contains(&Event::Respawned { rider: self.my_id }) {
+            self.steady.cut(self.my_id);
+        }
+        self.snapshots.push_back(snap);
+        while self.snapshots.len() > SNAPSHOT_BUFFER {
+            self.snapshots.pop_front();
+        }
+        if let Some(before) = tick_before {
+            let hop = self.hop_left(now_ms) + before - self.my_tick();
+            self.hop = if hop.abs() > HOP_MOST { 0.0 } else { hop };
+            self.hop_at = now_ms;
+        }
+        events
+    }
+
+    /// Who is called what, and who is a bot.
+    fn keep_names(&mut self, names: Vec<RiderInfo>) {
+        for info in names {
             match info.name {
                 Some(name) => self.names.insert(info.id, name),
                 None => self.names.remove(&info.id),
@@ -430,14 +464,10 @@ impl NetClient {
                 self.bots.remove(&info.id);
             }
         }
-        if self
-            .snapshots
-            .back()
-            .is_some_and(|last| snap.tick <= last.tick)
-        {
-            return Vec::new(); // late or duplicate
-        }
-        self.standings = std::mem::take(&mut snap.standings);
+    }
+
+    /// In a race: how it stands, and whether we are still in it.
+    fn follow_race(&mut self, snap: &mut Snapshot) {
         if let Some(race) = &mut self.racing {
             if let Some(view) = snap.race.take() {
                 race.view = view;
@@ -450,10 +480,13 @@ impl NetClient {
                 self.has_state = false;
             }
         }
+    }
 
-        // Track the server clock, smoothed against jitter, and how big the
-        // jitter is: others are drawn further back the bigger it is.
-        let sample = now_ms - snap.tick as f64 * self.tick_ms();
+    /// Tracks the server clock by the snapshot of `tick`, smoothed against
+    /// jitter, and how big the jitter is: others are drawn further back the
+    /// bigger it is.
+    fn track_clock(&mut self, tick: u64, now_ms: f64) {
+        let sample = now_ms - tick as f64 * self.tick_ms();
         let (offset, smooth) = match self.clock_offset_ms {
             // The first, or the clock jumped: start over.
             None => (sample, false),
@@ -485,10 +518,11 @@ impl NetClient {
         self.lag_from = if smooth { self.lag_ms(now_ms) } else { lag };
         self.lag_to = lag;
         self.lag_at = now_ms;
+    }
 
-        let tick_before = self.has_state.then(|| self.my_tick());
-
-        // Reconcile: server state, then replay inputs it has not applied yet.
+    /// Our rider as the server has it, with the inputs replayed that it has
+    /// not applied yet.
+    fn replay(&mut self, snap: &Snapshot) -> Rider {
         self.around = Surroundings {
             room: Room::default(), // worked out for each tick
             ..snap.around
@@ -498,7 +532,7 @@ impl NetClient {
         let ack = snap.ack_seq;
         self.pending.retain(|&(seq, ..)| seq_is_after(seq, ack));
         self.keep_distance(ack, snap.waiting);
-        self.near = Near::riders(&snap, self.snapshots.back(), self.dt);
+        self.near = Near::riders(snap, self.snapshots.back(), self.dt);
         let mut me = snap.you.clone();
         for (k, (_, input, aim)) in self.pending.iter().enumerate() {
             if self.runs(snap.tick + 1 + k as u64) {
@@ -506,10 +540,12 @@ impl NetClient {
                 me.step(input, *aim, &around, &self.world, self.dt);
             }
         }
-        if self.spectator {
-            // Interpolate the followed rider along with everyone else.
-            snap.riders.insert(0, RiderView::from(&snap.you));
-        }
+        me
+    }
+
+    /// Our rider is `me` from now on; what that moves it by is eased away in
+    /// the picture, unless it is somewhere else altogether.
+    fn correct(&mut self, me: Rider, now_ms: f64) {
         if !self.has_state
             || self.spectator
             || signed_delta(self.me.s, me.s).abs() > TELEPORT_DISTANCE
@@ -537,7 +573,6 @@ impl NetClient {
                 .max(slowly)
                 .min(self.ease_until - now_ms)
                 .max(EASE_MIN_MS);
-            self.last_correction = (ds, now_ms);
             self.prev_me.s += ds;
             self.prev_me.x += dx;
             self.prev_me.horse_s += ds;
@@ -545,21 +580,6 @@ impl NetClient {
         }
         self.me = me;
         self.has_state = true;
-
-        let events = snap.events.clone();
-        if events.contains(&Event::Respawned { rider: self.my_id }) {
-            self.steady.cut(self.my_id);
-        }
-        self.snapshots.push_back(snap);
-        while self.snapshots.len() > SNAPSHOT_BUFFER {
-            self.snapshots.pop_front();
-        }
-        if let Some(before) = tick_before {
-            let hop = self.hop_left(now_ms) + before - self.my_tick();
-            self.hop = if hop.abs() > HOP_MOST { 0.0 } else { hop };
-            self.hop_at = now_ms;
-        }
-        events
     }
 
     /// Notes how our inputs reach the server (`waiting`, see [`Snapshot`]).
@@ -650,12 +670,6 @@ impl NetClient {
         let shown = self.my_tick() - 1.0 + alpha as f64;
         out.extend(self.others_now(now_ms, shown));
         out
-    }
-
-    /// The last correction eased away: (metres along the road, negative
-    /// back; when, client ms). For `?debug`.
-    pub fn last_correction(&self) -> (f64, f64) {
-        self.last_correction
     }
 
     /// What is left at `now_ms` of `ease`.
@@ -1113,7 +1127,7 @@ mod tests {
         }
         sim.riders[0].hold_pace(CANTER_SPEED);
         sim.riders[1].hold_pace(CANTER_SPEED * (1.0 + SLIPSTREAM_BOOST));
-        assert!(sim.drafting(0));
+        assert!(sim.wake(0) > 0);
         // (Long enough to fill the charge, and all on the 200 m start
         // straight: in a bend the two drift apart and the wake changes
         // within the latency.)

@@ -4,7 +4,7 @@
 // `tv-race`); the buttons here say what to do: `tv-play`, `tv-speed`,
 // `tv-moment`. When it can't be watched any more, its result is shown instead.
 
-import { api } from "/js/account.js";
+import { api } from "/js/signin.js";
 import { raceItem, raceTitle } from "/airace/past.js";
 
 const $ = (id) => document.getElementById(id);

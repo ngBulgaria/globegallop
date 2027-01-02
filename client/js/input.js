@@ -4,7 +4,7 @@
 // Keyboard (defaults; players can rebind them, see settings.js): ←/→ or
 // A/D steer, ↓ or S brake (one step per press: tap again for more), J (or
 // Space) jump, K kick, M magic.
-// Touch (M15 F, replaced the joystick): ◀ ▶ bottom left; KICK, JUMP,
+// Touch (M15 F): ◀ ▶ bottom left; KICK, JUMP,
 // MAGIC and BRAKE bottom right, so you can brake while steering. Anywhere
 // low on the arrows' side of the screen steers: left of the gap between the
 // arrows steers left, right of it steers right, and sliding the thumb across

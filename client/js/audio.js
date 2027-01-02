@@ -26,6 +26,12 @@ const GAIT_BEATS = [
   [0, 0.18, 0.36], // canter: three-beat roll, then a pause
   [0, 0.09, 0.18, 0.27], // gallop: fast four-beat, then a pause
 ];
+// Hoof strikes come many times a second, so a few are recorded at the start
+// and played again (M48 D), each time a little higher or lower.
+const HOOF_TAKES = 6; // on the road, and as many in mud
+const HOOF_LENGTH = 0.2; // s
+const HOOF_LOUD = 0.32; // recorded this loud (as your own horse)
+const HOOF_PITCH = 0.06; // at most this much higher or lower
 
 export class Sound {
   constructor() {
@@ -95,6 +101,8 @@ export class Sound {
     this.towGain.gain.value = 0;
     tow.connect(this.towFilter).connect(this.towGain).connect(this.master);
     tow.start(0, 1.3);
+
+    this.recordHooves(window.OfflineAudioContext).catch(() => {}); // then they are made live, as until it is done
 
     document.addEventListener("visibilitychange", () => {
       if (document.hidden) ctx.suspend?.();
@@ -177,7 +185,7 @@ export class Sound {
             const when = t + (at - before) / rate;
             const out = h.mine ? this.master : this.voice(h.pos);
             const loud = (h.mine ? 0.32 : 0.22) * (i === 0 ? 1.15 : 1);
-            this.hoof(out, when, loud, mudAt(h.s, h.x));
+            this.hoofBeat(out, when, loud, mudAt(h.s, h.x));
           }
         });
       }
@@ -253,6 +261,34 @@ export class Sound {
     osc.start(t);
     osc.stop(t + o.dur + 0.05);
     return osc;
+  }
+
+  /// Records HOOF_TAKES strikes on the road and in mud with an `Offline`
+  /// audio context.
+  async recordHooves(Offline) {
+    if (!Offline) return;
+    const { sampleRate } = this.ctx;
+    const record = (muddy) => Promise.all(Array.from({ length: HOOF_TAKES }, () => {
+      const ctx = new Offline(1, Math.ceil(HOOF_LENGTH * sampleRate), sampleRate);
+      const recorder = Object.assign(Object.create(this), { ctx });
+      recorder.hoof(ctx.destination, 0, HOOF_LOUD, muddy);
+      return ctx.startRendering();
+    }));
+    const [road, mud] = await Promise.all([record(false), record(true)]);
+    this.hoofTakes = { road, mud };
+  }
+
+  /// A hoof strike from the recorded ones (`hoof` until they are there).
+  hoofBeat(out, t, loud, muddy) {
+    if (!this.hoofTakes) return this.hoof(out, t, loud, muddy);
+    const takes = muddy ? this.hoofTakes.mud : this.hoofTakes.road;
+    const src = this.ctx.createBufferSource();
+    src.buffer = takes[Math.floor(Math.random() * takes.length)];
+    src.playbackRate.value = 1 + (Math.random() * 2 - 1) * HOOF_PITCH;
+    const g = this.ctx.createGain();
+    g.gain.value = loud / HOOF_LOUD;
+    src.connect(g).connect(out);
+    src.start(t);
   }
 
   /// One hoof strike: a low thump and a click (road), or a dull squelch (mud).

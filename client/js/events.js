@@ -45,7 +45,7 @@ export function handleEvents(events, riders) {
 
 /// Shakes the camera and buzzes: you were thrown.
 function thrown() {
-  app.renderer.shakeCamera();
+  app.renderer.cameras.shakeCamera();
   buzz(THROWN_VIBRATE_MS);
 }
 
@@ -70,7 +70,7 @@ const HANDLERS = {
       renderer.hitStop(HIT_STOP_MS);
       buzz(VIBRATE_MS);
     }
-    if (meHit) renderer.shakeCamera();
+    if (meHit) renderer.cameras.shakeCamera();
     if (mine) showFlash((points && e.bounty > 0 ? "Bounty!" : "Got one!") + points, 1.2);
     if (mine && e.how === "kick") {
       app.tips.did("kick");
@@ -95,7 +95,7 @@ const HANDLERS = {
   Trampled(e, c, renderer) {
     renderer.puff(c.rider(e.rider), false);
     c.at("trampled", e.rider);
-    if (e.rider === c.myId) renderer.shakeCamera();
+    if (e.rider === c.myId) renderer.cameras.shakeCamera();
   },
 
   SpellPicked(e, c, renderer) {
@@ -142,7 +142,7 @@ const HANDLERS = {
     c.at("stumble", e.rider);
     c.feed(riderName(e.rider), " stumbled on ", riderName(e.by), "'s vine");
     if (e.rider === c.myId) {
-      renderer.shakeCamera();
+      renderer.cameras.shakeCamera();
       showFlash("Tangled in a vine!", 1.0);
     }
   },
@@ -173,7 +173,7 @@ const HANDLERS = {
     if (e.rider === c.myId) {
       app.tips.did("slipstream");
       c.popup(c.rider(e.rider), "SLINGSHOT!", true);
-      renderer.slingshotKick();
+      renderer.cameras.slingshotKick();
       app.sound.play("slingshot");
     } else {
       c.at("slingshot", e.rider);

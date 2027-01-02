@@ -41,13 +41,6 @@ impl HazardSite {
     pub fn root_x(&self) -> f32 {
         self.side * (ROAD_EDGE + TREE_ROOT_OUT)
     }
-
-    /// The sideways range a fallen tree covers.
-    pub fn trunk_span(&self) -> (f32, f32) {
-        let root = self.root_x();
-        let tip = root - self.side * TREE_LENGTH;
-        (root.min(tip), root.max(tip))
-    }
 }
 
 /// A broken bridge: the hole runs from `s` to `s + length` across the whole
@@ -337,7 +330,9 @@ mod tests {
                     if site.kind == HazardKind::Tree {
                         trees += 1;
                         assert_ne!(c.region_at(site.s).region, Region::Desert);
-                        let (lo, hi) = site.trunk_span();
+                        let root = site.root_x();
+                        let tip = root - site.side * TREE_LENGTH;
+                        let (lo, hi) = (root.min(tip), root.max(tip));
                         // A free line is left beside a fallen tree.
                         assert!(
                             lo + ROAD_HALF_WIDTH >= CLEAR_LINE

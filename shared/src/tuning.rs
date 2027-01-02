@@ -245,9 +245,8 @@ pub const SPAWN_CLEAR_AHEAD: f32 = 30.0;
 
 /// Riders closer than this to the next one along the road ride in the same herd.
 pub const HERD_GAP: f32 = 100.0;
-/// A herd with a player is topped up with bots to this many riders…
-pub const HERD_MIN: usize = 5;
-/// …and holds at most this many (extra bots no player can see leave).
+/// A herd with a player holds at most this many riders (extra bots no player
+/// can see leave). How many it is topped up to: `MIN_RIDERS_NEARBY` (server).
 pub const HERD_MAX: usize = 10;
 /// Offline: a bot this far ahead of or behind the player is summoned back
 /// behind the player's herd.
@@ -328,8 +327,8 @@ pub const FAR_BEHIND: f32 = 150.0;
 /// Leaders are judged among riders within this distance.
 pub const LEADER_RADIUS: f32 = 200.0;
 
-/// Lasso (Dec 2026; was a Fire Rocket with 40 m): thrown at the nearest rider
-/// ahead within this many metres (nobody there: it catches nothing)…
+/// Lasso: thrown at the nearest rider ahead within this many metres (nobody
+/// there: it catches nothing)…
 pub const LASSO_RANGE: f32 = 150.0;
 /// …catching for sure point blank, and with this chance at the full range
 /// (rolled at the throw from the distance)…

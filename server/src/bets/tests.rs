@@ -1,46 +1,16 @@
 use super::*;
+use crate::test_races::{NOON, START, bet, featured, horse, keys, person, plan};
 use gallop_shared::tuning::FEATURED_EVERY_S;
 
-/// The top of some hour, seconds since 1970.
-const NOON: i64 = 1_798_200_000;
-/// The first race on the schedule planned at [`NOON`] starts then.
-const START: i64 = NOON + FEATURED_EVERY_S;
-/// Its field is fixed then.
+/// The first race's field is fixed then.
 const FIXED: i64 = START - 600;
 
-/// The schedule planned at [`NOON`] in an empty database, with accounts 1-8
-/// (named "R1".."R8", all agreed to be shown), and the first race's id.
+/// The schedule planned at [`NOON`], with accounts 1-8 (all agreed to be
+/// shown), and the first race's id.
 async fn schedule() -> (Featured, i64) {
-    let accounts = crate::test_db::accounts().await;
-    let db = accounts.db();
-    for k in 1..=8 {
-        sqlx::query(
-            "INSERT INTO accounts (email_hash, display_name, created_at, shown_on_airace_at)
-             VALUES ($1, $2, now(), now())",
-        )
-        .bind(vec![k as u8])
-        .bind(format!("R{k}"))
-        .execute(&db)
-        .await
-        .unwrap();
-    }
-    let f = Featured::new(db, crate::stable::repository());
-    f.plan(NOON).await.unwrap();
-    let s = f.schedule(NOON, None).await.unwrap();
-    let first = s["races"][0]["id"].as_i64().unwrap();
+    let f = featured(8, |_| true).await;
+    let (first, _) = plan(&f).await;
     (f, first)
-}
-
-fn keys(picks: &[&str]) -> Vec<String> {
-    picks.iter().map(|k| k.to_string()).collect()
-}
-
-async fn bet(f: &Featured, account: i64, race: i64, kind: Kind, picks: &[&str], stake: i64) -> u32 {
-    let (_, coef, _) = f
-        .place_bet(account, race, kind, &keys(picks), stake, None, NOON)
-        .await
-        .unwrap();
-    coef
 }
 
 async fn coins(f: &Featured, account: i64) -> i64 {
@@ -62,29 +32,6 @@ async fn ledger_adds_up(f: &Featured) {
     .await
     .unwrap();
     assert!(wrong.is_empty(), "{wrong:?}");
-}
-
-/// A result line for horse `number`.
-fn horse(number: u32) -> ResultLine {
-    ResultLine {
-        name: None,
-        bot: true,
-        horse: Some(number),
-        account: None,
-        finish: Some(400.0),
-        out: false,
-    }
-}
-
-fn person(account: i64) -> ResultLine {
-    ResultLine {
-        name: Some(format!("R{account}")),
-        bot: false,
-        horse: None,
-        account: Some(account),
-        finish: Some(400.0),
-        out: false,
-    }
 }
 
 /// The states and payouts of `account`'s bets, oldest first.

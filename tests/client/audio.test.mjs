@@ -51,3 +51,27 @@ test("every sound the scripts play exists and makes a sound", () => {
     assert.ok(sound.ctx.started > 0, `no sound called "${name}"`);
   }
 });
+
+test("hooves are recorded once and played from the recordings", async () => {
+  const sound = new Sound();
+  sound.ctx = fakeContext();
+  sound.master = {};
+  sound.hoofBeat(sound.master, 1, 0.3, false);
+  assert.equal(sound.ctx.started, 2, "until then made live: a thump and a click");
+  const recorded = [];
+  function Offline(channels, length, rate) {
+    const ctx = Object.assign(fakeContext(), { destination: {}, length, rate });
+    ctx.startRendering = async () => ({ take: recorded.push(ctx) });
+    return ctx;
+  }
+  await sound.recordHooves(Offline);
+  assert.equal(recorded.length, 12);
+  for (const { started, length, rate } of recorded) assert.deepEqual([started, length, rate], [2, 9600, 48_000]);
+  assert.equal(sound.ctx.started, 2, "nothing heard while recording");
+  for (const muddy of [false, true]) sound.hoofBeat(sound.master, 1, 0.3, muddy);
+  assert.equal(sound.ctx.started, 4, "one sound a strike");
+  // No recording in this browser: still live.
+  const plain = new Sound();
+  await plain.recordHooves(undefined);
+  assert.equal(plain.hoofTakes, undefined);
+});

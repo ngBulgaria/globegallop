@@ -6,7 +6,7 @@
 //   kept, js/handoff.js), it trades the token for a session here (POST /auth/handoff)
 //   and goes back to the page it started from.
 
-import { api } from "/js/account.js";
+import { api } from "/js/signin.js";
 import { HANDOFF_STATE, safeBack, siteName } from "/js/handoff.js";
 
 const $ = (id) => document.getElementById(id);

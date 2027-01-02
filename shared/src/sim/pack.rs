@@ -188,9 +188,4 @@ impl Sim {
         }
         (best * 255.0).round() as u8
     }
-
-    /// In someone's slipstream at all (see [`Sim::wake`]).
-    pub fn drafting(&self, i: usize) -> bool {
-        self.wake(i) > 0
-    }
 }

@@ -3,6 +3,7 @@
 import "./setup.mjs";
 import { test } from "node:test";
 import assert from "node:assert/strict";
+import { SEGS, materials } from "./road.mjs";
 
 const dir = new URL("../../client/", import.meta.url);
 const THREE = await import(new URL("vendor/three/three.module.js", dir));
@@ -10,7 +11,6 @@ const { Track } = await import(new URL("js/track.js", dir));
 const { Chunks, ChunkWorker } = await import(new URL("js/chunks.js", dir));
 const { ChunkWorkerCore } = await import(new URL("js/chunkworker.js", dir));
 
-const SEGS = 600;
 const LEN = SEGS * 5;
 
 /// A road with a bit of everything: bends and hills that differ by
@@ -53,11 +53,6 @@ function richWorld() {
     },
   };
   return { segLen: 5, halfWidth: 7, rumbleWidth: 0.9, hazardNumbers: [1.4, 12, 25, 10, 12], lap: null, road };
-}
-
-function materials() {
-  const names = ["terrain", "road", "decal", "water", "scenery", "shadow", "billboard", "tufts"];
-  return { ...Object.fromEntries(names.map((n) => [n, new THREE.MeshBasicMaterial()])), life: {} };
 }
 
 /// A stand-in for the Worker: runs the worker's code here, with messages

@@ -21,10 +21,6 @@ opt-level = 2
 [profile.dev.package.gallop-riding-test]
 opt-level = 2
 
-# Debug builds would take seconds to compress the client files.
-[profile.dev.package.miniz_oxide]
-opt-level = 3
-
 [profile.release]
 lto = "thin"
 

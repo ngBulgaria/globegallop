@@ -22,8 +22,9 @@
 //! a name someone has locked. Emails, codes and tokens are never logged.
 
 use std::hash::{BuildHasher, RandomState};
-use std::sync::{Arc, Mutex};
-use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+use std::panic::Location;
+use std::sync::Arc;
+use std::time::{Duration, Instant};
 
 use axum::Json;
 use axum::extract::{Query, State};
@@ -40,10 +41,11 @@ use crate::accounts::{
     NameError, Period, SESSION_TTL_S, Totals, inbox_of, normalize_email,
 };
 use crate::api_error::{ApiError, reply};
+use crate::clock::now;
 use crate::featured::Featured;
+use crate::fresh::Fresh;
 use crate::game::{Save, SavedAccount};
 use crate::limits::WindowLimiter;
-use crate::locks::lock;
 use crate::mail::{MailError, Mailer};
 use crate::request::{Client, SignedIn};
 use crate::saves::{SaveQueue, with_waiting};
@@ -68,8 +70,8 @@ const NAME_CHECKS_PER_IP_MINUTE: usize = 60;
 /// Per address: leaderboard pages per minute.
 const BOARDS_PER_IP_MINUTE: usize = 60;
 const MINUTE: Duration = Duration::from_secs(60);
-/// `/totals` asks the database at most this often, however many ask us.
-const TOTALS_TTL: Duration = MINUTE;
+/// `/totals` asks the database at most this often (seconds), however many ask us.
+const TOTALS_TTL: i64 = 60;
 /// Progress that couldn't be saved is tried again this often.
 const SAVE_AGAIN: Duration = Duration::from_secs(10);
 
@@ -99,8 +101,8 @@ pub struct Auth {
     handoffs_per_ip: WindowLimiter,
     name_checks_per_ip: WindowLimiter,
     pub(crate) boards_per_ip: WindowLimiter,
-    /// The last totals, and when they were read.
-    totals: Mutex<Option<(Instant, Totals)>>,
+    /// All accounts together, at most [`TOTALS_TTL`] old.
+    totals: Fresh<Totals>,
 }
 
 impl Auth {
@@ -127,7 +129,7 @@ impl Auth {
             handoffs_per_ip: WindowLimiter::new(HANDOFFS_PER_IP_HOUR, HOUR),
             name_checks_per_ip: WindowLimiter::new(NAME_CHECKS_PER_IP_MINUTE, MINUTE),
             boards_per_ip: WindowLimiter::new(BOARDS_PER_IP_MINUTE, MINUTE),
-            totals: Mutex::new(None),
+            totals: Fresh::default(),
         }
     }
 
@@ -234,18 +236,6 @@ impl Auth {
         });
     }
 
-    /// All accounts together, at most [`TOTALS_TTL`] old.
-    async fn totals(&self) -> accounts::Result<Totals> {
-        if let Some((at, totals)) = *lock(&self.totals)
-            && at.elapsed() < TOTALS_TTL
-        {
-            return Ok(totals);
-        }
-        let totals = self.accounts.totals().await?;
-        *lock(&self.totals) = Some((Instant::now(), totals));
-        Ok(totals)
-    }
-
     /// Deletes expired sign-in codes and sessions (see [`Accounts::sweep`]).
     pub async fn sweep(&self) {
         if let Err(e) = self.accounts.sweep(now()).await {
@@ -278,10 +268,11 @@ pub(crate) fn too_soon(wait: Duration) -> ApiError {
     }
 }
 
-/// The database didn't do it.
+/// The database didn't do it. The log says which line asked (the `?`).
 impl From<sqlx::Error> for ApiError {
+    #[track_caller]
     fn from(e: sqlx::Error) -> Self {
-        warn!("database: {e}");
+        warn!("database, asked at {}: {e}", Location::caller());
         ApiError::Server
     }
 }
@@ -309,12 +300,6 @@ impl From<NameError> for ApiError {
             NameError::Db => ApiError::Server,
         }
     }
-}
-
-fn now() -> i64 {
-    SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map_or(0, |d| d.as_secs() as i64)
 }
 
 /// The session token from the request's cookies.
@@ -622,7 +607,10 @@ pub async fn leaderboard(
 
 /// `{riders, progress_m}` over all accounts, for the About page.
 pub async fn totals(State(app): State<AppState>) -> Result<Response, ApiError> {
-    let t = app.auth.totals().await?;
+    let auth = &app.auth;
+    let t = (auth.totals)
+        .get(now(), TOTALS_TTL, auth.accounts.totals())
+        .await?;
     Ok(reply(
         StatusCode::OK,
         json!({ "riders": t.riders, "progress_m": t.progress_m }),

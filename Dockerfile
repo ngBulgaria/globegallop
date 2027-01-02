@@ -2,7 +2,7 @@
 
 # ---- Stage 1: build the server binary and the client WASM package ----
 # The Rust of rust-toolchain.toml (check.sh makes sure they agree).
-FROM rust:1.100.1-slim-trixie AS build
+FROM rust:1.100.1-slim-trixie@sha256:ad7ede69a91f2774ba938f9beeb7971568f056854f269b7be7b27cfb4d72062e AS build
 
 # The checksums are those of this version's release: change them with it
 # (sha256sum of wasm-pack-v<version>-<arch>-unknown-linux-musl.tar.gz).
@@ -10,7 +10,7 @@ ARG WASM_PACK_VERSION=0.15.1
 ARG WASM_PACK_SHA256_x86_64=410101009739b9d01c7d5affaaad6e9c9a24b4cba6791a4805db8e89b9bf7af2
 ARG WASM_PACK_SHA256_aarch64=7004853c7925ae1984033b5f25866ec604bbc921ef956d5e6c5595bc5af6d30c
 RUN apt-get update \
- && apt-get install -y --no-install-recommends curl ca-certificates \
+ && apt-get install -y --no-install-recommends curl ca-certificates brotli \
  && rm -rf /var/lib/apt/lists/* \
  && rustup target add wasm32-unknown-unknown \
  && case "$(uname -m)" in \
@@ -42,9 +42,13 @@ RUN --mount=type=cache,target=/usr/local/cargo/registry \
  && cp target/release/gallop-server /usr/local/bin/ \
  && wasm-pack build shared --profile wasm --target web --out-dir ../client/pkg --no-pack -- --features wasm --locked \
  && rm -f client/pkg/.gitignore
+# Compressed copies beside what compresses well (pictures already are), for the
+# server to send as they are. sw.js isn't among them: the server writes its own.
+RUN find client -type f ! -path client/sw.js \( -name '*.js' -o -name '*.css' -o -name '*.html' -o -name '*.json' \
+      -o -name '*.svg' -o -name '*.wasm' -o -name '*.webmanifest' \) -exec brotli -q 11 -k {} + -exec gzip -9 -k {} +
 
 # ---- Stage 2: slim runtime image ----
-FROM debian:trixie-slim
+FROM debian:trixie-slim@sha256:faa19aad47c2bab02ff384beff2e98af8a452d6a089015a639b502e123d48979
 
 # CA certificates: TLS to the mail provider.
 RUN apt-get update \

@@ -13,7 +13,7 @@ use wasm_bindgen::prelude::*;
 
 use crate::bot::{Bot, BotLevel};
 use crate::hazards::HazardKind;
-use crate::magic::{EntityKind, Orb};
+use crate::magic::{EntityKind, Orb, Spell};
 use crate::names;
 use crate::net::{NetClient, blend_views};
 use crate::obstacles::ObstacleKind;
@@ -904,25 +904,6 @@ impl Game {
         }
     }
 
-    /// The last correction of our predicted rider eased away: how far the
-    /// server moved it along the road (m, negative back; 0 offline). For `?debug`.
-    #[wasm_bindgen(getter)]
-    pub fn last_correction_m(&self) -> f64 {
-        match &self.backend {
-            Backend::Offline { .. } => 0.0,
-            Backend::Online(net) => net.last_correction().0,
-        }
-    }
-
-    /// When that correction came (client time, ms; 0 offline or none yet).
-    #[wasm_bindgen(getter)]
-    pub fn last_correction_at(&self) -> f64 {
-        match &self.backend {
-            Backend::Offline { .. } => 0.0,
-            Backend::Online(net) => net.last_correction().1,
-        }
-    }
-
     // Constants for the client -----------------------------------------------
 
     #[wasm_bindgen(getter)]
@@ -1007,12 +988,6 @@ impl Game {
             .map(|k| w.segment(first as i64 + k).height)
             .collect()
     }
-    pub fn height_at(&self, s: f64) -> f32 {
-        self.world().height_at(s)
-    }
-    pub fn curve_at(&self, s: f64) -> f32 {
-        self.world().curve_at(s)
-    }
 
     // Player ----------------------------------------------------------------
 
@@ -1068,11 +1043,6 @@ impl Game {
     pub fn player_streak(&self) -> f64 {
         self.player().streak
     }
-    /// In the slipstream of a rider ahead at all (see `player_wake`).
-    #[wasm_bindgen(getter)]
-    pub fn player_drafting(&self) -> bool {
-        self.around().drafting()
-    }
     /// Distance to the nearest rider ahead, anywhere on the road.
     #[wasm_bindgen(getter)]
     pub fn gap_ahead(&self) -> Option<f32> {
@@ -1109,11 +1079,6 @@ impl Game {
     pub fn player_can_cast(&self) -> bool {
         let r = self.player();
         r.is_mounted() && r.held.is_some()
-    }
-    /// Active spell effects of the player (bits as in `riders`).
-    #[wasm_bindgen(getter)]
-    pub fn player_effects(&self) -> u8 {
-        self.player().effects()
     }
     #[wasm_bindgen(getter)]
     pub fn player_down_time(&self) -> f32 {
@@ -1182,41 +1147,27 @@ fn event_object(e: &Event) -> JsValue {
         set("type", kind.into());
         set("rider", rider.into());
     };
+    let rider_by = |kind: &str, r: u32, by: u32| {
+        rider(kind, r);
+        set("by", by.into());
+    };
+    let spell_of = |kind: &str, r: u32, spell: Spell| {
+        rider(kind, r);
+        set("spell", spell.name().into());
+    };
     match *e {
         Event::KickStarted { rider: r } => rider("KickStarted", r),
         Event::JumpStarted { rider: r } => rider("JumpStarted", r),
         Event::FellOffRoad { rider: r } => rider("FellOffRoad", r),
         Event::Remounted { rider: r } => rider("Remounted", r),
         Event::Respawned { rider: r } => rider("Respawned", r),
-        Event::Trampled { rider: r, by } => {
-            rider("Trampled", r);
-            set("by", by.into());
-        }
-        Event::SpellPicked { rider: r, spell } | Event::SpellCast { rider: r, spell } => {
-            let kind = if matches!(e, Event::SpellPicked { .. }) {
-                "SpellPicked"
-            } else {
-                "SpellCast"
-            };
-            rider(kind, r);
-            set("spell", spell.name().into());
-        }
-        Event::ShieldBlocked { rider: r, by } => {
-            rider("ShieldBlocked", r);
-            set("by", by.into());
-        }
-        Event::LassoMissed { rider: r, by } => {
-            rider("LassoMissed", r);
-            set("by", by.into());
-        }
-        Event::ShieldBroken { rider: r, by } => {
-            rider("ShieldBroken", r);
-            set("by", by.into());
-        }
-        Event::Stumbled { rider: r, by } => {
-            rider("Stumbled", r);
-            set("by", by.into());
-        }
+        Event::Trampled { rider: r, by } => rider_by("Trampled", r, by),
+        Event::SpellPicked { rider: r, spell } => spell_of("SpellPicked", r, spell),
+        Event::SpellCast { rider: r, spell } => spell_of("SpellCast", r, spell),
+        Event::ShieldBlocked { rider: r, by } => rider_by("ShieldBlocked", r, by),
+        Event::LassoMissed { rider: r, by } => rider_by("LassoMissed", r, by),
+        Event::ShieldBroken { rider: r, by } => rider_by("ShieldBroken", r, by),
+        Event::Stumbled { rider: r, by } => rider_by("Stumbled", r, by),
         Event::HitRock { rider: r, thrown } => {
             rider("HitRock", r);
             set("thrown", thrown.into());
@@ -1313,60 +1264,37 @@ pub fn clean_race_code(typed: &str) -> Option<String> {
     room::clean_code(typed)
 }
 
-fn encode_room(action: RoomAction) -> Vec<u8> {
-    protocol::encode(&ClientMsg::Room(action)).unwrap_throw()
+/// The messages a race room takes, one function each.
+macro_rules! room_messages {
+    ($($(#[$doc:meta])* $name:ident($($arg:ident: $ty:ty),*) => $action:expr;)*) => {$(
+        $(#[$doc])*
+        #[wasm_bindgen]
+        pub fn $name($($arg: $ty),*) -> Vec<u8> {
+            protocol::encode(&ClientMsg::Room($action)).unwrap_throw()
+        }
+    )*};
 }
 
-/// In a race room: "Ready" (true) or "Wait for me".
-#[wasm_bindgen]
-pub fn encode_room_ready(ready: bool) -> Vec<u8> {
-    encode_room(RoomAction::Ready(ready))
-}
-
-/// In a race room: "Spectate" (true), or riding again.
-#[wasm_bindgen]
-pub fn encode_room_sit_out(sit_out: bool) -> Vec<u8> {
-    encode_room(RoomAction::SitOut(sit_out))
-}
-
-/// The creator picks another race (`bot_level`: "easy", "medium", "hard").
-#[wasm_bindgen]
-pub fn encode_room_settings(
-    laps: u32,
-    lap_km: u32,
-    bots: u32,
-    bot_level: &str,
-    private: bool,
-) -> Vec<u8> {
-    encode_room(RoomAction::Settings(RoomSettings {
-        laps,
-        lap_km,
-        bots,
-        bot_level: BotLevel::from_name(bot_level),
-        private,
-    }))
-}
-
-/// The creator sends member `id` away.
-#[wasm_bindgen]
-pub fn encode_room_remove(id: u32) -> Vec<u8> {
-    encode_room(RoomAction::Remove(id))
-}
-
-#[wasm_bindgen]
-pub fn encode_room_start() -> Vec<u8> {
-    encode_room(RoomAction::Start)
-}
-
-/// Out of the race, back to the room.
-#[wasm_bindgen]
-pub fn encode_room_quit_race() -> Vec<u8> {
-    encode_room(RoomAction::QuitRace)
-}
-
-#[wasm_bindgen]
-pub fn encode_room_leave() -> Vec<u8> {
-    encode_room(RoomAction::Leave)
+room_messages! {
+    /// In a race room: "Ready" (true) or "Wait for me".
+    encode_room_ready(ready: bool) => RoomAction::Ready(ready);
+    /// In a race room: "Spectate" (true), or riding again.
+    encode_room_sit_out(sit_out: bool) => RoomAction::SitOut(sit_out);
+    /// The creator picks another race (`bot_level`: "easy", "medium", "hard").
+    encode_room_settings(laps: u32, lap_km: u32, bots: u32, bot_level: &str, private: bool) =>
+        RoomAction::Settings(RoomSettings {
+            laps,
+            lap_km,
+            bots,
+            bot_level: BotLevel::from_name(bot_level),
+            private,
+        });
+    /// The creator sends member `id` away.
+    encode_room_remove(id: u32) => RoomAction::Remove(id);
+    encode_room_start() => RoomAction::Start;
+    /// Out of the race, back to the room.
+    encode_room_quit_race() => RoomAction::QuitRace;
+    encode_room_leave() => RoomAction::Leave;
 }
 
 /// The display name as it will be shown, or undefined if it breaks the

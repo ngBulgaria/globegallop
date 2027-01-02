@@ -1,61 +1,18 @@
 use super::*;
 use crate::odds::Kind;
 use crate::race_run::ResultLine;
+use crate::test_races::{NOON, START, bet, featured, horse, person, plan};
 use gallop_shared::tuning::FEATURED_EVERY_S;
 
-/// The top of some hour, seconds since 1970.
-const NOON: i64 = 1_798_200_000;
-/// The first two races on the schedule planned at [`NOON`] start then; their
-/// fields are fixed 10 minutes before.
-const START: i64 = NOON + FEATURED_EVERY_S;
+/// The second race starts then.
 const START2: i64 = START + FEATURED_EVERY_S;
 
-/// The schedule planned at [`NOON`] in an empty database, with accounts 1-4
-/// ("R1".."R4"; R4 hasn't agreed to be shown on airace.fun), and the first
-/// two races' ids.
+/// The schedule planned at [`NOON`], with accounts 1-4 (R4 hasn't agreed to be
+/// shown on airace.fun), and the first two races' ids.
 async fn schedule() -> (Featured, i64, i64) {
-    let accounts = crate::test_db::accounts().await;
-    let db = accounts.db();
-    for k in 1..=4 {
-        sqlx::query(
-            "INSERT INTO accounts (email_hash, display_name, name_key, created_at, shown_on_airace_at)
-             VALUES ($1, $2, $3, now(), CASE WHEN $4 THEN now() END)",
-        )
-        .bind(vec![k as u8])
-        .bind(format!("R{k}"))
-        .bind(name_key(&format!("R{k}")))
-        .bind(k != 4)
-        .execute(&db)
-        .await
-        .unwrap();
-    }
-    let f = Featured::new(db, crate::stable::repository());
-    f.plan(NOON).await.unwrap();
-    let s = f.schedule(NOON, None).await.unwrap();
-    let id = |i: usize| s["races"][i]["id"].as_i64().unwrap();
-    (f, id(0), id(1))
-}
-
-fn horse(number: u32) -> ResultLine {
-    ResultLine {
-        name: None,
-        bot: true,
-        horse: Some(number),
-        account: None,
-        finish: Some(400.0),
-        out: false,
-    }
-}
-
-fn person(account: i64) -> ResultLine {
-    ResultLine {
-        name: Some(format!("R{account}")),
-        bot: false,
-        horse: None,
-        account: Some(account),
-        finish: Some(400.0),
-        out: false,
-    }
+    let f = featured(4, |k| k != 4).await;
+    let (first, second) = plan(&f).await;
+    (f, first, second)
 }
 
 /// Runs `race` (its field fixed at `fixed`) to these results.
@@ -63,15 +20,6 @@ async fn run(f: &Featured, race: i64, fixed: i64, results: &[ResultLine]) {
     f.due(fixed).await.unwrap();
     f.running(race).await.unwrap();
     f.finish(race, results).await.unwrap();
-}
-
-async fn bet(f: &Featured, account: i64, race: i64, kind: Kind, picks: &[&str], stake: i64) -> u32 {
-    let picks: Vec<String> = picks.iter().map(|k| k.to_string()).collect();
-    let (_, coef, _) = f
-        .place_bet(account, race, kind, &picks, stake, None, NOON)
-        .await
-        .unwrap();
-    coef
 }
 
 /// Moves `race` 40 days back, and the bets settled with it to then.

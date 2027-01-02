@@ -33,9 +33,8 @@ use tracing::warn;
 
 use crate::AppState;
 use crate::api_error::{ApiError, reply};
-use crate::featured::{
-    Featured, History, PageQuery, last_out, make_way, now, page_of, places, turn,
-};
+use crate::clock::now;
+use crate::featured::{Featured, History, PageQuery, last_out, make_way, page_of, places, turn};
 use crate::locks::lock;
 use crate::odds::{self, Kind, Outcome};
 use crate::race_run::ResultLine;
@@ -849,11 +848,6 @@ fn coefficient_json(coef_x100: u32) -> Value {
 
 // ---- The API --------------------------------------------------------------------
 
-fn server(e: sqlx::Error) -> ApiError {
-    warn!("bets: {e}");
-    ApiError::Server
-}
-
 /// `GET /bets?page=`: your wallet, your open bets and a page of the finished ones.
 pub async fn mine(
     State(app): State<AppState>,
@@ -861,7 +855,7 @@ pub async fn mine(
     Query(q): Query<PageQuery>,
 ) -> Result<Response, ApiError> {
     let page = q.page.unwrap_or(1);
-    let body = (app.auth.featured.bets_of(account.id, page, now()).await).map_err(server)?;
+    let body = app.auth.featured.bets_of(account.id, page, now()).await?;
     Ok(reply(StatusCode::OK, body))
 }
 
@@ -878,7 +872,7 @@ pub async fn race_odds(
     Query(q): Query<RaceQuery>,
 ) -> Result<Response, ApiError> {
     let account = signed_in.map(|SignedIn(a)| a.id);
-    let body = (app.auth.featured.odds(q.race, account, now()).await).map_err(server)?;
+    let body = app.auth.featured.odds(q.race, account, now()).await?;
     Ok(reply(StatusCode::OK, body.ok_or(ApiError::BetsClosed)?))
 }
 

@@ -4,7 +4,7 @@
 // The server keeps the schedule (server/src/featured.rs, GET /featured); the
 // race itself is a room like the others (room.js), which the server runs.
 
-import { api } from "./account.js";
+import { api } from "./signin.js";
 import { app, $, options } from "./app.js";
 import { showFlash } from "./hud.js";
 import { getReady } from "./lobby.js";

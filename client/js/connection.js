@@ -56,7 +56,7 @@ export function send(message) {
 }
 
 /// Closes the connection on purpose (not counted as lost).
-export function closeSocket() {
+function closeSocket() {
   const ws = app.socket;
   app.socket = null;
   ws?.close();

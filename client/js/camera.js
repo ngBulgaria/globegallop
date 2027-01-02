@@ -1,11 +1,11 @@
 // How the camera rides (M24 D): leaning into bends, following you sideways a
 // moment late, and seeing wider at speed. Pure, so Node can test it
-// (tests/client/); render.js moves the camera with it.
+// (tests/client/); cameras.js moves the camera with it.
 
 /// The camera leans into a bend by the lean a rider would need there
 /// (speed² × curvature / g) times LEAN_SCALE, at most LEAN_MAX rad (about
 /// 3° in the tightest bends at a gallop).
-export const LEAN_SCALE = 0.08;
+const LEAN_SCALE = 0.08;
 export const LEAN_MAX = 0.05;
 export const LEAN_RATE = 3; // 1/s: how fast the lean follows the bend
 /// Your own steering adds at most this much (rad, 1.5°, at a gallop), and
@@ -70,7 +70,7 @@ export const CUT_S = 9;
 /// Each camera zooms slowly in and out: the view this much narrower and
 /// wider (a share of its field of view), over ZOOM_S seconds.
 export const ZOOM = 0.14;
-export const ZOOM_S = 14;
+const ZOOM_S = 14;
 /// How fast a camera settles where it should be (1/s): it drifts after the
 /// leader, never jerks; a cut jumps.
 export const SETTLE_RATE = 2.5;

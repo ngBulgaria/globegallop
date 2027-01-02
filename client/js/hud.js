@@ -266,9 +266,10 @@ function updateSpeedBar() {
   // The pump brake: red while it holds you back, a mark at the pace it allows.
   const brake = game.player_mounted ? game.player_brake : 0;
   const braking = !app.watchMode && brake > 0;
-  hud.fill.style.width = `${Math.min(100, (speed / (top * BAR_TOP)) * 100).toFixed(1)}%`;
+  // Bars by transform: the page isn't laid out again for them (M48 C).
+  hud.fill.style.transform = `scaleX(${Math.min(1, speed / (top * BAR_TOP)).toFixed(3)})`;
   hud.mark.hidden = !braking;
-  if (braking) hud.mark.style.left = `${(((1 - brake) / BAR_TOP) * 100).toFixed(1)}%`;
+  if (braking) hud.mark.style.transform = `translateX(${(((1 - brake) / BAR_TOP) * 100).toFixed(1)}%)`;
   hud.root.classList.toggle("boosted", boosted || speed > top * 1.02);
   hud.root.classList.toggle("braking", braking);
   setText(hud.label, braking ? "BRAKING" : slingshot ? "SLINGSHOT" : boosted ? "BOOST" : wake > 0 ? "SLIPSTREAM" : "SPEED");
@@ -279,7 +280,7 @@ function updateSpeedBar() {
   hud.drafting.hidden = !(wake > 0 || tow >= 0.3);
   if (!hud.drafting.hidden) {
     hud.drafting.style.opacity = (0.45 + 0.55 * wake).toFixed(2);
-    hud.towFill.style.width = `${Math.round(tow * 100)}%`;
+    hud.towFill.style.transform = `scaleX(${tow.toFixed(2)})`;
     hud.drafting.classList.toggle("full", tow >= 1);
   }
 }

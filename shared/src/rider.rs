@@ -34,16 +34,7 @@ impl Gait {
         }
     }
 
-    /// 0 = walk … 3 = gallop; out-of-range values clamp.
-    pub fn from_index(i: u8) -> Gait {
-        match i {
-            0 => Gait::Walk,
-            1 => Gait::Trot,
-            2 => Gait::Canter,
-            _ => Gait::Gallop,
-        }
-    }
-
+    /// 0 = walk … 3 = gallop.
     pub fn index(self) -> u8 {
         self as u8
     }
@@ -123,11 +114,6 @@ impl Surroundings {
     /// The wake as 0..1.
     pub fn wake_strength(&self) -> f32 {
         self.wake as f32 / 255.0
-    }
-
-    /// In someone's slipstream at all.
-    pub fn drafting(&self) -> bool {
-        self.wake > 0
     }
 }
 
@@ -707,60 +693,85 @@ impl Rider {
         let wake = around.wake_strength();
         if !self.airborne {
             self.tow_and_slingshot(wake, around.pull, dt, outcome);
+            self.change_speed(wake, in_mud, around, dt);
+        }
+        let was_safe = !self.past_fall_line();
+        self.go_sideways(steer, &around.room, world, dt);
+
+        let (from, from_x) = (self.s, self.x);
+        self.advance(self.speed * dt);
+        self.odometer += (self.speed * dt) as f64;
+        self.streak += (self.speed * dt) as f64 * POINTS_PER_METRE;
+        self.horse_s = self.s;
+        self.horse_x = self.x;
+        self.horse_speed = self.speed;
+
+        if self.fly(from, steer, world, outcome)
+            || (!self.airborne && self.meet_road(from, from_x, around.pull, world, outcome))
+        {
+            return;
         }
 
-        // Speed eases toward full speed less the brake (pulled toward the
-        // riders ahead, boosted by the slipstream and its slingshot, Wind
-        // Gallop and a good cliff landing, slowed by hard turns and mud, capped
-        // on grass, a walk while stumbling). In the air it holds until landing.
-        if !self.airborne {
-            let mut target = self.pace() * around.pull;
-            target *= 1.0 + SLIPSTREAM_BOOST * wake;
-            if self.slingshot > 0.0 {
-                target *= 1.0 + SLINGSHOT_BOOST;
-            }
-            if self.wind > 0.0 {
-                target *= 1.0 + WIND_BOOST;
-            }
-            if self.boost > 0.0 {
-                target *= 1.0 + self.boost_power;
-            }
-            target *= turn_factor(self.speed, self.side_speed);
-            if in_mud {
-                target *= MUD_SPEED_FACTOR;
-            }
-            if self.stumble > 0.0 {
-                target = target.min(WALK_SPEED);
-            }
-            if !self.on_road() {
-                target = target.min(OFFROAD_MAX_SPEED);
-            }
-            let slowing = if self.brake_level > 0.0 {
-                BRAKE_DECELERATION
-            } else {
-                DECELERATION
-            };
-            let before = self.speed;
-            self.speed = if self.speed < target {
-                let acceleration = ACCELERATION * (1.0 + WAKE_ACCELERATION * wake);
-                (self.speed + acceleration * dt).min(target)
-            } else {
-                (self.speed - slowing * dt).max(target)
-            };
-            // The horse ahead in our line: no faster than there is room for.
-            let room = &around.room;
-            if self.speed > room.speed {
-                let held = (before - HOLD_DECELERATION * dt)
-                    .max(room.speed)
-                    .min(room.wall);
-                self.speed = self.speed.min(held).max(0.0);
-            }
-            self.gait = Gait::for_speed(self.speed);
+        // Off the road and past the margin still too fast: thrown.
+        if was_safe && self.past_fall_line() && self.speed > SAFE_OFFROAD_SPEED {
+            self.knock_off();
+            outcome.fell_off_road = true;
         }
+    }
 
-        // Sideways: steering minus the outward push of the bend (none in
-        // the air, so a flight off a ramp on a bend still lands on the road;
-        // stronger in the rain, where steering grips less too).
+    /// Speed eases toward full speed less the brake (pulled toward the
+    /// riders ahead, boosted by the slipstream and its slingshot, Wind
+    /// Gallop and a good cliff landing, slowed by hard turns and mud, capped
+    /// on grass, a walk while stumbling). In the air it holds until landing.
+    fn change_speed(&mut self, wake: f32, in_mud: bool, around: &Surroundings, dt: f32) {
+        let mut target = self.pace() * around.pull;
+        target *= 1.0 + SLIPSTREAM_BOOST * wake;
+        if self.slingshot > 0.0 {
+            target *= 1.0 + SLINGSHOT_BOOST;
+        }
+        if self.wind > 0.0 {
+            target *= 1.0 + WIND_BOOST;
+        }
+        if self.boost > 0.0 {
+            target *= 1.0 + self.boost_power;
+        }
+        target *= turn_factor(self.speed, self.side_speed);
+        if in_mud {
+            target *= MUD_SPEED_FACTOR;
+        }
+        if self.stumble > 0.0 {
+            target = target.min(WALK_SPEED);
+        }
+        if !self.on_road() {
+            target = target.min(OFFROAD_MAX_SPEED);
+        }
+        let slowing = if self.brake_level > 0.0 {
+            BRAKE_DECELERATION
+        } else {
+            DECELERATION
+        };
+        let before = self.speed;
+        self.speed = if self.speed < target {
+            let acceleration = ACCELERATION * (1.0 + WAKE_ACCELERATION * wake);
+            (self.speed + acceleration * dt).min(target)
+        } else {
+            (self.speed - slowing * dt).max(target)
+        };
+        // The horse ahead in our line: no faster than there is room for.
+        let room = &around.room;
+        if self.speed > room.speed {
+            let held = (before - HOLD_DECELERATION * dt)
+                .max(room.speed)
+                .min(room.wall);
+            self.speed = self.speed.min(held).max(0.0);
+        }
+        self.gait = Gait::for_speed(self.speed);
+    }
+
+    /// Sideways: steering minus the outward push of the bend (none in
+    /// the air, so a flight off a ramp on a bend still lands on the road;
+    /// stronger in the rain, where steering grips less too).
+    fn go_sideways(&mut self, steer: f32, free: &Room, world: &World, dt: f32) {
         let (steering, drift) = if self.airborne {
             (steer * AIR_STEER, 0.0)
         } else {
@@ -771,14 +782,13 @@ impl Rider {
                 (steer, drift)
             }
         };
-        let was_safe = !self.past_fall_line();
         // It takes the horse a moment (M41 B), in the air too: a jump keeps
         // going the way it was turning.
         let asked = steering * steer_rate(self.speed) - drift;
         self.side_speed += (asked - self.side_speed) * (steer_response(self.speed) * dt).min(1.0);
         let over = self.side_speed * dt;
         // Not into the horse beside us.
-        let room = over.clamp(-around.room.left, around.room.right);
+        let room = over.clamp(-free.left, free.right);
         if room != over {
             self.side_speed = room / dt;
         }
@@ -787,51 +797,45 @@ impl Rider {
             self.x = self.x.clamp(-FIELD_HALF_WIDTH, FIELD_HALF_WIDTH);
             self.side_speed = 0.0;
         }
+    }
 
-        let (from, from_x) = (self.s, self.x);
-        self.advance(self.speed * dt);
-        self.odometer += (self.speed * dt) as f64;
-        self.streak += (self.speed * dt) as f64 * POINTS_PER_METRE;
-        self.horse_s = self.s;
-        self.horse_x = self.x;
-        self.horse_speed = self.speed;
-
-        if self.fly(from, steer, world, outcome) {
-            return;
-        }
-
+    /// What lies on the road between `from` and here, on the ground: holes,
+    /// speed pads, rocks. Returns `true` if it took the rider off the horse.
+    fn meet_road(
+        &mut self,
+        from: f64,
+        from_x: f32,
+        pull: f32,
+        world: &World,
+        outcome: &mut StepOutcome,
+    ) -> bool {
         // The hole in a broken bridge: down into the river.
-        if !self.airborne && world.gap_at(self.s, self.x) {
+        if world.gap_at(self.s, self.x) {
             self.fall_in_river();
             outcome.fell_in_gap = true;
-            return;
+            return true;
         }
 
         // Speed pads: a boost and a burst of speed on riding onto one.
-        if !self.airborne && world.pad_at(self.s, self.x) && !world.pad_at(from, from_x) {
+        if world.pad_at(self.s, self.x) && !world.pad_at(from, from_x) {
             self.give_boost(BOOST, BOOST_TIME);
-            self.speed = (self.speed + PAD_KICK).min(GALLOP_SPEED * (1.0 + BOOST) * around.pull);
+            self.speed = (self.speed + PAD_KICK).min(GALLOP_SPEED * (1.0 + BOOST) * pull);
             outcome.pad = true;
         }
 
         // Rocks: thrown off at speed, a stumble when slow; jumping clears them.
-        if !self.airborne && world.rock_hit(from, self.s, self.x) {
+        if world.rock_hit(from, self.s, self.x) {
             if self.speed > ROCK_SAFE_SPEED {
                 self.knock_off();
                 outcome.hit_rock = true;
-                return;
+                return true;
             }
             if self.stumble == 0.0 {
                 self.trip();
                 outcome.rock_stumble = true;
             }
         }
-
-        // Off the road and past the margin still too fast: thrown.
-        if was_safe && self.past_fall_line() && self.speed > SAFE_OFFROAD_SPEED {
-            self.knock_off();
-            outcome.fell_off_road = true;
-        }
+        false
     }
 
     /// The slipstream charge (on the ground): fills in a wake; when the wake
@@ -1021,12 +1025,10 @@ mod tests {
     }
 
     #[test]
-    fn gait_index_roundtrip_and_names_for_speeds() {
+    fn gaits_are_known_by_their_speed() {
         for g in [Gait::Walk, Gait::Trot, Gait::Canter, Gait::Gallop] {
-            assert_eq!(Gait::from_index(g.index()), g);
             assert_eq!(Gait::for_speed(g.speed()), g);
         }
-        assert_eq!(Gait::from_index(200), Gait::Gallop);
         assert_eq!(Gait::for_speed(0.0), Gait::Walk);
         assert_eq!(Gait::for_speed(30.0), Gait::Gallop);
     }

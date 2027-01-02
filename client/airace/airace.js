@@ -4,7 +4,7 @@
 // (watch.js), the races of the next 24 hours, the horses
 // and the people who rode. The bets are in bets.js, the past races in past.js. Which page of it all is open: pages.js.
 
-import { api } from "/js/account.js";
+import { api } from "/js/signin.js";
 import { betOn, betsSchedule } from "/airace/bets.js";
 import { lineup, lineupNote, marked, rides } from "/airace/lineup.js";
 import { formButton, pageOf, setupPages } from "/airace/pages.js";
