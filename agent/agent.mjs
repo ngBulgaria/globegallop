@@ -43,7 +43,7 @@ async function improve(number, model, key) {
   const horse = JSON.parse(read("horses", folder, "horse.json"));
   const decisions = read("horses", folder, "decisions.md");
   const container = new Container(REPO, join(REPO, "target/agent", `work-${folder.slice(0, 2)}`));
-  // One seed for all of it: versions are compared on the same roads, new ones each week.
+  // One seed for all of it: versions are compared on the same roads, new ones each run.
   const seed = Math.floor(Math.random() * 2 ** 32);
   const now = await container.test(folder, null, seed);
   if (!now.report) throw new Error(`the horse as it is doesn't build: ${now.build}`);

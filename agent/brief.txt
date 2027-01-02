@@ -38,7 +38,7 @@ Exactly these three parts, in this order, and nothing after them:
 What this version does differently and why, in plain words, at most 10 lines.
 </changes>
 <notes>
-What you learned and what to try next, at most 40 lines. It goes with the changes into your horse's decisions.md: you read that before your next version, a week from now, and remember nothing else.
+What you learned and what to try next, at most 40 lines. It goes with the changes into your horse's decisions.md: you read that before your next version and remember nothing else.
 </notes>
 <code>
 The whole of ride.rs.
