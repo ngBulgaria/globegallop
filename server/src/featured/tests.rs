@@ -1,6 +1,7 @@
 use super::pages::Finisher;
 use super::*;
 use crate::rooms::featured_code;
+use crate::test_races::{NOON, featured};
 
 #[test]
 fn lengths_go_up_to_12_km_in_whole_chunks() {
@@ -39,31 +40,12 @@ fn the_least_backed_horse_makes_way_then_the_one_out_longest_ago() {
     assert_eq!(make_way(1, &zero, &never, 17), vec![5]);
 }
 
-/// The schedule in an empty database, with accounts 1-8 (named "R1".."R8").
-async fn schedule() -> Featured {
-    let accounts = crate::test_db::accounts().await;
-    let db = accounts.db();
-    for k in 1..=8 {
-        sqlx::query(
-            "INSERT INTO accounts (email_hash, display_name, created_at) VALUES ($1, $2, now())",
-        )
-        .bind(vec![k as u8])
-        .bind(format!("R{k}"))
-        .execute(&db)
-        .await
-        .unwrap();
-    }
-    Featured::new(db, crate::stable::repository())
-}
-
-/// The top of some hour, seconds since 1970.
-const NOON: i64 = 1_798_200_000; // a whole hour
 /// One race after the other.
 const EVERY: i64 = FEATURED_EVERY_S;
 
 #[tokio::test]
 async fn the_next_24_hours_are_always_on_the_schedule_and_seats_follow_the_rules() {
-    let f = schedule().await;
+    let f = featured(8, |_| false).await;
     f.plan(NOON + 10).await.unwrap();
     f.plan(NOON + 20).await.unwrap();
     let s = f.schedule(NOON + 10, None).await.unwrap();
@@ -116,7 +98,7 @@ async fn the_next_24_hours_are_always_on_the_schedule_and_seats_follow_the_rules
 
 #[tokio::test]
 async fn taking_consent_back_gives_up_an_open_seat_and_hides_the_name() {
-    let f = schedule().await;
+    let f = featured(8, |_| false).await;
     f.plan(NOON).await.unwrap();
     let s = f.schedule(NOON, None).await.unwrap();
     let id = |k: usize| s["races"][k]["id"].as_i64().unwrap();
@@ -156,7 +138,7 @@ async fn taking_consent_back_gives_up_an_open_seat_and_hides_the_name() {
 
 #[tokio::test]
 async fn every_summary_is_kept_and_the_last_days_recordings() {
-    let f = schedule().await;
+    let f = featured(8, |_| false).await;
     let mut races: Vec<i64> = Vec::new();
     for day in 0..2 {
         f.plan(NOON + day * 24 * 3600).await.unwrap();
@@ -248,7 +230,7 @@ async fn every_summary_is_kept_and_the_last_days_recordings() {
 
 #[tokio::test]
 async fn the_field_is_fixed_ten_minutes_before_and_the_results_come_in() {
-    let f = schedule().await;
+    let f = featured(8, |_| false).await;
     f.plan(NOON).await.unwrap();
     let s = f.schedule(NOON, None).await.unwrap();
     let first = s["races"][0]["id"].as_i64().unwrap();
@@ -344,7 +326,7 @@ async fn the_field_is_fixed_ten_minutes_before_and_the_results_come_in() {
 
 #[tokio::test]
 async fn two_taps_at_once_on_two_races_give_one_seat() {
-    let f = schedule().await;
+    let f = featured(8, |_| false).await;
     f.plan(NOON).await.unwrap();
     let s = f.schedule(NOON, None).await.unwrap();
     let (a, b) = (
@@ -362,7 +344,7 @@ async fn two_taps_at_once_on_two_races_give_one_seat() {
 
 #[tokio::test]
 async fn a_race_taken_for_void_while_it_ran_keeps_its_results() {
-    let f = schedule().await;
+    let f = featured(8, |_| false).await;
     f.plan(NOON).await.unwrap();
     let race = f.due(NOON + EVERY - 600).await.unwrap().remove(0);
     // Its start wasn't written down: a minute on, it is taken for void.
@@ -403,7 +385,7 @@ async fn reminders(f: &Featured) -> Vec<(String, i64)> {
 
 #[tokio::test]
 async fn a_seat_reminder_is_sent_once_when_the_room_opens_and_the_address_is_gone() {
-    let f = schedule().await;
+    let f = featured(8, |_| false).await;
     f.plan(NOON).await.unwrap();
     let s = f.schedule(NOON, None).await.unwrap();
     let (first, second) = (
@@ -454,7 +436,7 @@ async fn a_seat_reminder_is_sent_once_when_the_room_opens_and_the_address_is_gon
 
 #[tokio::test]
 async fn the_stable_is_copied_into_the_database_at_every_start() {
-    let f = schedule().await;
+    let f = featured(8, |_| false).await;
     f.keep_stable().await.unwrap();
     f.keep_stable().await.unwrap();
     let rows: Vec<(i32, String, String, String)> =
@@ -475,7 +457,7 @@ async fn the_stable_is_copied_into_the_database_at_every_start() {
 
 #[tokio::test]
 async fn a_race_the_server_was_not_there_for_is_void() {
-    let f = schedule().await;
+    let f = featured(8, |_| false).await;
     f.plan(NOON).await.unwrap();
     // Two races later: the first was never run.
     let later = NOON + 2 * EVERY + 30;
@@ -500,7 +482,7 @@ async fn a_race_the_server_was_not_there_for_is_void() {
 
 #[tokio::test]
 async fn a_race_whose_results_never_came_is_void_after_a_while() {
-    let f = schedule().await;
+    let f = featured(8, |_| false).await;
     f.plan(NOON).await.unwrap();
     let start = NOON + EVERY;
     let race = f.due(start).await.unwrap()[0].id;
@@ -524,7 +506,7 @@ async fn a_race_whose_results_never_came_is_void_after_a_while() {
 
 #[tokio::test]
 async fn a_deleted_account_leaves_no_name_behind() {
-    let f = schedule().await;
+    let f = featured(8, |_| false).await;
     f.plan(NOON).await.unwrap();
     let s = f.schedule(NOON, None).await.unwrap();
     let first = s["races"][0]["id"].as_i64().unwrap();
@@ -583,7 +565,7 @@ async fn a_deleted_account_leaves_no_name_behind() {
 
 #[tokio::test]
 async fn results_without_rows_get_them_when_the_server_starts() {
-    let f = schedule().await;
+    let f = featured(8, |_| false).await;
     sqlx::query(
         r#"INSERT INTO featured_races (starts_at, laps, lap_km, seed, state, results) VALUES
            (to_timestamp($1), 1, 3, 1, 'over',

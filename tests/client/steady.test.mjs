@@ -3,30 +3,17 @@
 import "./setup.mjs";
 import { test } from "node:test";
 import assert from "node:assert/strict";
+import { SEGS, hills, worldOf } from "./road.mjs";
 
 const dir = new URL("../../client/", import.meta.url);
 const { Track } = await import(new URL("js/track.js", dir));
 const { hopOf } = await import(new URL("js/models.js", dir));
 
-const SEGS = 600;
-
 /// Tight bends of changing radius (80 m at the tightest) over hills.
 function winding() {
   const curves = new Float32Array(SEGS);
-  const heights = new Float32Array(SEGS + 1);
   for (let i = 0; i < SEGS; i++) curves[i] = Math.sin(i / 9) / 80;
-  for (let i = 1; i <= SEGS; i++) heights[i] = heights[i - 1] + 5 * 0.1 * Math.sin(i * 0.7);
-  const road = {
-    segs: SEGS,
-    chunkLen: SEGS * 5,
-    indexOf: (s) => Math.floor(s / (SEGS * 5)),
-    chunk: (k) => ({
-      start: k * SEGS * 5, curves, heights,
-      obstacles: [], cliffs: [], sites: [], bridges: [], rain: [], billboards: [],
-      regions: [{ index: 0, start: k * SEGS * 5 - 200, length: SEGS * 5 + 400, kind: 0 }],
-    }),
-  };
-  const track = new Track({ segLen: 5, halfWidth: 7, rumbleWidth: 0.9, lap: null, road });
+  const track = new Track(worldOf(0, { curves, heights: hills() }));
   track.focus(0);
   return track;
 }

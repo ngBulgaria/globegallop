@@ -31,6 +31,8 @@ mod summary;
 pub mod sw;
 #[doc(hidden)]
 pub mod test_db;
+#[cfg(test)]
+mod test_races;
 
 use std::net::IpAddr;
 use std::sync::Arc;

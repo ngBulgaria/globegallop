@@ -4,6 +4,7 @@
 import "./setup.mjs";
 import { test } from "node:test";
 import assert from "node:assert/strict";
+import { worldOf } from "./road.mjs";
 
 const js = (name) => import(new URL(`../../client/${name}`, import.meta.url));
 const THREE = await js("vendor/three/three.module.js");
@@ -100,9 +101,7 @@ test("prints stay where they were pressed, and the oldest make room", () => {
 
 /// What OBJECTS[kind] notes for hashes 0-4095 (every 37th).
 function notesOf(kind, size) {
-  const track = new Track({ segLen: 5, halfWidth: 7, rumbleWidth: 0.9, lap: null, road: {
-    segs: 600, chunkLen: 3000, indexOf: () => 0, chunk: () => ({ start: 0, curves: new Float32Array(600), heights: new Float32Array(601),
-      obstacles: [], cliffs: [], sites: [], bridges: [], rain: [], billboards: [], regions: [{ index: 0, start: -200, length: 3400, kind: 6 }] }) } });
+  const track = new Track(worldOf(6));
   track.focus(0);
   const pal = track.paletteAt(1500).lin;
   const b = new MeshBuilder();
