@@ -50,6 +50,22 @@ test("every object far off is as big as close up, with no more triangles", () =>
   }
 });
 
+test("what stands on the ground is drawn before it, unless asked otherwise", () => {
+  const world = worldOf(5);
+  const orders = (first) => {
+    const track = new Track(world);
+    track.focus(0);
+    const chunks = new Chunks(track, world, materials(), new THREE.Group());
+    chunks.standingFirst = first;
+    chunks.update(50, 0, 10, { x: 0, z: 0 });
+    const of = (name) => [...chunks.chunks.values()][0].group.children
+      .find((m) => m.geometry === [...chunks.chunks.values()][0].geos[name]).renderOrder;
+    return [of("scenery"), of("terrain"), of("road")];
+  };
+  assert.deepEqual(orders(true), [-1, 0, 0]);
+  assert.deepEqual(orders(false), [0, 0, 0]);
+});
+
 test("packed scenery looks the same and is let go of once sent", () => {
   const track = new Track(worldOf(5));
   track.focus(0);

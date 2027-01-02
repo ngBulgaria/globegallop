@@ -75,10 +75,12 @@ export class Renderer {
   ///          length, deck]), stampedeNumbers ([speed, depth, run, leave,
   ///          re-arm]), road (RoadData: the static world near you) }
   /// options: { antialias (edge smoothing, MSAA; can't change later),
-  /// worker (build the world in the chunk worker, M25 D2) }
-  constructor(canvas, world, { antialias = true, worker = true } = {}) {
+  /// worker (build the world in the chunk worker, M25 D2), groundFirst (draw
+  /// the ground before what stands on it, M48 E) }
+  constructor(canvas, world, { antialias = true, worker = true, groundFirst = false } = {}) {
     this.canvas = canvas;
     this.chunkWorker = worker ? startChunkWorker() : null;
+    this.groundFirst = groundFirst;
     this.stale = true; // the canvas was cleared (a new size): draw now, whatever else
     installAir(); // our fog, before any material is compiled
     this.gl = new THREE.WebGLRenderer({ canvas, antialias, powerPreference: "high-performance" });
@@ -233,6 +235,7 @@ export class Renderer {
     this.world = world;
     this.track = new Track(world);
     this.chunks = new Chunks(this.track, world, this.materials, this.statics, this.chunkWorker);
+    this.chunks.standingFirst = !this.groundFirst;
     this.chunks.showTufts = this.look.tufts;
     this.chunks.castShadows = this.look.shadows >= SHADOWS_ALL;
     this.ramps = [];

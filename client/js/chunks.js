@@ -84,6 +84,9 @@ const OUTCROP_STEEP = 0.45;
 // the graphics level sets Chunks.castShadows).
 const SHADED = ["terrain", "road", "decal", "water", "scenery"];
 const CASTERS = ["scenery", "billboard"];
+// Drawn before the ground (M48 E), which then isn't worked out where it is
+// hidden behind them: in town that is much of the picture.
+const STANDING = ["scenery", "billboard"];
 
 /// What is in each chunk, as plain arrays (geodata.js): built in the page
 /// or in the chunk worker (chunkworker.js, M25 D2), from a `Track` laid out
@@ -806,6 +809,7 @@ export class Chunks {
     this.showLife = true; // the graphics level draws smoke (graphics.js)
     this.showTufts = true; // the graphics level draws them (graphics.js)
     this.simplerFrom = 300; // m: scenery in chunks farther off is drawn in its simpler shapes (graphics.js)
+    this.standingFirst = true; // what stands on the ground is drawn before it (?ground=first: after)
     this.castShadows = false; // scenery and boards cast real sun shadows (High)
     this.worker = worker && !worker.broken ? worker : null;
     this.asked = new Set(); // chunks the worker is building for us
@@ -990,6 +994,7 @@ export class Chunks {
       const mesh = new THREE.Mesh(geo, this.materials[name]);
       mesh.matrixAutoUpdate = false;
       mesh.receiveShadow = SHADED.includes(name);
+      if (this.standingFirst && STANDING.includes(name)) mesh.renderOrder = -1;
       if (CASTERS.includes(name)) (chunk.casters ??= []).push(mesh);
       g.add(mesh);
     }
