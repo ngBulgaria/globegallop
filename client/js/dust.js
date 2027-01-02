@@ -32,6 +32,9 @@ export function keepNear(ring, origin) {
   ring.dirty = true;
 }
 
+/// The colour of splashes on a wet road (linear).
+export const SPLASH = [0.55, 0.63, 0.73];
+
 export class Dust {
   constructor(scene) {
     const n = DUST_SLOTS;

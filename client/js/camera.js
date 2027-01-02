@@ -1,6 +1,6 @@
 // How the camera rides (M24 D): leaning into bends, following you sideways a
 // moment late, and seeing wider at speed. Pure, so Node can test it
-// (tests/client/); render.js moves the camera with it.
+// (tests/client/); cameras.js moves the camera with it.
 
 /// The camera leans into a bend by the lean a rider would need there
 /// (speed² × curvature / g) times LEAN_SCALE, at most LEAN_MAX rad (about

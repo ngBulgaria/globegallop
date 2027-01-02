@@ -1,6 +1,6 @@
 // How a turning horse looks (M41 A), from what every rider's picture has: the
 // speed, the sideways speed and the road's bend. Pure, so Node can test it
-// (tests/client/); render.js eases toward these and models.js poses the horse.
+// (tests/client/); riders.js eases toward these and models.js poses the horse.
 // The rules of turning are in shared (rider.rs), not here.
 
 /// Steering in shared/src/tuning.rs (a test compares them): full steering

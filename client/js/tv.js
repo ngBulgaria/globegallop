@@ -1,7 +1,7 @@
 // The broadcast (M30 E3): this page as airace.fun's Watch page shows it, in a
 // frame, with ?tv#race=CODE. It joins that race's room as a watcher (the
 // room page counts down to the start), then watches the race from three
-// cameras up high or through the leader's eyes (render.js placeBroadcast,
+// cameras up high or through the leader's eyes (cameras.js placeBroadcast,
 // camera.js Director). The picture holds the race and the names over the
 // horses, nothing else (game.css hides the rest, `html.tv`): the cameras,
 // whom to follow and the list of riders are on the page around it
@@ -43,7 +43,7 @@ function tellRace() {
   const race = app.started ? parseRace(game.race_state()) : null;
   if (!race) return;
   const following = race.lines.find((l) => l.id === game.player_id);
-  const camera = renderer.cameraNow;
+  const camera = renderer.cameras.cameraNow;
   tell({
     type: "tv-race",
     lap: lapText(following?.laps ?? 0, race.laps),
@@ -65,7 +65,7 @@ function tellRace() {
 
 /// A camera: "auto", or its number (SHOTS in camera.js).
 function pickCamera(camera) {
-  app.renderer.pickCamera(camera === "auto" ? null : Number(camera));
+  app.renderer.cameras.pickCamera(camera === "auto" ? null : Number(camera));
   tellRace();
 }
 
