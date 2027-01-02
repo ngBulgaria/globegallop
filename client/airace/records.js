@@ -3,7 +3,7 @@
 // so it can be shared and the back button works (pages.js shows it).
 // From the server: /records/horse, /records/person (server/src/records.rs).
 
-import { api } from "/js/account.js";
+import { api } from "/js/signin.js";
 import { marked, rides } from "/airace/lineup.js";
 import { pageOf } from "/airace/pages.js";
 import { ordinal, placesChart, profitChart, shareBars } from "/airace/charts.js";

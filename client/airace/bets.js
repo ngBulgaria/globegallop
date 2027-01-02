@@ -4,7 +4,7 @@
 // GET /bets/odds?race=, POST /bets/quote, POST /bets, GET /bets.
 // Play money only: coins can't be bought, sent or cashed out.
 
-import { api } from "/js/account.js";
+import { api } from "/js/signin.js";
 import { marked, rides } from "/airace/lineup.js";
 import { formButton, pageOf, pager } from "/airace/pages.js";
 import { betText, signedCoins, tiles, when } from "/airace/records.js";

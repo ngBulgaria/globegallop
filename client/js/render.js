@@ -656,11 +656,7 @@ export class Renderer {
     // leaning into bends (camera.js), a shake when hit.
     const camU = me.s - CAMERA_BACK;
     if (this.lastCamU !== null && Math.abs(camU - this.lastCamU) > 50) this.camY = null; // respawned
-    this.lastCamU = camU;
-    // The road near the camera (laid out afresh after a jump far away).
-    track.focus(camU);
-    track.road.keepNear(camU);
-    this.gatherNear(camU);
+    this.goTo(camU);
     // No gait bob: the horse hops with its stride (models.js BOUNCE), the
     // view stays steady (2026-12-21: was up to 7 cm at twice the stride rate,
     // a tremble of the whole view at a gallop).
@@ -693,9 +689,7 @@ export class Renderer {
       this.lookY += (lookTarget - this.lookY) * k;
     }
     camera.position.set((Math.random() - 0.5) * 0.4 * jolt, this.camY + (Math.random() - 0.5) * 0.25 * jolt, 0);
-    camera.lookAt(T.x - origin.x, this.lookY, T.z - origin.z);
-    camera.rotateZ(-this.lean); // rolling right is turning about the view clockwise
-    camera.updateMatrixWorld();
+    this.aim(T, origin, this.lean);
     return { camU, meU, origin };
   }
 
@@ -732,10 +726,7 @@ export class Renderer {
     }
     const tv = this.tv;
     const camU = me.s - tv.back;
-    this.lastCamU = camU;
-    track.focus(camU);
-    track.road.keepNear(camU);
-    this.gatherNear(camU);
+    this.goTo(camU);
     const across = tv.x * 0.5 + tv.side;
     const P = track.place(camU, across, 0, this.p);
     const origin = { x: P.x, z: P.z };
@@ -745,8 +736,7 @@ export class Renderer {
     const T = track.place(me.s + tv.ahead, tv.x * 0.7, 0, this.lookAt);
     this.lookY = track.smoothHeight(me.s + tv.ahead) + LOOK_HEIGHT;
     camera.position.set(0, this.camY, 0);
-    camera.lookAt(T.x - origin.x, this.lookY, T.z - origin.z);
-    camera.updateMatrixWorld();
+    this.aim(T, origin);
     return { camU, meU: me.s, origin };
   }
 
@@ -756,11 +746,8 @@ export class Renderer {
   placeEyes(me, shot, frameDt) {
     const { track, camera } = this;
     const camU = me.s - shot.back;
-    this.lastCamU = camU;
     this.tv = null; // the next camera starts afresh
-    track.focus(camU);
-    track.road.keepNear(camU);
-    this.gatherNear(camU);
+    this.goTo(camU);
     const lift = me.height > 0 ? me.height : this.rampLift(me.s, me.x);
     const lean = bendLean(track.curveAt(me.s), me.speed);
     // The head goes where the leaning horse takes it (M41 A).
@@ -773,10 +760,26 @@ export class Renderer {
     const T = track.place(me.s + shot.ahead, x, 0, this.lookAt);
     this.lookY = track.smoothHeight(me.s + shot.ahead) + LOOK_HEIGHT + lift * 0.5;
     camera.position.set(0, this.camY, 0);
-    camera.lookAt(T.x - origin.x, this.lookY, T.z - origin.z);
-    camera.rotateZ(-this.lean);
-    camera.updateMatrixWorld();
+    this.aim(T, origin, this.lean);
     return { camU, meU: me.s, origin };
+  }
+
+  /// The camera's road position is now camU: the road near it is laid out
+  /// (afresh after a jump far away).
+  goTo(camU) {
+    this.lastCamU = camU;
+    this.track.focus(camU);
+    this.track.road.keepNear(camU);
+    this.gatherNear(camU);
+  }
+
+  /// Turns the camera, where it stands, to road place T at the height lookY,
+  /// rolled right by `lean` (turning about the view clockwise).
+  aim(T, origin, lean = 0) {
+    const { camera } = this;
+    camera.lookAt(T.x - origin.x, this.lookY, T.z - origin.z);
+    if (lean) camera.rotateZ(-lean);
+    camera.updateMatrixWorld();
   }
 
   /// The ramps and hazard sites on the road around the camera (looked up
@@ -1392,7 +1395,7 @@ function makeMaterials(gl, billboardTexture) {
     // shows as drawn (fog still applies).
     billboard: new THREE.MeshBasicMaterial({ map: billboardTexture, toneMapped: false }),
     shadow: new THREE.MeshBasicMaterial({
-      color: 0x000000, map: blobTexture(), transparent: true, opacity: SCENERY_BLOB_DARK, depthWrite: false,
+      color: 0x000000, map: spotTexture(0.5, 0.7), transparent: true, opacity: SCENERY_BLOB_DARK, depthWrite: false,
       polygonOffset: true, polygonOffsetFactor: -4, polygonOffsetUnits: -4,
     }),
   };
@@ -1524,14 +1527,15 @@ function roadTexture(aniso) {
   }, aniso);
 }
 
-function blobTexture() {
+/// A soft white spot: full in the middle, `half` as strong `at` of the way out, gone at the rim.
+function spotTexture(at, half) {
   const c = document.createElement("canvas");
   c.width = 64;
   c.height = 64;
   const g = c.getContext("2d");
   const grad = g.createRadialGradient(32, 32, 0, 32, 32, 32);
   grad.addColorStop(0, "rgba(255,255,255,1)");
-  grad.addColorStop(0.5, "rgba(255,255,255,0.7)");
+  grad.addColorStop(at, `rgba(255,255,255,${half})`);
   grad.addColorStop(1, "rgba(255,255,255,0)");
   g.fillStyle = grad;
   g.fillRect(0, 0, 64, 64);
@@ -1539,17 +1543,7 @@ function blobTexture() {
 }
 
 function glowTexture() {
-  const c = document.createElement("canvas");
-  c.width = 64;
-  c.height = 64;
-  const g = c.getContext("2d");
-  const grad = g.createRadialGradient(32, 32, 0, 32, 32, 32);
-  grad.addColorStop(0, "rgba(255,255,255,1)");
-  grad.addColorStop(0.25, "rgba(255,255,255,0.5)");
-  grad.addColorStop(1, "rgba(255,255,255,0)");
-  g.fillStyle = grad;
-  g.fillRect(0, 0, 64, 64);
-  const t = new THREE.CanvasTexture(c);
+  const t = spotTexture(0.25, 0.5);
   t.colorSpace = THREE.SRGBColorSpace;
   return t;
 }

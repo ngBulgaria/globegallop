@@ -1,5 +1,5 @@
 //! Errors of the HTTP API, in one place: each kind has its status code and
-//! the `{"error": code, ...}` body the client reads (`client/js/account.js`).
+//! the `{"error": code, ...}` body the client reads (`client/js/signin.js`).
 
 use axum::Json;
 use axum::http::{HeaderValue, StatusCode, header};
