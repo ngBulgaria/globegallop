@@ -268,6 +268,17 @@ pub fn origin_allowed(headers: &HeaderMap, allowed: &[String]) -> bool {
     }
 }
 
+/// Whether a request that changes something may: not when a browser says
+/// another site's page sent it. `Sec-Fetch-Site` says it plainly; browsers
+/// without it (and pages on plain HTTP) send `Origin`. Behind the session
+/// cookie's `SameSite=Strict`, as for the handshake.
+pub fn from_our_page(headers: &HeaderMap, allowed: &[String]) -> bool {
+    match headers.get("sec-fetch-site").map(|v| v.as_bytes()) {
+        Some(b"same-origin" | b"none") => true,
+        _ => origin_allowed(headers, allowed),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -312,6 +323,28 @@ mod tests {
         let listed = vec!["https://friends.example".to_string()];
         let h = handshake(Some("https://friends.example"), Some("globegallop.fun"));
         assert!(origin_allowed(&h, &listed));
+    }
+
+    #[test]
+    fn only_our_own_pages_may_change_something() {
+        let ok = |site: Option<&str>, origin: Option<&str>| {
+            let mut h = handshake(origin, Some("globegallop.fun"));
+            if let Some(site) = site {
+                h.insert("sec-fetch-site", site.parse().unwrap());
+            }
+            from_our_page(&h, &[])
+        };
+        let (ours, evil) = (
+            Some("https://globegallop.fun"),
+            Some("https://evil.example"),
+        );
+        assert!(ok(Some("same-origin"), ours));
+        // `Referrer-Policy: no-referrer` may turn our own `Origin` into `null`.
+        assert!(ok(Some("same-origin"), Some("null")));
+        assert!(ok(None, ours) && ok(None, None));
+        assert!(!ok(Some("cross-site"), evil));
+        assert!(!ok(Some("same-site"), Some("https://mail.globegallop.fun")));
+        assert!(!ok(None, evil) && !ok(None, Some("null")));
     }
 
     #[test]

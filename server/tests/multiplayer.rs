@@ -429,6 +429,26 @@ async fn a_flood_of_any_messages_ends_the_connection() {
 }
 
 #[tokio::test]
+async fn changes_asked_for_by_another_sites_page_are_refused() {
+    let server = start(config(0)).await;
+    let logout = async |origin: &str| {
+        let mut tcp = TcpStream::connect(server.addr).await.unwrap();
+        let req = format!(
+            "POST /auth/logout HTTP/1.1\r\nHost: test\r\nOrigin: {origin}\r\n\
+             Content-Length: 0\r\nConnection: close\r\n\r\n"
+        );
+        tcp.write_all(req.as_bytes()).await.unwrap();
+        let mut response = String::new();
+        tcp.read_to_string(&mut response).await.unwrap();
+        response
+    };
+    assert!(logout("http://test").await.starts_with("HTTP/1.1 200"));
+    let refused = logout("https://evil.example").await;
+    assert!(refused.starts_with("HTTP/1.1 403"), "{refused}");
+    assert!(refused.contains("wrong_site"), "{refused}");
+}
+
+#[tokio::test]
 async fn connections_per_ip_are_capped() {
     let server = start(Config {
         max_connections_per_ip: 2,

@@ -37,7 +37,7 @@ use std::time::{Duration, Instant};
 
 use axum::Router;
 use axum::extract::{DefaultBodyLimit, Request, State};
-use axum::http::{HeaderName, HeaderValue, StatusCode, header};
+use axum::http::{HeaderName, HeaderValue, Method, StatusCode, header};
 use axum::middleware::{self, Next};
 use axum::response::{IntoResponse, Response};
 use axum::routing::{delete, get, post, put};
@@ -51,7 +51,7 @@ use crate::config::Config;
 use crate::request::Client;
 use crate::sites::Sites;
 pub use game_task::{GameHandle, spawn_game};
-use limits::{ConnectionLimiter, WindowLimiter};
+use limits::{ConnectionLimiter, WindowLimiter, from_our_page};
 
 /// Per address, in [`RACE_TRIES_PER`]: wrong race codes, and new race rooms.
 const WRONG_CODES_PER_IP: usize = 30;
@@ -228,8 +228,9 @@ impl AppState {
     }
 }
 
-/// Middleware around the API: [`REQUESTS_PER_IP_MINUTE`], and
-/// [`REQUEST_TIMEOUT`] for a client that sends its request drop by drop.
+/// Middleware around the API: [`REQUESTS_PER_IP_MINUTE`], changes only from
+/// our own pages ([`from_our_page`]), and [`REQUEST_TIMEOUT`] for a client
+/// that sends its request drop by drop.
 async fn limit_requests(
     State(app): State<AppState>,
     client: Client,
@@ -238,6 +239,10 @@ async fn limit_requests(
 ) -> Response {
     if let Err(wait) = app.requests.check(client.ip, Instant::now()) {
         return auth::too_soon(wait).into_response();
+    }
+    let reads = matches!(*request.method(), Method::GET | Method::HEAD);
+    if !reads && !from_our_page(request.headers(), &app.allowed_origins) {
+        return ApiError::WrongSite.into_response();
     }
     tokio::time::timeout(REQUEST_TIMEOUT, next.run(request))
         .await
