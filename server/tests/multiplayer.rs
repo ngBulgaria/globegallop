@@ -409,6 +409,26 @@ async fn excess_inputs_are_dropped() {
 }
 
 #[tokio::test]
+async fn a_flood_of_any_messages_ends_the_connection() {
+    let url = start_server(0).await;
+    let (mut ws, _) = handshake(&url, None).await;
+    // Text means nothing to the game and no other limit counts it. What a
+    // line held back for ten seconds may all arrive at once...
+    for _ in 0..200 {
+        ws.send(Message::text("x")).await.unwrap();
+    }
+    let ping = ClientMsg::Ping {
+        seq: 1,
+        client_time_ms: 0.0,
+    };
+    send(&mut ws, &ping).await;
+    while !matches!(recv(&mut ws).await, ServerMsg::Pong { .. }) {}
+    // ...but a flood is cut off.
+    let flood = async { while ws.send(Message::text("x")).await.is_ok() {} };
+    (tokio::time::timeout(Duration::from_secs(5), flood).await).expect("still taking messages");
+}
+
+#[tokio::test]
 async fn connections_per_ip_are_capped() {
     let server = start(Config {
         max_connections_per_ip: 2,

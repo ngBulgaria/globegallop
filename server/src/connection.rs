@@ -35,6 +35,11 @@ pub const MAX_CLIENT_MESSAGE_BYTES: usize = 1024;
 /// `Ping` messages answered per second (each costs a reply); the connection
 /// test page sends one a second. Its own budget, so pings never take inputs' place.
 const PINGS_PER_S: u32 = 5;
+/// Messages of any kind taken per second, also broken, text and ping frames,
+/// which nothing else counts; a connection over it is closed. Far above a real
+/// client's 20 or so, with room for all a stalled line held back
+/// ([`IDLE_TIMEOUT`]) arriving at once.
+const MESSAGES_PER_S: u32 = 400;
 /// Race room actions taken per second.
 const ROOM_ACTIONS_PER_S: u32 = 5;
 /// WebSocket ping interval, for round-trip times and dead-connection checks.
@@ -313,11 +318,12 @@ async fn enter_room(
 }
 
 /// The connection's life after the handshake: client messages in
-/// (rate-limited), snapshots and rooms out, WebSocket pings; then the game task is
+/// (rate-limited; a flood ends it), snapshots and rooms out, WebSocket pings; then the game task is
 /// told it left.
 async fn serve(mut socket: WebSocket, app: &AppState, mut session: Session) {
     let game = &app.game;
     let stats = &game.stats;
+    let mut messages = RateLimiter::new(MESSAGES_PER_S, Instant::now());
     let mut inputs = RateLimiter::new(app.max_inputs_per_s, Instant::now());
     let mut pings = RateLimiter::new(PINGS_PER_S, Instant::now());
     let mut room = RateLimiter::new(ROOM_ACTIONS_PER_S, Instant::now());
@@ -329,6 +335,11 @@ async fn serve(mut socket: WebSocket, app: &AppState, mut session: Session) {
         tokio::select! {
             incoming = socket.recv() => {
                 last_heard = Instant::now();
+                if !messages.allow(last_heard) {
+                    counter!("gallop_connections_flooding_total").increment(1);
+                    debug!(conn = session.conn, "too many messages, dropping");
+                    break;
+                }
                 match incoming {
                     Some(Ok(Message::Binary(bytes))) => {
                         let Ok(msg) = protocol::decode::<ClientMsg>(&bytes) else { continue };
