@@ -1753,67 +1753,69 @@ async fn players_in_race_rooms_count_toward_the_limit() {
     assert_eq!(answer, ServerMsg::ServerFull);
 }
 
-/// GET with `Accept-Encoding: gzip`: the answer's head (lowercase) and body.
-async fn get_gzip(addr: SocketAddr, path: &str, more: &str) -> (String, Vec<u8>) {
+/// GET with this `Accept-Encoding`: the answer's head (lowercase) and body.
+async fn get_as(addr: SocketAddr, path: &str, accept: &str, more: &str) -> (String, String) {
     let mut tcp = TcpStream::connect(addr).await.unwrap();
     let req = format!(
-        "GET {path} HTTP/1.1\r\nHost: test\r\nConnection: close\r\nAccept-Encoding: gzip, br\r\n{more}\r\n"
+        "GET {path} HTTP/1.1\r\nHost: test\r\nConnection: close\r\nAccept-Encoding: {accept}\r\n{more}\r\n"
     );
     tcp.write_all(req.as_bytes()).await.unwrap();
-    let mut response = Vec::new();
-    tcp.read_to_end(&mut response).await.unwrap();
-    let end = response.windows(4).position(|w| w == b"\r\n\r\n").unwrap();
-    let head = String::from_utf8_lossy(&response[..end]).to_ascii_lowercase();
-    (head, response[end + 4..].to_vec())
+    let mut response = String::new();
+    tcp.read_to_string(&mut response).await.unwrap();
+    let (head, body) = response.split_once("\r\n\r\n").unwrap();
+    (head.to_ascii_lowercase(), body.to_string())
 }
 
 #[tokio::test]
 async fn client_files_go_out_compressed() {
-    use std::io::Read;
-    let dir = std::env::temp_dir().join(format!("gallop-gzip-{}", std::process::id()));
+    let dir = std::env::temp_dir().join(format!("gallop-packed-{}", std::process::id()));
     std::fs::create_dir_all(&dir).unwrap();
-    let text = "let road = 1;\n".repeat(500);
-    std::fs::write(dir.join("a.js"), &text).unwrap();
-    std::fs::write(dir.join("a.png"), &text).unwrap();
+    // As the Docker build leaves them; what is in them doesn't matter here.
+    for (name, text) in [
+        ("a.js", "plain"),
+        ("a.js.br", "brotli"),
+        ("a.js.gz", "gzip"),
+        ("index.html", "page"),
+        ("index.html.br", "brotli page"),
+        ("b.js", "only plain"),
+    ] {
+        std::fs::write(dir.join(name), text).unwrap();
+    }
     let mut cfg = config(0);
     cfg.client_dir = dir.clone();
-    let server = start(cfg).await;
-    let unzip = |body: &[u8]| {
-        let mut out = String::new();
-        flate2::read::GzDecoder::new(body)
-            .read_to_string(&mut out)
-            .unwrap();
-        out
-    };
-    // Twice: compressed now, then from memory.
-    for _ in 0..2 {
-        let (head, body) = get_gzip(server.addr, "/a.js", "").await;
-        assert!(head.contains("content-encoding: gzip"), "{head}");
-        assert!(head.contains("vary: accept-encoding"), "{head}");
-        assert!(head.contains("cache-control: no-cache"), "{head}");
-        assert!(head.contains("content-type: text/javascript"), "{head}");
-        assert!(head.contains(&format!("content-length: {}", body.len())));
-        assert!(body.len() < text.len() / 10);
-        assert_eq!(unzip(&body), text);
+    let addr = start(cfg).await.addr;
+    let (head, body) = get_as(addr, "/a.js", "gzip, deflate, br, zstd", "").await;
+    assert_eq!(body, "brotli");
+    for line in [
+        "content-encoding: br",
+        "vary: accept-encoding",
+        "cache-control: no-cache",
+        "content-type: text/javascript",
+        "content-length: 6",
+    ] {
+        assert!(head.contains(line), "{line}: {head}");
     }
-    // Edited: the new file, not the one in memory.
-    std::fs::write(dir.join("a.js"), "let road = 2;").unwrap();
-    let (head, body) = get_gzip(server.addr, "/a.js", "").await;
-    assert_eq!(unzip(&body), "let road = 2;");
     // Still the same file: nothing is sent again.
     let date = head.split("last-modified: ").nth(1).unwrap();
     let date = date.lines().next().unwrap().to_ascii_uppercase();
     let since = format!("If-Modified-Since: {}\r\n", http_date(&date));
-    let (head, body) = get_gzip(server.addr, "/a.js", &since).await;
-    assert!(head.starts_with("http/1.1 304"), "{head}");
-    assert!(body.is_empty());
-    // Pictures, and browsers that don't ask for it, get the plain file.
-    let (head, body) = get_gzip(server.addr, "/a.png", "").await;
-    assert!(!head.contains("content-encoding"), "{head}");
-    assert_eq!(body, text.as_bytes());
-    let (_, body) = http_get(server.addr, "/a.js").await;
-    assert_eq!(body, "let road = 2;");
-    let (head, _) = get_gzip(server.addr, "/missing.js", "").await;
+    let (head, body) = get_as(addr, "/a.js", "br", &since).await;
+    assert!(
+        head.starts_with("http/1.1 304") && body.is_empty(),
+        "{head}"
+    );
+    assert_eq!(get_as(addr, "/a.js", "gzip", "").await.1, "gzip");
+    assert_eq!(get_as(addr, "/", "br", "").await.1, "brotli page");
+    // No copy, or a browser that takes none: the plain file.
+    for (path, accept, text) in [
+        ("/b.js", "br, gzip", "only plain"),
+        ("/a.js", "identity", "plain"),
+    ] {
+        let (head, body) = get_as(addr, path, accept, "").await;
+        assert_eq!(body, text);
+        assert!(!head.contains("content-encoding"), "{head}");
+    }
+    let (head, _) = get_as(addr, "/missing.js", "br", "").await;
     assert!(head.starts_with("http/1.1 404"), "{head}");
     let _ = std::fs::remove_dir_all(&dir);
 }

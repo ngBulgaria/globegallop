@@ -6,7 +6,8 @@
 //! the worker caches, each with the SHA-256 of its contents, so that it keeps
 //! the files that stayed the same and fetches only the others: everything in the client
 //! folder except dotfiles, the connection test page (`nettest.*`), airace.fun's
-//! page (`airace/`, another site), the hand-off page between the two (`handoff/`, online only), TypeScript declarations (`*.d.ts`) and `sw.js` itself. VERSION is a
+//! page (`airace/`, another site), the hand-off page between the two (`handoff/`, online only), TypeScript declarations (`*.d.ts`), the
+//! compressed copies (`*.br`, `*.gz`) and `sw.js` itself. VERSION is a
 //! SHA-256 over all of these and the worker's own source. Recomputed only
 //! when a file's size or modified time changes.
 
@@ -105,8 +106,8 @@ pub async fn serve(State(worker): State<Arc<Worker>>) -> Response {
 /// paths relative to `dir`, sorted. Skips dotfiles and dot-folders, the
 /// connection test page (`nettest.*`), airace.fun's page (the top
 /// `airace/` folder), the hand-off page (`handoff/`) and TypeScript declarations from
-/// wasm-pack (`*.d.ts`); keeps `sw.js` (its source counts toward the
-/// version).
+/// wasm-pack (`*.d.ts`) and the Docker build's compressed copies (`*.br`,
+/// `*.gz`); keeps `sw.js` (its source counts toward the version).
 fn list_files(dir: &Path) -> Vec<(String, Metadata)> {
     fn walk(dir: &Path, prefix: &str, out: &mut Vec<(String, Metadata)>) {
         let Ok(entries) = std::fs::read_dir(dir) else {
@@ -116,7 +117,9 @@ fn list_files(dir: &Path) -> Vec<(String, Metadata)> {
             let name = entry.file_name().to_string_lossy().into_owned();
             if name.starts_with('.')
                 || name.starts_with("nettest.")
-                || name.ends_with(".d.ts")
+                || [".d.ts", ".br", ".gz"]
+                    .iter()
+                    .any(|end| name.ends_with(end))
                 || (prefix.is_empty() && (name == "airace" || name == "handoff"))
             {
                 continue;
@@ -155,6 +158,7 @@ mod tests {
             ("js/main.js", "main"),
             ("pkg/game.wasm", "wasm"),
             ("nettest.html", "test page"),
+            ("js/main.js.br", "main, packed"),
             (".gitignore", "*"),
         ] {
             let file = dir.join(path);

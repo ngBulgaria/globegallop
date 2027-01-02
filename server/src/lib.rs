@@ -5,7 +5,6 @@ pub mod api_error;
 pub mod auth;
 pub mod bets;
 pub mod clock;
-pub mod compress;
 pub mod config;
 pub mod connection;
 pub mod database;
@@ -113,7 +112,7 @@ pub const SECURITY_HEADERS: [(&str, &str); 7] = [
 /// `/account` and `/names` the sign-in API and `/leaderboard` and `/totals`
 /// (the About page) the numbers kept for them (see [`auth`]), `/sw.js` the
 /// service worker (see [`sw`]); everything else is served from `client_dir`,
-/// compressed (see [`compress`]). An
+/// compressed where the Docker build left a `.br` or `.gz` beside a file. An
 /// address may ask the API only so often ([`limit_requests`]). Every
 /// response carries [`SECURITY_HEADERS`]; a handler that panics answers 500
 /// instead of dropping the connection. Serve it with
@@ -171,18 +170,13 @@ pub fn app(game: GameHandle, auth: Arc<Auth>, config: &Config) -> Router {
         // before using them, so a rebuilt client is picked up at once.
         // Heuristic caching could otherwise pair a new page with an old
         // WASM build, which the server answers with UpdateRequired.
-        .fallback_service(
-            Router::new()
-                .fallback_service(SetResponseHeader::overriding(
-                    ServeDir::new(&config.client_dir),
-                    header::CACHE_CONTROL,
-                    HeaderValue::from_static("no-cache"),
-                ))
-                .layer(middleware::from_fn_with_state(
-                    Arc::new(compress::Compressed::default()),
-                    compress::gzip,
-                )),
-        )
+        .fallback_service(SetResponseHeader::overriding(
+            ServeDir::new(&config.client_dir)
+                .precompressed_br()
+                .precompressed_gzip(),
+            header::CACHE_CONTROL,
+            HeaderValue::from_static("no-cache"),
+        ))
         .layer(CatchPanicLayer::new());
     for (name, value) in SECURITY_HEADERS {
         router = router.layer(SetResponseHeaderLayer::if_not_present(
