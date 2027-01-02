@@ -31,8 +31,8 @@ export const SHADOWS_ALL = 2;
 /// covering shadowRange m either way round a point ahead of the player;
 /// clouds: the clouds' shadows drift over the land; mirror: rivers and the
 /// wet road mirror the sky, with puddles (M39 C; without it the road only
-/// gets darker); glow: bloom and a vignette over the finished picture
-/// (glow.js). Rain dims and greys everything and lamps shine on every level.
+/// gets darker); glow: bloom, the sun's rays, the region's colour tone and a
+/// vignette over the finished picture (glow.js). Rain dims and greys everything and lamps shine on every level.
 export const LOOKS = [
   { name: "Low", tufts: false, dust: 0.5, fall: 0.35, prints: false, life: false, drawAhead: 700, shadows: SHADOWS_NONE,
     shadowMap: 0, shadowRange: 0,

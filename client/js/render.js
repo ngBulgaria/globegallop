@@ -20,7 +20,7 @@ import { Birds, dropLife, lifeMeshes, smokeScale } from "./life.js";
 import { Prints } from "./prints.js";
 import { Auras, burst } from "./effects.js";
 import { Lassos } from "./lasso.js";
-import { Glow } from "./glow.js";
+import { Glow, sunSpot, toneOf } from "./glow.js";
 import { BillboardArt } from "./billboards.js";
 import { RAMP } from "./scenery.js";
 import { SUN, Sky, clouded, installAir, setDefine } from "./sky.js";
@@ -76,11 +76,12 @@ export class Renderer {
   ///          re-arm]), road (RoadData: the static world near you) }
   /// options: { antialias (edge smoothing, MSAA; can't change later),
   /// worker (build the world in the chunk worker, M25 D2), groundFirst (draw
-  /// the ground before what stands on it, M48 E) }
-  constructor(canvas, world, { antialias = true, worker = true, groundFirst = false } = {}) {
+  /// the ground before what stands on it, M48 E), rays and tone (the sun's
+  /// rays and the regions' colour tone on High, M48 F) }
+  constructor(canvas, world, { antialias = true, worker = true, groundFirst = false, rays = true, tone = true } = {}) {
     this.canvas = canvas;
     this.chunkWorker = worker ? startChunkWorker() : null;
-    this.groundFirst = groundFirst;
+    Object.assign(this, { groundFirst, rays, tone });
     this.stale = true; // the canvas was cleared (a new size): draw now, whatever else
     installAir(); // our fog, before any material is compiled
     this.gl = new THREE.WebGLRenderer({ canvas, antialias, powerPreference: "high-performance" });
@@ -505,8 +506,17 @@ export class Renderer {
     this.blobs.instanceMatrix.needsUpdate = true;
 
     this.gl.render(this.scene, camera);
-    if (this.glowing) this.glow.apply(this.gl);
+    if (this.glowing) this.addGlow(meU);
     this.drawOverlay(view, frameDt, now);
+  }
+
+  /// High: the glow, the sun's rays and the tone of the region at road
+  /// position `meU` over the finished picture. Rain clouds take the last two away.
+  addGlow(meU) {
+    const clear = weather.clear.value;
+    const sun = this.rays ? sunSpot(this.camera, SUN) : null;
+    if (sun) sun.strength *= clear;
+    this.glow.apply(this.gl, sun, this.tone ? toneOf(this.track.regionMix(meU), clear) : undefined);
   }
 
   /// What `rain` (0-1, where I am) does to the light, the fog and the shadows

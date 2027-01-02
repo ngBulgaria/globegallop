@@ -1,4 +1,6 @@
-// Graphics quality levels (M26 A): client/js/graphics.js.
+// Graphics quality levels (M26 A): client/js/graphics.js, and what is laid
+// over High's picture (glow.js).
+import "./setup.mjs";
 import { test } from "node:test";
 import assert from "node:assert/strict";
 
@@ -72,7 +74,9 @@ test("the shadow map moves in whole texels across the sun's rays, never along th
   }
 });
 
-const { GLOW_FROM, glowOf } = await import(new URL("../../client/js/glow.js", import.meta.url));
+const { GLOW_FROM, TONES, glowOf, sunSpot, toneOf } = await import(new URL("../../client/js/glow.js", import.meta.url));
+const { PALETTES } = await import(new URL("../../client/js/track.js", import.meta.url));
+const THREE = await import(new URL("../../client/vendor/three/three.module.js", import.meta.url));
 
 test("only High glows", () => {
   assert.deepEqual(LOOKS.map((l) => l.glow), [false, false, true]);
@@ -94,4 +98,38 @@ test("before a ride Auto readies the shaders its steps may need, a chosen level 
   assert.deepEqual(names(LOW, "auto", true), ["Medium"]); // stepped down already
   assert.deepEqual(names(HIGH, "high", false), []);
   assert.deepEqual(names(LOW, "low", true), []);
+});
+
+test("the sun's rays fade as it leaves the picture and are gone when it is behind", () => {
+  const camera = new THREE.PerspectiveCamera(52, 2, 0.3, 2600);
+  const sun = new THREE.Vector3(0, Math.sin(0.3), -Math.cos(0.3));
+  const look = (yaw, pitch) => {
+    camera.rotation.set(pitch, yaw, 0, "YXZ");
+    camera.updateMatrixWorld();
+    return sunSpot(camera, sun);
+  };
+  const facing = look(0, 0.3);
+  assert.ok(Math.hypot(facing.at[0] - 0.5, facing.at[1] - 0.5) < 1e-6);
+  assert.equal(facing.strength, 1);
+  const level = look(0, 0);
+  assert.ok(level.at[1] > 0.7 && level.at[1] < 1 && level.strength === 1);
+  let last = 1;
+  for (let yaw = 0.7; yaw < 1.6; yaw += 0.02) {
+    const { strength } = look(yaw, 0);
+    assert.ok(strength <= last && last - strength < 0.25, `${yaw}: ${last} to ${strength}`);
+    last = strength;
+  }
+  assert.equal(last, 0);
+  assert.equal(look(Math.PI, 0).strength, 0);
+});
+
+test("every region has its own light tone, and there is none in the rain", () => {
+  assert.equal(TONES.length, PALETTES.length);
+  for (const { dark, light, rich } of TONES) {
+    for (const v of [...dark, ...light, rich]) assert.ok(Math.abs(v - 1) <= 0.1, `${v}`);
+  }
+  assert.deepEqual(toneOf({ a: 2, b: 2, u: 0 }), TONES[2]);
+  assert.deepEqual(toneOf({ a: 2, b: 1, u: 0.3 }, 0), { dark: [1, 1, 1], light: [1, 1, 1], rich: 1 });
+  const half = toneOf({ a: 0, b: 2, u: 0.5 });
+  assert.ok(Math.abs(half.rich - (TONES[0].rich + TONES[2].rich) / 2) < 1e-9);
 });
