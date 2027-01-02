@@ -28,6 +28,7 @@ use tokio::time::MissedTickBehavior;
 use tracing::{info, warn};
 
 use crate::auth::Auth;
+use crate::clock::now_ms;
 use crate::config::Config;
 use crate::featured::FeaturedRace;
 use crate::game::{GameServer, Joined, Save, SavedAccount, TickOutput};
@@ -837,13 +838,6 @@ async fn written(news: &mut JoinSet<()>, limit: Duration) {
     if tokio::time::timeout(limit, all).await.is_err() {
         warn!("stopping without a featured race's results: the database is away");
     }
-}
-
-/// Now, ms since 1970.
-fn now_ms() -> i64 {
-    std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map_or(0, |d| d.as_millis() as i64)
 }
 
 fn new_token() -> SessionToken {

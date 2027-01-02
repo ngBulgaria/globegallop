@@ -4,6 +4,7 @@ pub mod accounts;
 pub mod api_error;
 pub mod auth;
 pub mod bets;
+pub mod clock;
 pub mod compress;
 pub mod config;
 pub mod connection;

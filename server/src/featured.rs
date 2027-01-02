@@ -22,7 +22,7 @@
 use std::collections::BTreeMap;
 use std::sync::atomic::{AtomicI64, Ordering};
 use std::sync::{Arc, Mutex};
-use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use std::time::Duration;
 
 use axum::Json;
 use axum::extract::{Query, State};
@@ -45,6 +45,7 @@ use crate::accounts::normalize_email;
 use crate::api_error::{ApiError, reply};
 use crate::auth::limit;
 use crate::bets::{self, Market, Refund};
+use crate::clock::now;
 use crate::fresh::Fresh;
 use crate::game_task::{Command, GameHandle};
 use crate::locks::lock;
@@ -1205,13 +1206,6 @@ fn random() -> u32 {
     getrandom::u32().expect("no OS randomness")
 }
 
-/// Seconds since 1970.
-pub fn now() -> i64 {
-    SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map_or(0, |d| d.as_secs() as i64)
-}
-
 /// Keeps the schedule for as long as the server runs: the next 24 hours
 /// planned, the fields fixed, and the game handed the races to run. Races
 /// the server before was running when it stopped are void.
@@ -1286,15 +1280,7 @@ pub async fn schedule(
     signed_in: Option<SignedIn>,
 ) -> Result<Response, ApiError> {
     let account = signed_in.map(|SignedIn(a)| a.id);
-    let mut body = app
-        .auth
-        .featured
-        .schedule(now(), account)
-        .await
-        .map_err(|e| {
-            warn!("featured race schedule: {e}");
-            ApiError::Server
-        })?;
+    let mut body = app.auth.featured.schedule(now(), account).await?;
     body["live"] = serde_json::from_str(&app.game.featured.get()).unwrap_or_default();
     Ok(reply(StatusCode::OK, body))
 }
@@ -1313,10 +1299,7 @@ pub async fn past(
 ) -> Result<Response, ApiError> {
     limit(&app.auth.boards_per_ip, client)?;
     let account = signed_in.map(|SignedIn(a)| a.id);
-    let body = (app.auth.featured.past(q.page.unwrap_or(1), account).await).map_err(|e| {
-        warn!("past featured races: {e}");
-        ApiError::Server
-    })?;
+    let body = app.auth.featured.past(q.page.unwrap_or(1), account).await?;
     Ok(reply(StatusCode::OK, body))
 }
 
@@ -1324,10 +1307,7 @@ pub async fn past(
 /// ([`Featured::summaries`]; nobody is named in them).
 pub async fn summaries(State(app): State<AppState>, client: Client) -> Result<Response, ApiError> {
     limit(&app.auth.boards_per_ip, client)?;
-    let body = app.auth.featured.summaries().await.map_err(|e| {
-        warn!("the featured races' summaries: {e}");
-        ApiError::Server
-    })?;
+    let body = app.auth.featured.summaries().await?;
     Ok(reply(StatusCode::OK, body))
 }
 
@@ -1346,10 +1326,7 @@ pub async fn replay(
 ) -> Result<Response, ApiError> {
     limit(&app.auth.boards_per_ip, client)?;
     let account = signed_in.map(|SignedIn(a)| a.id);
-    let race = (app.auth.featured.replay(q.race, account).await).map_err(|e| {
-        warn!("a past featured race: {e}");
-        ApiError::Server
-    })?;
+    let race = app.auth.featured.replay(q.race, account).await?;
     Ok(reply(StatusCode::OK, race.ok_or(ApiError::NotFound)?))
 }
 
@@ -1361,10 +1338,7 @@ pub async fn recording(
     Query(q): Query<RaceQuery>,
 ) -> Result<Response, ApiError> {
     limit(&app.auth.boards_per_ip, client)?;
-    let data = (app.auth.featured.recording(q.race).await).map_err(|e| {
-        warn!("a featured race's recording: {e}");
-        ApiError::Server
-    })?;
+    let data = app.auth.featured.recording(q.race).await?;
     let headers = [
         (header::CONTENT_TYPE, "application/octet-stream"),
         (header::CACHE_CONTROL, "no-store"),
@@ -1392,24 +1366,16 @@ pub async fn take_seat(
     Json(body): Json<SeatBody>,
 ) -> Result<Response, ApiError> {
     let auth = &app.auth;
-    let server = |e: sqlx::Error| {
-        warn!("featured race seats: {e}");
-        ApiError::Server
-    };
     // No consent, no seat.
     if body.agree {
-        auth.featured
-            .agree(account.id, now())
-            .await
-            .map_err(server)?;
-    } else if !auth.featured.agreed(account.id).await.map_err(server)? {
+        auth.featured.agree(account.id, now()).await?;
+    } else if !auth.featured.agreed(account.id).await? {
         return Err(ApiError::NeedsConsent);
     }
     let remind = match body.remind.as_deref() {
         Some(raw) => {
             let email = normalize_email(raw).ok_or(ApiError::BadEmail)?;
-            let theirs = auth.accounts.is_their_email(account.id, &email).await;
-            if !theirs.map_err(|_| ApiError::Server)? {
+            if !auth.accounts.is_their_email(account.id, &email).await? {
                 return Err(ApiError::NotYourEmail);
             }
             Some(email)
@@ -1453,19 +1419,15 @@ pub async fn consent(
     Json(body): Json<ConsentBody>,
 ) -> Result<Response, ApiError> {
     let featured = &app.auth.featured;
-    let server = |e: sqlx::Error| {
-        warn!("featured race consent: {e}");
-        ApiError::Server
-    };
     let now = now();
     if body.agree {
-        featured.agree(account.id, now).await.map_err(server)?;
+        featured.agree(account.id, now).await?;
     } else {
-        featured.withdraw(account.id, now).await.map_err(server)?;
+        featured.withdraw(account.id, now).await?;
     }
     let name = account.name.filter(|_| body.agree);
     app.game.show_in_featured(account.id, name).await;
-    let seat = featured.seat_of(account.id, now).await.map_err(server)?;
+    let seat = featured.seat_of(account.id, now).await?;
     Ok(reply(
         StatusCode::OK,
         json!({ "agreed": body.agree, "seat": seat }),
@@ -1479,14 +1441,10 @@ pub async fn delete_records(
     SignedIn(account): SignedIn,
 ) -> Result<Response, ApiError> {
     let featured = &app.auth.featured;
-    let server = |e: sqlx::Error| {
-        warn!("deleting featured race records: {e}");
-        ApiError::Server
-    };
     let now = now();
-    (featured.delete_records(account.id, now).await).map_err(server)?;
+    featured.delete_records(account.id, now).await?;
     app.game.show_in_featured(account.id, None).await;
-    let seat = featured.seat_of(account.id, now).await.map_err(server)?;
+    let seat = featured.seat_of(account.id, now).await?;
     Ok(reply(
         StatusCode::OK,
         json!({ "agreed": false, "seat": seat }),

@@ -9,7 +9,6 @@
 //! loads; one that doesn't (or is too old, or from another world) is ignored: a fresh start.
 
 use std::path::Path;
-use std::time::{SystemTime, UNIX_EPOCH};
 
 use gallop_shared::magic::Spell;
 use gallop_shared::protocol::SessionToken;
@@ -17,16 +16,17 @@ use gallop_shared::room::RoomSettings;
 use serde::{Deserialize, Serialize};
 use tracing::{info, warn};
 
+use crate::clock::now;
 use crate::game::{SavedAccount, Tally};
 
 /// Older than this, the riders in it have been given up on (the reconnect grace is 30 s).
-const MAX_AGE_S: u64 = 120;
+const MAX_AGE_S: i64 = 120;
 
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Handover {
     /// Unix seconds when it was written.
-    pub written_at: u64,
+    pub written_at: i64,
     /// The world it belongs to (`WORLD_SEED`).
     pub world_seed: u32,
     pub road: Road,
@@ -94,16 +94,10 @@ pub struct HandedMember {
     pub sits_out: bool,
 }
 
-fn now_s() -> u64 {
-    SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map_or(0, |d| d.as_secs())
-}
-
 impl Handover {
     /// Writes it to `path` (a whole file or none: written beside it, then renamed).
     pub fn save(&mut self, path: &Path) -> std::io::Result<()> {
-        self.written_at = now_s();
+        self.written_at = now();
         let json = serde_json::to_vec(self).map_err(std::io::Error::other)?;
         let partial = path.with_extension("partial");
         std::fs::write(&partial, json)?;
@@ -125,7 +119,7 @@ impl Handover {
                 return None;
             }
         };
-        let age = now_s().saturating_sub(handover.written_at);
+        let age = now() - handover.written_at;
         if age > MAX_AGE_S {
             info!(age_s = age, "handover: too old, starting fresh");
             return None;
@@ -246,7 +240,7 @@ mod tests {
         let json = format!(
             r#"{{"written_at":{},"world_seed":1,"from_the_future":true,
                 "road":{{"tick":5,"riders":[{{"id":3,"s":10.0,"held":"Rocket","new_field":[1,2]}}]}}}}"#,
-            now_s()
+            now()
         );
         let path = temp_file("other_version.json");
         std::fs::write(&path, json).unwrap();

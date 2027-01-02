@@ -1178,7 +1178,7 @@ async fn a_seat_needs_consent_once_and_reminders_go_only_to_your_own_address() {
     server
         .auth
         .featured
-        .plan(gallop_server::featured::now())
+        .plan(gallop_server::clock::now())
         .await
         .unwrap();
     let (status, _, body) = http(server.addr, "GET", "/featured", None, cookie).await;
@@ -1238,7 +1238,7 @@ async fn a_bet_over_http_at_the_coefficient_shown() {
     let ada = sign_in(&server, "ada@example.com").await;
     let cookie = Some(ada.as_str());
     let featured = &server.auth.featured;
-    featured.plan(gallop_server::featured::now()).await.unwrap();
+    featured.plan(gallop_server::clock::now()).await.unwrap();
     let (_, _, body) = http(server.addr, "GET", "/featured", None, None).await;
     let schedule: serde_json::Value = serde_json::from_str(&body).unwrap();
     let race = schedule["races"][1]["id"].as_i64().unwrap();
