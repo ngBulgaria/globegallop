@@ -132,12 +132,12 @@ export function detailAt(d, was = 0) {
   return now < was && level(d + DETAIL_KEEP) >= was ? was : now;
 }
 
-// Cattle farther than this (m) from the camera are posed every other frame
-// (M25 C): half the herd one frame, the other half the next.
+// Cattle and horses farther than this (m) from the camera are posed every
+// other frame (M25 C, M48 C): half of them one frame, the others the next.
 const POSE_EVERY_FRAME = 40;
 
-/// Is the `k`-th head of a herd, `d` m from the camera, posed on frame
-/// number `frame`?
+/// Is the `k`-th head of a herd (or rider `k`), `d` m from the camera, posed
+/// on frame number `frame`?
 export function posedOnFrame(k, d, frame) {
   return Math.abs(d) <= POSE_EVERY_FRAME || (k + frame) % 2 === 0;
 }

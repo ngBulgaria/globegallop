@@ -66,6 +66,7 @@ const RIM = 0.3; // strength of the rim light round riders (models.js rim), by t
 const NAME_FULL = 40; // m: name tags are fully visible up to here
 const NAME_GONE = 70; // m: and faded out here
 const GATHER_EVERY = 5; // m the camera moves before the ramps, sites, herds and mud near it are looked up again
+const SEEN_ROUND = 8; // m round a horse or a cow: itself and its shadow, twice as long as it is tall
 const COARSE_POINTER = matchMedia("(pointer: coarse)");
 
 export class Renderer {
@@ -143,6 +144,8 @@ export class Renderer {
     this.cameras = new Cameras(this);
     this.riders = new Riders(this);
     this.hazards = new Hazards(this);
+    this.frustum = new THREE.Frustum(); // what the camera sees this frame
+    this.ball = new THREE.Sphere(new THREE.Vector3(), SEEN_ROUND);
     this.m = new THREE.Matrix4();
     this.q = new THREE.Quaternion();
     this.e = new THREE.Euler(0, 0, 0, "YXZ");
@@ -461,6 +464,7 @@ export class Renderer {
     const { camU, meU, origin } = this.cameras.place(view, frameDt);
     this.origin = origin;
     this.camU = camU;
+    this.frustum.setFromProjectionMatrix(this.m.multiplyMatrices(camera.projectionMatrix, camera.matrixWorldInverse));
 
     // A jump to where nothing is built (a respawn far away, someone else
     // to watch): covered for a moment while the near chunks are built over a
@@ -536,6 +540,13 @@ export class Renderer {
     out.x -= this.origin.x;
     out.z -= this.origin.z;
     return out;
+  }
+
+  /// Can the camera see a horse or a cow at `place` (from the origin), or the
+  /// shadow it casts?
+  inView(place) {
+    this.ball.center.copy(place);
+    return this.frustum.intersectsSphere(this.ball);
   }
 
   /// Screen position of a point on the road, with pixels per metre there,

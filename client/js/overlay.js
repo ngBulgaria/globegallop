@@ -16,6 +16,8 @@ export const FX_THUNDER_KICK = 32;
 /// full from WAKE_FULL_FROM to WAKE_FULL_TO metres behind, gone at WAKE_MAX.
 export const WAKE = { core: 0.4, halfWidth: 1.6, near: 0.3, fullFrom: 1, fullTo: 6, max: 12 };
 
+const TAGS_KEPT = 100; // name tags drawn and kept for the next frames (one for each size)
+
 export class Overlay {
   constructor(after) {
     this.canvas = document.createElement("canvas");
@@ -23,6 +25,7 @@ export class Overlay {
     after.after(this.canvas);
     this.ctx = this.canvas.getContext("2d");
     this.particles = [];
+    this.tags = new Map(); // name tags as little pictures (`tag`)
   }
 
   /// `ratio`: canvas pixels per CSS pixel, as the 3D view's.
@@ -32,6 +35,9 @@ export class Overlay {
     this.canvas.width = Math.round(w * ratio);
     this.canvas.height = Math.round(h * ratio);
     this.ctx.setTransform(ratio, 0, 0, ratio, 0, 0);
+    // At least two pixels a pixel, so a tag between two pixels stays crisp.
+    this.tagRatio = Math.max(2, ratio);
+    this.tags.clear();
   }
 
   clear() {
@@ -167,25 +173,44 @@ export class Overlay {
   /// their shirt colour; `alpha` fades it out with distance.
   nameTag(sx, sy, scale, text, color, alpha) {
     const { ctx } = this;
-    const size = Math.round(Math.max(10, Math.min(15, 0.3 * scale)));
-    ctx.save();
+    const { canvas, w, h } = this.tag(text, color, Math.round(Math.max(10, Math.min(15, 0.3 * scale))));
     ctx.globalAlpha = alpha;
-    ctx.font = `700 ${size}px system-ui, sans-serif`;
-    const w = ctx.measureText(text).width + size;
+    ctx.drawImage(canvas, sx - w / 2, sy - 2.95 * scale - h, canvas.width / this.tagRatio, canvas.height / this.tagRatio);
+    ctx.globalAlpha = 1;
+  }
+
+  /// The tag for a name in letters of `size` px, drawn once and kept (M48 C):
+  /// { canvas, w, h (px on the screen) }.
+  tag(text, color, size) {
+    const key = `${size} ${color} ${text}`;
+    const kept = this.tags.get(key);
+    if (kept) return kept;
+    if (this.tags.size >= TAGS_KEPT) this.tags.clear();
+    const font = `700 ${size}px system-ui, sans-serif`;
+    this.ctx.save();
+    this.ctx.font = font;
+    const w = this.ctx.measureText(text).width + size;
+    this.ctx.restore();
     const h = size * 1.45;
-    const x = sx - w / 2;
-    const y = sy - 2.95 * scale - h;
+    const canvas = document.createElement("canvas");
+    canvas.width = Math.ceil(w * this.tagRatio);
+    canvas.height = Math.ceil(h * this.tagRatio);
+    const ctx = canvas.getContext("2d");
+    ctx.scale(this.tagRatio, this.tagRatio);
     ctx.fillStyle = "rgba(20, 12, 6, 0.55)";
     ctx.beginPath();
-    ctx.roundRect(x, y, w, h, h / 2);
+    ctx.roundRect(0, 0, w, h, h / 2);
     ctx.fill();
     ctx.fillStyle = color;
-    ctx.fillRect(x + h / 2 - 1, y + h - 3, w - h + 2, 2);
+    ctx.fillRect(h / 2 - 1, h - 3, w - h + 2, 2);
     ctx.fillStyle = "#fff7ea";
+    ctx.font = font;
     ctx.textAlign = "center";
     ctx.textBaseline = "middle";
-    ctx.fillText(text, sx, y + h / 2 - 1);
-    ctx.restore();
+    ctx.fillText(text, w / 2, h / 2 - 1);
+    const tag = { canvas, w, h };
+    this.tags.set(key, tag);
+    return tag;
   }
 
   /// Little stars circling a stunned rider's head.

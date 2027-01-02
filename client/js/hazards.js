@@ -257,8 +257,10 @@ export class Hazards {
       // Turned toward the road while rushing onto it (or off it).
       const turn = (onRoad > 0 && onRoad < 1 ? 0.6 : 0) * -side * (elapsed < this.herdRun ? 1 : -1);
       stage.placeObject(cow.mesh, s, x, 0, Math.PI + turn);
-      // Far away, every other frame will do (M25 C); posed at once when new.
-      if (!cow.posed || posedOnFrame(k, s - stage.camU, stage.frameNo)) {
+      // Far away, every other frame will do (M25 C), out of view none (M48 C);
+      // posed at once when new or back in view.
+      if (!stage.inView(cow.mesh.position)) cow.posed = false;
+      else if (!cow.posed || posedOnFrame(k, s - stage.camU, stage.frameNo)) {
         cow.posed = true;
         pose.phase = cow.phase + elapsed * Math.PI * 2 * 1.9 * cow.rate;
         pose.speed = this.herdSpeed;

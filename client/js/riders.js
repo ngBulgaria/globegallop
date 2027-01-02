@@ -8,7 +8,7 @@ import { ease } from "./camera.js";
 import { CAMERA_BACK } from "./cameras.js";
 import { SHADOWS_RIDERS } from "./graphics.js";
 import {
-  createHorse, createPerson, hoofAt, landings, lookFor, poseHorse, posePerson, setDetail,
+  createHorse, createPerson, hoofAt, landings, lookFor, poseHorse, posePerson, posedOnFrame, setDetail,
 } from "./models.js";
 import { wind } from "./nature.js";
 import { FX_SHIELD, FX_STUMBLE, FX_THUNDER, FX_THUNDER_KICK } from "./overlay.js";
@@ -135,13 +135,14 @@ export class Riders {
           const { mesh, yaw } = stage.auras.sparks(r.id);
           stage.placeObject(mesh, r.s, r.x + Math.sin(a.lean) * BUBBLE_UP, lift, yaw);
         }
-        poseHorse(entry.horse, {
+        if (this.toPose(entry.horse, r, view)) poseHorse(entry.horse, {
           phase: a.phase, gait: r.gait, speed: r.speed, tuck: Math.min(1, r.height * 4), kick: kickAmount,
           kickSide: r.kickSide, horseKick: (fx & FX_THUNDER_KICK) !== 0, turn: a.turn,
           time: now + r.id, wind: wind.strength.value,
           riderless: view.broadcast && r.id === stage.cameras.eyesOf, // we look through their eyes
         });
         entry.person.visible = false;
+        entry.person.userData.posedAs = null;
         this.pressPrints(r, a);
         this.horseShadow(r.s, r.x, lift, Math.max(0.4, 1 - lift * 0.15), a.yaw);
       } else {
@@ -151,7 +152,7 @@ export class Riders {
         const sunk = stage.inHole(r.s, r.x) ? 0.4 - WATER_DOWN : 0;
         // Straightening up from the turn it was in.
         stage.placeObject(entry.horse, r.horseS, r.horseX, sunk, a.yaw, -a.lean);
-        poseHorse(entry.horse, {
+        if (this.toPose(entry.horse, r, view)) poseHorse(entry.horse, {
           phase: a.horsePhase, gait: gaitForSpeed(r.horseSpeed), speed: r.horseSpeed, rear, riderless: true,
           time: now + r.id, wind: wind.strength.value,
         });
@@ -159,7 +160,7 @@ export class Riders {
         const back = r.horseS - r.s < 0;
         const mode = a.spin ? "tumble" : r.running ? "run" : "lie";
         stage.placeObject(entry.person, r.s, r.x, sunk, mode === "run" && back ? Math.PI : 0);
-        posePerson(entry.person, { phase: a.phase, mode, spin: a.spin });
+        if (this.toPose(entry.person, r, view)) posePerson(entry.person, { phase: a.phase, mode, spin: a.spin });
         entry.person.visible = true;
         if (!sunk) stage.blob(r.s, r.x, 0.4, mode === "lie" ? 0.9 : 0.4);
       }
@@ -170,6 +171,19 @@ export class Riders {
       this.removeMeshes(entry);
       this.meshes.delete(id);
     }
+  }
+
+  /// Is the horse or person `mesh` of rider `r`, just placed, posed this
+  /// frame? Not out of view, and far off every other frame will do (M48 C);
+  /// at once when it comes into view, falls or is mounted again. The
+  /// broadcast cameras zoom in: for them every frame.
+  toPose(mesh, r, view) {
+    const { stage } = this;
+    const was = mesh.userData.posedAs;
+    const seen = stage.inView(mesh.position);
+    mesh.userData.posedAs = seen ? r.mounted : null;
+    return seen && (view.broadcast || was !== r.mounted
+      || posedOnFrame(r.id, mesh.position.distanceTo(stage.camera.position), stage.frameNo));
   }
 
   removeMeshes(entry) {
