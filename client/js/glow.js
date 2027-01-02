@@ -14,7 +14,7 @@ import * as THREE from "../vendor/three/three.module.js";
 
 // The bright part: from GLOW_FROM of the brightest channel up to full, a
 // little more for saturated colours (orbs, neon) than for white.
-export const GLOW_FROM = 0.9;
+const GLOW_FROM = 0.9;
 const GLOW_COLOURFUL = 0.35;
 // How much of the half-size and quarter-size blur is added back.
 const GLOW_NEAR = 0.45;
@@ -80,15 +80,6 @@ const VERTEX = `
     vUv = uv;
     gl_Position = vec4(position.xy, 0.0, 1.0);
   }`;
-
-/// How bright a pixel's glow is (0-1) for its colour (0-1 a channel): the
-/// shader's `bright`, in plain JS for the tests.
-export function glowOf([r, g, b]) {
-  const top = Math.max(r, g, b);
-  const low = Math.min(r, g, b);
-  const t = Math.min(1, Math.max(0, (top - GLOW_FROM) / (1 - GLOW_FROM)));
-  return t * t * (3 - 2 * t) * (1 + GLOW_COLOURFUL * (top - low));
-}
 
 export class Glow {
   constructor() {
@@ -209,8 +200,8 @@ export class Glow {
   }
 
   /// Adds the glow to what `gl` has just drawn on the screen, with the sun's
-  /// rays (`sun`: see sunSpot; null: none) and the region's tone (toneOf).
-  apply(gl, sun = null, tone = PLAIN) {
+  /// rays (`sun`: see sunSpot) and the region's tone (toneOf).
+  apply(gl, sun, tone) {
     gl.getDrawingBufferSize(this.size);
     if (this.frame?.image.width !== this.size.x || this.frame?.image.height !== this.size.y) this.resize(gl);
     gl.copyFramebufferToTexture(this.frame);
@@ -219,8 +210,8 @@ export class Glow {
     this.blurBoth(gl, this.halfA, this.halfB);
     this.run(gl, this.copy, { image: this.halfA.texture }, this.quarterA);
     this.blurBoth(gl, this.quarterA, this.quarterB);
-    const shining = (sun?.strength ?? 0) * RAYS;
-    if (sun && (shining > 0 || !this.raysReady)) {
+    const shining = sun.strength * RAYS;
+    if (shining > 0 || !this.raysReady) {
       this.raysReady = true;
       const passes = { sun: sun.at, aspect: w / h };
       this.run(gl, this.rays, { ...passes, image: this.quarterA.texture, reach: RAYS_REACH, near: 1 }, this.raysA);

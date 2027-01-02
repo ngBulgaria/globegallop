@@ -13,7 +13,7 @@ const SLOTS = 2; // keys per action
 const SAVE_AFTER_MS = 500; // the account gets a change once nothing changed for this long
 
 /// What can be bound, in panel order.
-export const ACTIONS = [
+const ACTIONS = [
   { id: "left", label: "Steer left" },
   { id: "right", label: "Steer right" },
   { id: "brake", label: "Brake (tap)" },
@@ -84,7 +84,7 @@ const $ = (id) => document.getElementById(id);
 /// Everything but the keys, with their defaults. `learned`: tips the player
 /// has learned (or seen often enough), as tip ids (see tips.js).
 /// `graphics`: one of GRAPHICS (graphics.js).
-export const DEFAULTS = { volume: 1, vibrate: true, leftHanded: false, tips: true, learned: [], graphics: "auto" };
+const DEFAULTS = { volume: 1, vibrate: true, leftHanded: false, tips: true, learned: [], graphics: "auto" };
 
 /// Settings from saved data (this device or the account): unknown fields
 /// dropped, bad values replaced by the defaults.
@@ -107,7 +107,7 @@ export function cleanSettings(raw) {
 }
 
 /// Whether this browser can vibrate (Android yes, iPhone no).
-export const CAN_VIBRATE = typeof navigator.vibrate === "function";
+const CAN_VIBRATE = typeof navigator.vibrate === "function";
 
 /// Sends the newest value on once no newer one came for `wait` ms, one at a
 /// time: a slider's every step isn't sent, and an older value never lands

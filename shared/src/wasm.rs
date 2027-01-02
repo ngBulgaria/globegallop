@@ -988,9 +988,6 @@ impl Game {
             .map(|k| w.segment(first as i64 + k).height)
             .collect()
     }
-    pub fn curve_at(&self, s: f64) -> f32 {
-        self.world().curve_at(s)
-    }
 
     // Player ----------------------------------------------------------------
 

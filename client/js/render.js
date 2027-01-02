@@ -74,17 +74,12 @@ export class Renderer {
   ///          kickZone, topSpeed, hazardNumbers ([fall, down, re-arm, tree
   ///          length, deck]), stampedeNumbers ([speed, depth, run, leave,
   ///          re-arm]), road (RoadData: the static world near you) }
-  /// options: { antialias (edge smoothing, MSAA; can't change later),
-  /// worker (build the world in the chunk worker, M25 D2), groundFirst (draw
-  /// the ground before what stands on it, M48 E), rays and tone (the sun's
-  /// rays and the regions' colour tone on High, M48 F) }
-  constructor(canvas, world, { antialias = true, worker = true, groundFirst = false, rays = true, tone = true } = {}) {
+  constructor(canvas, world) {
     this.canvas = canvas;
-    this.chunkWorker = worker ? startChunkWorker() : null;
-    Object.assign(this, { groundFirst, rays, tone });
+    this.chunkWorker = startChunkWorker();
     this.stale = true; // the canvas was cleared (a new size): draw now, whatever else
     installAir(); // our fog, before any material is compiled
-    this.gl = new THREE.WebGLRenderer({ canvas, antialias, powerPreference: "high-performance" });
+    this.gl = new THREE.WebGLRenderer({ canvas, antialias: true, powerPreference: "high-performance" });
     this.gl.toneMapping = THREE.NeutralToneMapping;
     this.gl.toneMappingExposure = EXPOSURE;
     this.scene = new THREE.Scene();
@@ -236,7 +231,6 @@ export class Renderer {
     this.world = world;
     this.track = new Track(world);
     this.chunks = new Chunks(this.track, world, this.materials, this.statics, this.chunkWorker);
-    this.chunks.standingFirst = !this.groundFirst;
     this.chunks.showTufts = this.look.tufts;
     this.chunks.castShadows = this.look.shadows >= SHADOWS_ALL;
     this.ramps = [];
@@ -514,9 +508,9 @@ export class Renderer {
   /// position `meU` over the finished picture. Rain clouds take the last two away.
   addGlow(meU) {
     const clear = weather.clear.value;
-    const sun = this.rays ? sunSpot(this.camera, SUN) : null;
-    if (sun) sun.strength *= clear;
-    this.glow.apply(this.gl, sun, this.tone ? toneOf(this.track.regionMix(meU), clear) : undefined);
+    const sun = sunSpot(this.camera, SUN);
+    sun.strength *= clear;
+    this.glow.apply(this.gl, sun, toneOf(this.track.regionMix(meU), clear));
   }
 
   /// What `rain` (0-1, where I am) does to the light, the fog and the shadows
@@ -718,7 +712,6 @@ export class Renderer {
     if (bounty) overlay.bountyMark(sx, sy, scale, this.bounty.value);
     if (stunned) overlay.stars(sx, sy, scale, this.riders.anim.get(r.id).phase);
   }
-
 }
 
 /// Overlay items, far to near.

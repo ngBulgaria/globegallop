@@ -337,7 +337,7 @@ html, body {
 /* ---- Touch controls ---- */
 #touch { position: fixed; inset: 0; pointer-events: none; }
 
-/* Steering, bottom left (M15 F, replaced the joystick): ◀ ▶ side by side.
+/* Steering, bottom left (M15 F): ◀ ▶ side by side.
    input.js steers with any finger low on this side. */
 .steer {
   position: absolute;

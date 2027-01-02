@@ -20,7 +20,7 @@ export const WIND_RAIN = 2.2; // ...and in full rain
 
 // Grass tufts beside the road: drawn up to TUFT_GONE m from the camera,
 // growing out of the ground from there to TUFT_FULL m, so none pops up.
-export const TUFT_FULL = 80;
+const TUFT_FULL = 80;
 export const TUFT_GONE = 115;
 export const TUFT_NEAR = 0.8; // m beyond the road edge where they start...
 export const TUFT_FAR = 7; // ...and how far out they go

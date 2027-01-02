@@ -32,7 +32,7 @@ export function geoData(attrs, index = null) {
 
 /// The bounding sphere of positions (x, y, z, ...): the middle of their box,
 /// out to the farthest one.
-export function sphereOf(pos) {
+function sphereOf(pos) {
   if (!pos.length) return [0, 0, 0, -1];
   const lo = [Infinity, Infinity, Infinity];
   const hi = [-Infinity, -Infinity, -Infinity];

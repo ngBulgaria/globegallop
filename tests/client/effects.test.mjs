@@ -8,7 +8,7 @@ const js = (name) => import(new URL(`../../client/${name}`, import.meta.url));
 const THREE = await js("vendor/three/three.module.js");
 const { Downfall, FALLS, wrapped } = await js("js/downfall.js");
 const { Auras, burst } = await js("js/effects.js");
-const { DUST_SLOTS, Dust } = await js("js/dust.js");
+const { Dust } = await js("js/dust.js");
 const { HIGH, LOOKS, LOW, MEDIUM } = await js("js/graphics.js");
 
 const NOTHING = { rain: 0, snow: 0, leaves: 0 };

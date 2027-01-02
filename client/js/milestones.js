@@ -1,7 +1,7 @@
 // Milestones (M16 C): every 10 km of your total. Pure, so it can be reasoned
 // about without the page.
 
-export const MILESTONE_M = 10_000;
+const MILESTONE_M = 10_000;
 /// A jump bigger than this between two looks is a restore (your saved km
 /// arriving on joining), not riding, and passes no milestone.
 const MAX_STEP_M = 1000;

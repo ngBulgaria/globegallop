@@ -809,7 +809,6 @@ export class Chunks {
     this.showLife = true; // the graphics level draws smoke (graphics.js)
     this.showTufts = true; // the graphics level draws them (graphics.js)
     this.simplerFrom = 300; // m: scenery in chunks farther off is drawn in its simpler shapes (graphics.js)
-    this.standingFirst = true; // what stands on the ground is drawn before it (?ground=first: after)
     this.castShadows = false; // scenery and boards cast real sun shadows (High)
     this.worker = worker && !worker.broken ? worker : null;
     this.asked = new Set(); // chunks the worker is building for us
@@ -994,7 +993,7 @@ export class Chunks {
       const mesh = new THREE.Mesh(geo, this.materials[name]);
       mesh.matrixAutoUpdate = false;
       mesh.receiveShadow = SHADED.includes(name);
-      if (this.standingFirst && STANDING.includes(name)) mesh.renderOrder = -1;
+      if (STANDING.includes(name)) mesh.renderOrder = -1;
       if (CASTERS.includes(name)) (chunk.casters ??= []).push(mesh);
       g.add(mesh);
     }

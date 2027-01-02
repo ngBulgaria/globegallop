@@ -317,7 +317,7 @@ export const FLAT = 16; // m from the road centre: flat field (riders go to ±15
 export const TERRAIN_EDGE = 130; // m, where the valley walls end
 // A river runs under every broken bridge: its bed this deep below the road,
 // the water this far below, `RIVER_BANK` m of bank either side of the water.
-export const RIVER_DEPTH = 2.6;
+const RIVER_DEPTH = 2.6;
 export const WATER_DOWN = 1.6;
 const RIVER_BANK = 6;
 /// On the inside of a bend the ground is drawn together from this share of
@@ -711,7 +711,7 @@ export class Track {
 
 // ---- Helpers -----------------------------------------------------------------
 
-export function mixPalette(a, b, t) {
+function mixPalette(a, b, t) {
   if (t <= 0) return a;
   if (t >= 1) return b;
   const out = {};

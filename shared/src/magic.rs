@@ -21,9 +21,7 @@ pub enum Spell {
     Vine,
     /// Throws a lasso at the nearest rider ahead (see [`lasso_target`]);
     /// caught, they are pulled off their horse. With nobody ahead in range it
-    /// catches nothing. (Until protocol v32 a rocket: a server handing over
-    /// to this one may still call it that.)
-    #[serde(alias = "Rocket")]
+    /// catches nothing.
     Lasso,
 }
 

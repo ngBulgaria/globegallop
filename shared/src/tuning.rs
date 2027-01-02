@@ -327,8 +327,8 @@ pub const FAR_BEHIND: f32 = 150.0;
 /// Leaders are judged among riders within this distance.
 pub const LEADER_RADIUS: f32 = 200.0;
 
-/// Lasso (Dec 2026; was a Fire Rocket with 40 m): thrown at the nearest rider
-/// ahead within this many metres (nobody there: it catches nothing)…
+/// Lasso: thrown at the nearest rider ahead within this many metres (nobody
+/// there: it catches nothing)…
 pub const LASSO_RANGE: f32 = 150.0;
 /// …catching for sure point blank, and with this chance at the full range
 /// (rolled at the throw from the distance)…
