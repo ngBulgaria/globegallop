@@ -133,10 +133,6 @@ pub struct NetClient {
     /// (client time, ms), on the way to 0 (see [`HOP_RATE`]).
     hop: f64,
     hop_at: f64,
-    /// The last correction eased away: how far the server moved our rider
-    /// along the road from where we had predicted (m; negative: back), and
-    /// when (client time, ms). For `?debug`: a big one pulls the picture back.
-    last_correction: (f64, f64),
     has_state: bool,
     around: Surroundings,
     /// The horses around us in the newest snapshot that can be run into (M42).
@@ -202,7 +198,6 @@ impl NetClient {
             ease_until: 0.0,
             hop: 0.0,
             hop_at: 0.0,
-            last_correction: (0.0, 0.0),
             has_state: false,
             around: Surroundings::default(),
             near: Vec::new(),
@@ -537,7 +532,6 @@ impl NetClient {
                 .max(slowly)
                 .min(self.ease_until - now_ms)
                 .max(EASE_MIN_MS);
-            self.last_correction = (ds, now_ms);
             self.prev_me.s += ds;
             self.prev_me.x += dx;
             self.prev_me.horse_s += ds;
@@ -650,12 +644,6 @@ impl NetClient {
         let shown = self.my_tick() - 1.0 + alpha as f64;
         out.extend(self.others_now(now_ms, shown));
         out
-    }
-
-    /// The last correction eased away: (metres along the road, negative
-    /// back; when, client ms). For `?debug`.
-    pub fn last_correction(&self) -> (f64, f64) {
-        self.last_correction
     }
 
     /// What is left at `now_ms` of `ease`.
@@ -1113,7 +1101,7 @@ mod tests {
         }
         sim.riders[0].hold_pace(CANTER_SPEED);
         sim.riders[1].hold_pace(CANTER_SPEED * (1.0 + SLIPSTREAM_BOOST));
-        assert!(sim.drafting(0));
+        assert!(sim.wake(0) > 0);
         // (Long enough to fill the charge, and all on the 200 m start
         // straight: in a bend the two drift apart and the wake changes
         // within the latency.)

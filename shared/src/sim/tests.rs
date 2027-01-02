@@ -575,15 +575,15 @@ fn the_wake_is_strongest_dead_centre_behind_a_grounded_rider() {
     let mut sim = straight_sim();
     riders(&mut sim, &[(100.0, 0.0), (104.0, 0.0)]);
     sim.riders[1].knock_off();
-    assert!(!sim.drafting(0));
+    assert_eq!(sim.wake(0), 0);
     let mut sim = straight_sim();
     riders(&mut sim, &[(100.0, 0.0), (104.0, 0.0)]);
     sim.riders[1].airborne = true;
-    assert!(!sim.drafting(0));
+    assert_eq!(sim.wake(0), 0);
     let mut sim = straight_sim();
     riders(&mut sim, &[(100.0, 0.0), (104.0, 0.0)]);
     sim.riders[0].airborne = true;
-    assert!(!sim.drafting(0));
+    assert_eq!(sim.wake(0), 0);
 }
 
 #[test]

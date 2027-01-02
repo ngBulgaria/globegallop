@@ -904,25 +904,6 @@ impl Game {
         }
     }
 
-    /// The last correction of our predicted rider eased away: how far the
-    /// server moved it along the road (m, negative back; 0 offline). For `?debug`.
-    #[wasm_bindgen(getter)]
-    pub fn last_correction_m(&self) -> f64 {
-        match &self.backend {
-            Backend::Offline { .. } => 0.0,
-            Backend::Online(net) => net.last_correction().0,
-        }
-    }
-
-    /// When that correction came (client time, ms; 0 offline or none yet).
-    #[wasm_bindgen(getter)]
-    pub fn last_correction_at(&self) -> f64 {
-        match &self.backend {
-            Backend::Offline { .. } => 0.0,
-            Backend::Online(net) => net.last_correction().1,
-        }
-    }
-
     // Constants for the client -----------------------------------------------
 
     #[wasm_bindgen(getter)]
@@ -1007,9 +988,6 @@ impl Game {
             .map(|k| w.segment(first as i64 + k).height)
             .collect()
     }
-    pub fn height_at(&self, s: f64) -> f32 {
-        self.world().height_at(s)
-    }
     pub fn curve_at(&self, s: f64) -> f32 {
         self.world().curve_at(s)
     }
@@ -1068,11 +1046,6 @@ impl Game {
     pub fn player_streak(&self) -> f64 {
         self.player().streak
     }
-    /// In the slipstream of a rider ahead at all (see `player_wake`).
-    #[wasm_bindgen(getter)]
-    pub fn player_drafting(&self) -> bool {
-        self.around().drafting()
-    }
     /// Distance to the nearest rider ahead, anywhere on the road.
     #[wasm_bindgen(getter)]
     pub fn gap_ahead(&self) -> Option<f32> {
@@ -1109,11 +1082,6 @@ impl Game {
     pub fn player_can_cast(&self) -> bool {
         let r = self.player();
         r.is_mounted() && r.held.is_some()
-    }
-    /// Active spell effects of the player (bits as in `riders`).
-    #[wasm_bindgen(getter)]
-    pub fn player_effects(&self) -> u8 {
-        self.player().effects()
     }
     #[wasm_bindgen(getter)]
     pub fn player_down_time(&self) -> f32 {

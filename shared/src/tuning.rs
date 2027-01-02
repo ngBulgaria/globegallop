@@ -245,9 +245,8 @@ pub const SPAWN_CLEAR_AHEAD: f32 = 30.0;
 
 /// Riders closer than this to the next one along the road ride in the same herd.
 pub const HERD_GAP: f32 = 100.0;
-/// A herd with a player is topped up with bots to this many riders…
-pub const HERD_MIN: usize = 5;
-/// …and holds at most this many (extra bots no player can see leave).
+/// A herd with a player holds at most this many riders (extra bots no player
+/// can see leave). How many it is topped up to: `MIN_RIDERS_NEARBY` (server).
 pub const HERD_MAX: usize = 10;
 /// Offline: a bot this far ahead of or behind the player is summoned back
 /// behind the player's herd.

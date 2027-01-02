@@ -34,16 +34,7 @@ impl Gait {
         }
     }
 
-    /// 0 = walk … 3 = gallop; out-of-range values clamp.
-    pub fn from_index(i: u8) -> Gait {
-        match i {
-            0 => Gait::Walk,
-            1 => Gait::Trot,
-            2 => Gait::Canter,
-            _ => Gait::Gallop,
-        }
-    }
-
+    /// 0 = walk … 3 = gallop.
     pub fn index(self) -> u8 {
         self as u8
     }
@@ -123,11 +114,6 @@ impl Surroundings {
     /// The wake as 0..1.
     pub fn wake_strength(&self) -> f32 {
         self.wake as f32 / 255.0
-    }
-
-    /// In someone's slipstream at all.
-    pub fn drafting(&self) -> bool {
-        self.wake > 0
     }
 }
 
@@ -1021,12 +1007,10 @@ mod tests {
     }
 
     #[test]
-    fn gait_index_roundtrip_and_names_for_speeds() {
+    fn gaits_are_known_by_their_speed() {
         for g in [Gait::Walk, Gait::Trot, Gait::Canter, Gait::Gallop] {
-            assert_eq!(Gait::from_index(g.index()), g);
             assert_eq!(Gait::for_speed(g.speed()), g);
         }
-        assert_eq!(Gait::from_index(200), Gait::Gallop);
         assert_eq!(Gait::for_speed(0.0), Gait::Walk);
         assert_eq!(Gait::for_speed(30.0), Gait::Gallop);
     }

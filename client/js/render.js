@@ -6,7 +6,7 @@
 //
 // The camera rides behind and above the player, looking down at the road
 // ahead. Positions are rebased on the camera every frame (floating origin),
-// so float precision is the same anywhere on the 20 km loop.
+// so float precision is the same anywhere on the endless road.
 
 import * as THREE from "../vendor/three/three.module.js";
 import { DESERT, FOREST, SNOW, Track, WATER_DOWN, hash, mix } from "./track.js";

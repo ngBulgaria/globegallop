@@ -35,17 +35,6 @@ impl Herd {
         (self.head - self.tail) as f32
     }
 
-    /// How far road position `s` is from this herd (0 inside it).
-    pub fn distance_to(&self, s: f64) -> f32 {
-        if s < self.tail {
-            (self.tail - s) as f32
-        } else if s > self.head {
-            (s - self.head) as f32
-        } else {
-            0.0
-        }
-    }
-
     /// Rider `i`'s place counted from the tail (0 = rearmost), if a member.
     pub fn rank(&self, i: usize) -> Option<usize> {
         self.members.iter().position(|&m| m == i)
@@ -143,12 +132,9 @@ mod tests {
     }
 
     #[test]
-    fn distance_to_a_herd_and_rank_from_the_tail() {
+    fn rank_counts_from_the_tail() {
         let riders = at(&[100.0, 150.0, 200.0]);
         let h = &herds(&riders, |_| true)[0];
-        assert_eq!(h.distance_to(120.0), 0.0);
-        assert_eq!(h.distance_to(260.0), 60.0);
-        assert_eq!(h.distance_to(40.0), 60.0);
         assert_eq!(h.rank(0), Some(0));
         assert_eq!(h.rank(2), Some(2));
     }
