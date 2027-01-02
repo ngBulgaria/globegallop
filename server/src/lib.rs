@@ -89,11 +89,14 @@ pub const CONTENT_SECURITY_POLICY: &str = "default-src 'self'; \
     frame-ancestors 'self'";
 
 /// Headers on every response (HSTS comes from Caddy, which owns HTTPS).
-pub const SECURITY_HEADERS: [(&str, &str); 5] = [
+pub const SECURITY_HEADERS: [(&str, &str); 7] = [
     ("content-security-policy", CONTENT_SECURITY_POLICY),
     ("x-content-type-options", "nosniff"),
     ("x-frame-options", "SAMEORIGIN"),
     ("referrer-policy", "no-referrer"),
+    // Another site can neither hold on to our window nor load our files.
+    ("cross-origin-opener-policy", "same-origin"),
+    ("cross-origin-resource-policy", "same-origin"),
     (
         "permissions-policy",
         "camera=(), microphone=(), geolocation=(), payment=(), usb=()",

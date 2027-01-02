@@ -2,7 +2,7 @@
 
 # ---- Stage 1: build the server binary and the client WASM package ----
 # The Rust of rust-toolchain.toml (check.sh makes sure they agree).
-FROM rust:1.100.1-slim-trixie AS build
+FROM rust:1.100.1-slim-trixie@sha256:ad7ede69a91f2774ba938f9beeb7971568f056854f269b7be7b27cfb4d72062e AS build
 
 # The checksums are those of this version's release: change them with it
 # (sha256sum of wasm-pack-v<version>-<arch>-unknown-linux-musl.tar.gz).
@@ -44,7 +44,7 @@ RUN --mount=type=cache,target=/usr/local/cargo/registry \
  && rm -f client/pkg/.gitignore
 
 # ---- Stage 2: slim runtime image ----
-FROM debian:trixie-slim
+FROM debian:trixie-slim@sha256:faa19aad47c2bab02ff384beff2e98af8a452d6a089015a639b502e123d48979
 
 # CA certificates: TLS to the mail provider.
 RUN apt-get update \
