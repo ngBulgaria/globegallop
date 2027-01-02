@@ -10,7 +10,7 @@ const plain = (text) => text.trim().replace(/^(\s*)#+\s*/gm, "$1");
 
 /**
  * One version's entry. date: "2026-12-26"; horse: horse.json; first: it had no code before; changes, notes: the model's words;
- * failed: why its earlier tries that week weren't good enough, a line each; before, after: the riding test's JSON.
+ * failed: why its earlier tries in that run weren't good enough, a line each; before, after: the riding test's JSON.
  */
 export function entry({ date, horse, first, changes, notes, failed, before, after }) {
   const settings = Object.entries(horse.settings ?? {}).map(([k, v]) => `${k} ${v}`).join(", ");
@@ -37,7 +37,7 @@ export function entry({ date, horse, first, changes, notes, failed, before, afte
 
 /** The file with this entry on top. */
 export function withEntry(old, horse, text) {
-  const head = `# Decisions of ${horse.name}\n\nAn AI model writes this horse's code, a new version at most once a week. What it decided on the way, newest first.\n`;
+  const head = `# Decisions of ${horse.name}\n\nAn AI model writes this horse's code, a new version now and then. What it decided on the way, newest first.\n`;
   const at = old.indexOf("\n## ");
   return `${head}\n${text}${at < 0 ? "" : old.slice(at)}`;
 }

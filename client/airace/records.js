@@ -116,7 +116,7 @@ function writtenByAi() {
   link.href = "https://github.com/ngBulgaria/globegallop/tree/main/horses";
   more.append(link, ".");
   return [
-    node("p", "An AI model writes the code that rides this horse, a new version at most once a week. Each one has to pass a " +
+    node("p", "An AI model writes the code that rides this horse, a new version now and then. Each one has to pass a " +
       "riding test, and a person reads it before it races."),
     more,
   ];
