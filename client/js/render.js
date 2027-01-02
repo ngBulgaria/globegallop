@@ -158,6 +158,12 @@ export class Renderer {
     this.resize();
     this.warmUp();
     addEventListener("resize", () => this.resize());
+    // The phone took the graphics chip away for a while (another app): three.js
+    // sends everything again by itself but the chunks, whose copies are gone.
+    canvas.addEventListener("webglcontextrestored", () => {
+      this.chunks.dispose();
+      this.cover(true);
+    });
   }
 
   /// Readies what first shows up in the middle of a ride (a vine, a

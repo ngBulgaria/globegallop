@@ -11,6 +11,7 @@ const THREE = await import(new URL("vendor/three/three.module.js", dir));
 const { Track } = await import(new URL("js/track.js", dir));
 const { Chunks } = await import(new URL("js/chunks.js", dir));
 const { MeshBuilder, OBJECTS, REGION_SCENERY } = await import(new URL("js/scenery.js", dir));
+const { compact, freeOnceSent, toGeometry } = await import(new URL("js/geodata.js", dir));
 const { simplerFrom } = await import(new URL("js/graphics.js", dir));
 const { Parts, createCow, createHorse, createPerson, lookFor, setDetail } = await import(new URL("js/models.js", dir));
 
@@ -47,6 +48,36 @@ test("every object far off is as big as close up, with no more triangles", () =>
       }
     }
   }
+});
+
+test("packed scenery looks the same and is let go of once sent", () => {
+  const track = new Track(worldOf(5));
+  track.focus(0);
+  const b = new MeshBuilder();
+  for (const h of [1, 7919, 40000]) OBJECTS.townhouse(b, h % 50, 0, 0, 8, h % 3, track.paletteAt(1500).lin, h, 5);
+  OBJECTS.tree(b, 30, 0, 0, 5, 0, track.paletteAt(1500).lin, 1, 5);
+  const plain = b.arrays();
+  const [before, after] = [toGeometry(plain), toGeometry(compact(plain))];
+  const half = THREE.DataUtils.fromHalfFloat;
+  for (const [name, read, slack] of [["normal", (v) => v, 0.006], ["color", half, 0.001], ["sway", half, 0.002]]) {
+    const [x, y] = [before.attributes[name], after.attributes[name]];
+    assert.equal(x.count, y.count);
+    for (let k = 0; k < x.count; k++) {
+      for (let a = 0; a < x.itemSize; a++) {
+        const [was, is] = [x.getComponent(k, a), read(y.getComponent(k, a))];
+        assert.ok(Math.abs(was - is) <= slack * Math.max(1, Math.abs(was)), `${name}: ${was} and ${is}`);
+      }
+    }
+  }
+  const bytes = (g) => [...new Set(Object.values(g.attributes).map((a) => a.array ?? a.data.array))]
+    .reduce((n, a) => n + a.byteLength, 0);
+  const points = before.attributes.position.count;
+  assert.deepEqual([bytes(before) / points, bytes(after) / points], [40, 24]);
+  freeOnceSent(after);
+  for (const a of Object.values(after.attributes)) (a.data ?? a).onUploadCallback();
+  assert.equal(after.attributes.position.array, null);
+  assert.equal(after.attributes.color.data.array, null);
+  assert.equal(after.attributes.position.count, points);
 });
 
 test("both shapes lie in one buffer, what they share once", () => {

@@ -17,7 +17,7 @@ import * as THREE from "../vendor/three/three.module.js";
 import { FLAT, TERRAIN_EDGE, WATER_DOWN, hash, mix, toLinear, wrap } from "./track.js";
 import { SHADOW_DIR } from "./sky.js";
 import { BOX, FLEX, MeshBuilder, OBJECTS, REGION_SCENERY, ShadowBuilder } from "./scenery.js";
-import { buffersOf, geoData, toGeometry } from "./geodata.js";
+import { buffersOf, compact, freeOnceSent, geoData, toGeometry } from "./geodata.js";
 import { FLAGS_GONE, SMOKE_GONE, dropLife, lifeMeshes, lifeShapes } from "./life.js";
 import {
   MAX_TUFTS, REGION_TUFTS, TUFT_FAR, TUFT_GONE, TUFT_NEAR, WATER_PERIOD, tuftCount, tuftGeometry, tuftMesh,
@@ -251,7 +251,7 @@ export class ChunkBuilder {
     yield* this.buildScenery(c, i0, i1, chunk, objects, shadows);
     const boards = this.buildBillboards(c, chunk, objects);
     if (boards) geos.billboard = boards;
-    if (!objects.empty) geos.scenery = objects.arrays();
+    if (!objects.empty) geos.scenery = compact(objects.arrays());
     if (objects.notes.length) chunk.notes = objects.notes; // what moves by itself (life.js)
     if (!shadows.empty) geos.shadow = shadows.arrays();
     yield;
@@ -985,6 +985,7 @@ export class Chunks {
     g.matrixAutoUpdate = false;
     for (const [name, arrays] of Object.entries(data.geos)) {
       const geo = toGeometry(arrays);
+      freeOnceSent(geo);
       chunk.geos[name] = geo;
       const mesh = new THREE.Mesh(geo, this.materials[name]);
       mesh.matrixAutoUpdate = false;
