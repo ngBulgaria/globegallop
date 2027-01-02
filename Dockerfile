@@ -2,7 +2,7 @@
 
 # ---- Stage 1: build the server binary and the client WASM package ----
 # The Rust of rust-toolchain.toml (check.sh makes sure they agree).
-FROM rust:1.100.1-slim-trixie@sha256:ad7ede69a91f2774ba938f9beeb7971568f056854f269b7be7b27cfb4d72062e AS build
+FROM rust:1.101.0-slim-trixie@sha256:80ef3a39857119e38e07dec5b547e64e0834a0454a94786fd3b4addf82d18f97 AS build
 
 # The checksums are those of this version's release: change them with it
 # (sha256sum of wasm-pack-v<version>-<arch>-unknown-linux-musl.tar.gz).
